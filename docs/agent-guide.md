@@ -406,7 +406,8 @@ surface.
 | `go` | `safe`, `all`, `disabled` | `safe` |
 | `just` | `safe`, `all`, `disabled` | `safe` |
 | `agent` | `safe`, `disabled` | `safe` |
-| `make`, `cmake`, `docker` | `all`, `disabled` | `all` |
+| `cmake` | `safe`, `all`, `disabled` | `safe` |
+| `make`, `docker` | `all`, `disabled` | `all` |
 
 In Go `safe` mode the four fixed tasks reject caller arguments outright. `all`
 adds `go:fmt`, `go:mod:tidy`, and the unrestricted `go:any`. `disabled` does
@@ -417,13 +418,25 @@ caller arguments are rejected. `all` adds private, `[confirm]`, and
 required-parameter recipes and accepts positional recipe arguments under
 `just --one`; just still refuses `[confirm]` recipes because just-mcp-work
 never confirms them.
+In CMake `safe` mode, configure, build, test, package and workflow presets are
+listed, plus the targets of configured Ninja and Ninja Multi-Config build trees
+except install and clean; caller arguments are rejected. `all` adds install and
+clean targets and passes caller arguments unchanged to `cmake`, `ctest` and
+`cpack`. A preset runs as `--preset=<name>`, so an option-shaped name stays a
+preset name. Every run re-discovers its task and refuses one that no longer
+matches. `ctest` and `cpack` must be on `PATH`; when one is missing, listing
+warns that the runner tool is unavailable and omits its presets. This reduces
+the command surface, not the trust boundary: presets, targets, and in `all`
+mode caller arguments run project CMake code, custom commands, tests, and
+packaging scripts as the operator. `disabled` does not construct the CMake
+runner.
 In agent `safe` mode, only the fixed Codex, Claude, Grok, and Antigravity tasks
 accept their declared prompt, model, and effort values; there is no `all` mode
 to widen the surface. This reduces the
 command surface, not the trust boundary. Without `write_scope`, the launched
 agent inherits the operator's permissions and unrestricted filesystem access
 in the checkout. `disabled` does not construct the agent runner.
-Make, CMake, and Docker are still unreviewed: they offer their existing
+Make and Docker are still unreviewed: they offer their existing
 unrestricted surface or nothing.
 
 **A task can be absent on purpose.** When a task you expected is not in the

@@ -41,7 +41,8 @@ Each runner has a default mode and exposes the following task surface:
 | `go` | `safe` | `build`, `test`, `vet`, `mod download`; no args | +`fmt`, `mod tidy`; `go:any`: any Go argv |
 | `just` | `safe` | Public; no `[confirm]`, `+` or required params; no args | Every recipe; positional recipe values |
 | `agent` | `safe` | Fixed agent CLI tasks; declared args | - |
-| `make`, `cmake`, `docker` | `all` | - | Every discovered task; unrestricted args |
+| `cmake` | `safe` | Presets; targets of configured Ninja trees except install and clean; no args | +install and clean targets; args passed to `cmake`, `ctest`, `cpack` |
+| `make`, `docker` | `all` | - | Every discovered task; unrestricted args |
 
 <!-- markdownlint-enable MD013 -->
 

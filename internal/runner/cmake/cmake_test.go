@@ -16,6 +16,7 @@ import (
 
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 	cmakerunner "github.com/palchukovsky/just-mcp-work/internal/runner/cmake"
+	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
 )
 
 func TestDetectRecognizesOnlyRegularCMakeLists(t *testing.T) {
@@ -41,7 +42,7 @@ func TestDetectRecognizesOnlyRegularCMakeLists(t *testing.T) {
 }
 
 func TestListTasksMapsCMakePresets(t *testing.T) {
-	requireCMake(t)
+	cmakerunner.RequireCMake(t)
 	dir := t.TempDir()
 	writeCMakeProject(t, dir)
 	writePresets(t, dir)
@@ -50,7 +51,7 @@ func TestListTasksMapsCMakePresets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTasks: %v", err)
 	}
-	if got, want := taskIDs(tasks), []string{
+	if got, want := cmakerunner.TaskIDs(tasks), []string{
 		"cmake:build:debug",
 		"cmake:configure:debug",
 		"cmake:package:debug",
@@ -59,7 +60,7 @@ func TestListTasksMapsCMakePresets(t *testing.T) {
 	}; !sameStrings(got, want) {
 		t.Fatalf("task IDs = %#v, want %#v", got, want)
 	}
-	build := taskID(t, tasks, "cmake:build:debug")
+	build := cmakerunner.TaskID(t, tasks, "cmake:build:debug")
 	if build.Name != "debug" ||
 		build.Meta["kind"] != "build" ||
 		build.Meta["preset"] != "debug" {
@@ -81,7 +82,7 @@ func TestListTasksReturnsNoTasksWithoutPresets(t *testing.T) {
 }
 
 func TestListTasksMapsConfiguredBuildTargets(t *testing.T) {
-	requireCMake(t)
+	cmakerunner.RequireCMake(t)
 	if _, err := exec.LookPath("ninja"); err != nil {
 		t.Skip("ninja is not installed")
 	}
@@ -109,14 +110,14 @@ func TestListTasksMapsConfiguredBuildTargets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTasks: %v", err)
 	}
-	target := taskID(t, tasks, "cmake:target:build%2FDebug:greeting")
+	target := cmakerunner.TaskID(t, tasks, "cmake:target:build%2FDebug:greeting")
 	if target.Name != "greeting" ||
 		target.Meta["kind"] != "target" ||
 		target.Meta["build_dir"] != "build/Debug" ||
 		target.Meta["target"] != "greeting" {
 		t.Fatalf("build target task = %#v", target)
 	}
-	_ = taskID(t, tasks, "cmake:target:build%2FDebug:widget")
+	_ = cmakerunner.TaskID(t, tasks, "cmake:target:build%2FDebug:widget")
 	for _, task := range tasks {
 		switch task.Name {
 		case "widget.txt", "widget.stamp", "lib/widget.txt", "lib/widget.stamp":
@@ -167,7 +168,7 @@ func TestListTasksKeepsConfiguredTargetsWhenPresetListingFails(t *testing.T) {
 	if failure != nil {
 		t.Fatalf("ListTasks failure = %v, want none", failure)
 	}
-	_ = taskID(t, tasks, "cmake:target:build%2FDebug:alpha")
+	_ = cmakerunner.TaskID(t, tasks, "cmake:target:build%2FDebug:alpha")
 }
 
 func TestListTasksFailsWhenVersionedPresetListingFails(t *testing.T) {
@@ -220,7 +221,7 @@ printf '%s\n' 'Available package presets:' '  "versioned-package"'
 		!strings.Contains(failure.Error(), "versioned build listing broke") {
 		t.Fatalf("ListTasks failure = %v, want contextual build preset failure", failure)
 	}
-	_ = taskID(t, tasks, "cmake:target:build%2FDebug:alpha")
+	_ = cmakerunner.TaskID(t, tasks, "cmake:target:build%2FDebug:alpha")
 }
 
 // TestListTasksDoesNotRegenerateConfiguredBuildTree sabotages the project file
@@ -228,7 +229,7 @@ printf '%s\n' 'Available package presets:' '  "versioned-package"'
 // purpose, so listing really does start CMake: without that, listing would
 // spawn no CMake at all and the sabotage could never fire.
 func TestListTasksDoesNotRegenerateConfiguredBuildTree(t *testing.T) {
-	requireCMake(t)
+	cmakerunner.RequireCMake(t)
 	if _, err := exec.LookPath("ninja"); err != nil {
 		t.Skip("ninja is not installed")
 	}
@@ -264,8 +265,8 @@ func TestListTasksDoesNotRegenerateConfiguredBuildTree(t *testing.T) {
 	}
 	// The preset task proves CMake ran over the sabotaged checkout, and the
 	// target task proves the configured tree was read without regenerating it.
-	_ = taskID(t, tasks, "cmake:configure:debug")
-	_ = taskID(t, tasks, "cmake:target:build%2FDebug:greeting")
+	_ = cmakerunner.TaskID(t, tasks, "cmake:configure:debug")
+	_ = cmakerunner.TaskID(t, tasks, "cmake:target:build%2FDebug:greeting")
 }
 
 func TestListTasksIgnoresBuildTreeForAnotherProject(t *testing.T) {
@@ -405,7 +406,7 @@ printf '%s\n' 'Available package presets:' '  "fallback-package"'
 	if failure != nil {
 		t.Fatalf("ListTasks failure = %v, want none", failure)
 	}
-	if got, want := taskIDs(tasks), []string{
+	if got, want := cmakerunner.TaskIDs(tasks), []string{
 		"cmake:configure:fallback-configure",
 		"cmake:package:fallback-package",
 		"cmake:test:fallback-test",
@@ -452,7 +453,7 @@ printf '%s\n' "$0 $*" >> "$JMW_CMAKE_CALLS"
 }
 
 func TestBuildCommandExecutesCMakeBuildPreset(t *testing.T) {
-	requireCMake(t)
+	cmakerunner.RequireCMake(t)
 	dir := t.TempDir()
 	writeCMakeProject(t, dir)
 	writePresets(t, dir)
@@ -465,7 +466,7 @@ func TestBuildCommandExecutesCMakeBuildPreset(t *testing.T) {
 	configure, err := r.BuildCommand(
 		context.Background(),
 		dir,
-		taskID(t, tasks, "cmake:configure:debug"),
+		cmakerunner.TaskID(t, tasks, "cmake:configure:debug"),
 		nil,
 	)
 	if err != nil {
@@ -478,7 +479,7 @@ func TestBuildCommandExecutesCMakeBuildPreset(t *testing.T) {
 	build, err := r.BuildCommand(
 		context.Background(),
 		dir,
-		taskID(t, tasks, "cmake:build:debug"),
+		cmakerunner.TaskID(t, tasks, "cmake:build:debug"),
 		nil,
 	)
 	if err != nil {
@@ -499,7 +500,7 @@ func TestBuildCommandRejectsMismatchedPresetMetadata(t *testing.T) {
 	task := runner.Task{
 		ID:     "cmake:build:debug",
 		Runner: "cmake",
-		Meta:   map[string]any{"preset": "release"},
+		Meta:   map[string]any{"kind": "build", "preset": "release"},
 	}
 	if _, err := cmakerunner.New("").BuildCommand(context.Background(), dir, task, nil); err == nil {
 		t.Fatal("BuildCommand accepted mismatched CMake preset metadata")
@@ -520,6 +521,7 @@ func TestBuildCommandRejectsInvalidTargetMetadata(t *testing.T) {
 			task: runner.Task{
 				ID:     "cmake:target:..:greeting",
 				Runner: "cmake",
+				Meta:   map[string]any{"kind": "target", "build_dir": "..", "target": "greeting"},
 			},
 		},
 		{
@@ -527,7 +529,9 @@ func TestBuildCommandRejectsInvalidTargetMetadata(t *testing.T) {
 			task: runner.Task{
 				ID:     "cmake:target:build%2FDebug:greeting",
 				Runner: "cmake",
-				Meta:   map[string]any{"kind": []string{"target"}},
+				Meta: map[string]any{
+					"kind": []string{"target"}, "build_dir": "build/Debug", "target": "greeting",
+				},
 			},
 		},
 		{
@@ -535,7 +539,9 @@ func TestBuildCommandRejectsInvalidTargetMetadata(t *testing.T) {
 			task: runner.Task{
 				ID:     "cmake:target:build%2FDebug:greeting",
 				Runner: "cmake",
-				Meta:   map[string]any{"build_dir": "build/Release"},
+				Meta: map[string]any{
+					"kind": "target", "build_dir": "build/Release", "target": "greeting",
+				},
 			},
 		},
 		{
@@ -543,7 +549,9 @@ func TestBuildCommandRejectsInvalidTargetMetadata(t *testing.T) {
 			task: runner.Task{
 				ID:     "cmake:target:build%2FDebug:greeting",
 				Runner: "cmake",
-				Meta:   map[string]any{"target": "other"},
+				Meta: map[string]any{
+					"kind": "target", "build_dir": "build/Debug", "target": "other",
+				},
 			},
 		},
 	}
@@ -562,13 +570,16 @@ func TestBuildCommandRejectsInvalidTargetMetadata(t *testing.T) {
 }
 
 func TestBuildCommandPlacesArgumentsBeforeConfiguredTarget(t *testing.T) {
+	cmakerunner.RequireCMake(t)
 	dir := t.TempDir()
-	task := runner.Task{
-		ID:     "cmake:target:build%2FDebug:greeting",
-		Runner: "cmake",
-	}
+	writeConfiguredNinjaTree(t, dir, "greeting")
 	targetPath := filepath.Join(dir, "build", "Debug")
-	r := cmakerunner.New("cmake")
+	r := resolvedCMakeRunner(t, runner.ModeAll)
+	tasks, err := r.ListTasks(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := cmakerunner.TaskID(t, tasks, "cmake:target:build%2FDebug:greeting")
 	tests := []struct {
 		name string
 		args []string
@@ -663,9 +674,15 @@ func TestBuildCommandPlacesArgumentsBeforeConfiguredTarget(t *testing.T) {
 }
 
 func TestBuildCommandSelectsCMakePresetTool(t *testing.T) {
+	cmakerunner.RequireCMake(t)
 	dir := t.TempDir()
 	writeCMakeProject(t, dir)
+	writePresets(t, dir)
 	r := cmakerunner.New("")
+	tasks, err := r.ListTasks(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tests := []struct {
 		name string
 		task runner.Task
@@ -673,18 +690,18 @@ func TestBuildCommandSelectsCMakePresetTool(t *testing.T) {
 	}{
 		{
 			name: "test",
-			task: runner.Task{ID: "cmake:test:debug", Runner: "cmake"},
-			want: []string{"ctest", "--preset", "debug"},
+			task: cmakerunner.TaskID(t, tasks, "cmake:test:debug"),
+			want: []string{"ctest", "--preset=debug"},
 		},
 		{
 			name: "package",
-			task: runner.Task{ID: "cmake:package:debug", Runner: "cmake"},
-			want: []string{"cpack", "--preset", "debug"},
+			task: cmakerunner.TaskID(t, tasks, "cmake:package:debug"),
+			want: []string{"cpack", "--preset=debug"},
 		},
 		{
 			name: "workflow",
-			task: runner.Task{ID: "cmake:workflow:all", Runner: "cmake"},
-			want: []string{"cmake", "--workflow", "--preset", "all"},
+			task: cmakerunner.TaskID(t, tasks, "cmake:workflow:all"),
+			want: []string{"cmake", "--workflow", "--preset=all"},
 		},
 	}
 	for _, test := range tests {
@@ -698,6 +715,26 @@ func TestBuildCommandSelectsCMakePresetTool(t *testing.T) {
 			}
 		})
 	}
+}
+
+func resolvedCMakeRunner(t *testing.T, mode runner.Mode, binary ...string) runner.Runner {
+	t.Helper()
+	configuredBinary := ""
+	if len(binary) > 0 {
+		configuredBinary = binary[0]
+	}
+	registry, err := runnertest.ResolveRegistry(
+		[]runner.Selection{{Name: "cmake", Mode: mode}},
+		cmakerunner.Registration(configuredBinary),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, ok := registry.Get("cmake")
+	if !ok {
+		t.Fatal("cmake runner was not constructed")
+	}
+	return r
 }
 
 func writeCMakeProject(t *testing.T, dir string) {
@@ -821,44 +858,6 @@ func writeExecutableFixture(t *testing.T, filePath string, contents string) {
 	if err := os.WriteFile(filePath, []byte(contents), 0o700); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func requireCMake(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		cmakePath, err := exec.LookPath("cmake")
-		if err != nil {
-			t.Skip("cmake is not installed")
-		}
-		t.Setenv(
-			"PATH",
-			filepath.Dir(cmakePath)+string(os.PathListSeparator)+os.Getenv("PATH"),
-		)
-	}
-	for _, binary := range []string{"cmake", "ctest", "cpack"} {
-		if _, err := exec.LookPath(binary); err != nil {
-			t.Skipf("%s is not installed", binary)
-		}
-	}
-}
-
-func taskID(t *testing.T, tasks []runner.Task, id string) runner.Task {
-	t.Helper()
-	for _, task := range tasks {
-		if task.ID == id {
-			return task
-		}
-	}
-	t.Fatalf("task %q not found in %#v", id, tasks)
-	return runner.Task{}
-}
-
-func taskIDs(tasks []runner.Task) []string {
-	ids := make([]string, 0, len(tasks))
-	for _, task := range tasks {
-		ids = append(ids, task.ID)
-	}
-	return ids
 }
 
 func sameStrings(got []string, want []string) bool {

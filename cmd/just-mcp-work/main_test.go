@@ -1167,7 +1167,7 @@ func TestInitQuestionsUseDefaultsAndPersistCanonicalSelections(t *testing.T) {
 	wantSelections := []runner.Selection{
 		{Name: "just", Mode: runner.ModeSafe},
 		{Name: "agent", Mode: runner.ModeSafe},
-		{Name: "cmake", Mode: runner.ModeAll},
+		{Name: "cmake", Mode: runner.ModeSafe},
 		{Name: "docker", Mode: runner.ModeAll},
 		{Name: "go", Mode: runner.ModeSafe},
 		{Name: "make", Mode: runner.ModeAll},
@@ -1885,7 +1885,7 @@ func TestInitReconcilesChangedRunnerSet(t *testing.T) {
 	want := []runner.Selection{
 		{Name: "just", Mode: runner.ModeDisabled},
 		{Name: "agent", Mode: runner.ModeSafe},
-		{Name: "cmake", Mode: runner.ModeAll},
+		{Name: "cmake", Mode: runner.ModeSafe},
 		{Name: "docker", Mode: runner.ModeAll},
 		{Name: "go", Mode: runner.ModeSafe},
 		{Name: "make", Mode: runner.ModeAll},
@@ -3237,7 +3237,7 @@ func TestProductionCatalogDeclaresEveryInitQuestion(t *testing.T) {
 	if len(requests) != 6 {
 		t.Fatalf("permission requests = %#v", requests)
 	}
-	for _, index := range []int{2, 3, 5} {
+	for _, index := range []int{3, 5} {
 		request := requests[index]
 		if request.Reviewed || request.Default != runner.ModeAll || len(request.Choices) != 2 ||
 			request.Choices[0].Mode != runner.ModeAll ||

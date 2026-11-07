@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -36,6 +37,7 @@ const (
 	packagePreset             = "package"
 	workflowPreset            = "workflow"
 	targetKind                = "target"
+	restrictedTargetKind      = "restricted-target"
 	cmakeCacheName            = "CMakeCache.txt"
 	cacheSourceEntry          = "CMAKE_HOME_DIRECTORY:INTERNAL="
 	cacheGeneratorEntry       = "CMAKE_GENERATOR:INTERNAL="
@@ -51,25 +53,166 @@ const (
 // Runner executes CMake presets and targets from configured build trees.
 type Runner struct {
 	binary string
+	mode   runner.Mode
+	table  runner.TaskTable[cmakeCommand]
 }
 
-// New constructs a CMake runner. An empty binary uses "cmake" from PATH.
+// New constructs a safe CMake runner. An empty binary uses "cmake" from PATH.
 func New(binary string) *Runner {
+	return newRunner(binary, runner.ModeSafe)
+}
+
+func newRunner(binary string, mode runner.Mode) *Runner {
 	if binary == "" {
 		binary = runnerName
 	}
-	return &Runner{binary: binary}
+	return &Runner{binary: binary, mode: mode, table: taskTable()}
 }
 
-// Registration explicitly keeps the unreviewed CMake command policy enabled.
+type cmakeCommand struct {
+	tool           string
+	prefix         []string
+	listArgs       []string
+	minimumVersion cmakeVersion
+}
+
+func (c cmakeCommand) isPreset() bool {
+	return len(c.listArgs) > 0
+}
+
+func taskTable() runner.TaskTable[cmakeCommand] {
+	safeAccess := map[runner.Mode]runner.ArgumentPolicy{
+		runner.ModeSafe: runner.ArgumentsRejected,
+		runner.ModeAll:  runner.ArgumentsForwarded,
+	}
+	return runner.TaskTable[cmakeCommand]{
+		Runner:   runnerName,
+		Noun:     "CMake",
+		Title:    "CMake",
+		Summary:  "Runs CMake presets and the targets of configured CMake build trees.",
+		Default:  runner.ModeSafe,
+		Policies: []runner.ArgumentPolicy{runner.ArgumentsRejected, runner.ArgumentsForwarded},
+		Tasks: []runner.TaskSpec[cmakeCommand]{
+			{
+				ID:          configurePreset,
+				Name:        "configure preset",
+				Description: "Configure a CMake project using a configure preset.",
+				Access:      safeAccess,
+				Command: cmakeCommand{
+					tool:           runnerName,
+					listArgs:       []string{"--list-presets"},
+					minimumVersion: cmakeVersion{major: 3, minor: 19},
+				},
+			},
+			{
+				ID:          buildPreset,
+				Name:        "build preset",
+				Description: "Build a CMake project using a build preset.",
+				Access:      safeAccess,
+				Command: cmakeCommand{
+					tool:           runnerName,
+					prefix:         []string{"--build"},
+					listArgs:       []string{"--list-presets=build"},
+					minimumVersion: cmakeVersion{major: 3, minor: 20},
+				},
+			},
+			{
+				ID:          testPreset,
+				Name:        "test preset",
+				Description: "Run CTest using a test preset.",
+				Access:      safeAccess,
+				Command: cmakeCommand{
+					tool:           ctestBinary,
+					listArgs:       []string{"--list-presets"},
+					minimumVersion: cmakeVersion{major: 3, minor: 20},
+				},
+			},
+			{
+				ID:          packagePreset,
+				Name:        "package preset",
+				Description: "Run CPack using a package preset.",
+				Access:      safeAccess,
+				Command: cmakeCommand{
+					tool:           cpackBinary,
+					listArgs:       []string{"--list-presets"},
+					minimumVersion: cmakeVersion{major: 3, minor: 25},
+				},
+			},
+			{
+				ID:          workflowPreset,
+				Name:        "workflow preset",
+				Description: "Run a CMake workflow preset.",
+				Access:      safeAccess,
+				Command: cmakeCommand{
+					tool:           runnerName,
+					prefix:         []string{"--workflow"},
+					listArgs:       []string{"--list-presets=workflow"},
+					minimumVersion: cmakeVersion{major: 3, minor: 25},
+				},
+			},
+			{
+				ID:          targetKind,
+				Name:        "build target",
+				Description: "Build an ordinary target of a configured CMake build tree.",
+				Access:      safeAccess,
+				Command:     cmakeCommand{tool: runnerName, prefix: []string{"--build"}},
+			},
+			{
+				ID:          restrictedTargetKind,
+				Name:        "install or clean target",
+				Description: "Run an install or clean target of a configured CMake build tree.",
+				Access: map[runner.Mode]runner.ArgumentPolicy{
+					runner.ModeAll: runner.ArgumentsForwarded,
+				},
+				Command: cmakeCommand{tool: runnerName, prefix: []string{"--build"}},
+			},
+		},
+		Choices: []runner.PermissionChoice{
+			{
+				Mode:  runner.ModeSafe,
+				Label: "Reduced access (safe default)",
+				Description: "Allow configure, build, test, package and workflow presets and the " +
+					"ordinary targets of configured Ninja build trees; install and clean targets " +
+					"stay hidden. These tasks reject all caller arguments.",
+				Warning: "Runner modes reduce exposed commands; they are not a sandbox. A preset " +
+					"or target runs the project's CMake code, custom commands, tests and packaging " +
+					"scripts as your user, and a preset brings its own binary directory, cache " +
+					"variables, environment and targets, which can include install or a clean " +
+					"first build.",
+			},
+			{
+				Mode:  runner.ModeAll,
+				Label: "All presets and targets",
+				Description: "Add install and clean targets, and pass caller arguments unchanged " +
+					"to cmake, ctest and cpack.",
+				Warning: "Includes every safe-mode risk; caller arguments can redefine cache " +
+					"entries (-D, including the compiler), point CMake at other source or build " +
+					"trees, run CMake or CTest scripts, select more targets or a clean first " +
+					"build, forward any option to the native build tool after --, write logs, " +
+					"reports and packages anywhere, and submit test results over the network. " +
+					"Install targets write to the install prefix, by default outside the " +
+					"workspace; clean targets delete build outputs and every ADDITIONAL_CLEAN_FILES path.",
+			},
+			{
+				Mode:        runner.ModeDisabled,
+				Label:       "Disabled",
+				Description: "Do not expose the CMake runner or any CMake presets or targets.",
+			},
+		},
+	}
+}
+
+// Registration declares the reviewed CMake permission choices.
 func Registration(binary string) runner.Registration {
 	return runner.NewRegistration(
 		runnerName,
-		runner.UnreviewedPermissions(
-			"CMake",
-			"Runs CMake presets and the targets of configured CMake build trees.",
-		),
-		func(runner.Mode) (runner.Runner, error) { return New(binary), nil },
+		taskTable().Permissions(),
+		func(mode runner.Mode) (runner.Runner, error) {
+			if err := taskTable().Validate(); err != nil {
+				return nil, err //nolint:wrapcheck // The table error already names the runner.
+			}
+			return newRunner(binary, mode), nil
+		},
 	)
 }
 
@@ -122,16 +265,7 @@ func (r *Runner) listTasks(
 		warning = errors.Join(warning, presetWarning)
 		failure = errors.Join(failure, presetFailure)
 		for _, preset := range presets {
-			tasks = append(tasks, runner.Task{
-				ID:          runnerName + ":" + preset.kind + ":" + preset.name,
-				Runner:      runnerName,
-				Name:        preset.name,
-				Description: preset.description,
-				Meta: map[string]any{
-					"kind":   preset.kind,
-					"preset": preset.name,
-				},
-			})
+			tasks = append(tasks, presetTask(preset))
 		}
 	}
 
@@ -140,34 +274,170 @@ func (r *Runner) listTasks(
 	warning = errors.Join(warning, targetWarning)
 	failure = errors.Join(failure, targetFailure)
 	if len(targets) > 0 && !hasPresets {
-		// A binary absent from this host is only a warning. A binary that is present
-		// but unusable is a real environment misconfiguration and remains a failure.
-		_, lookupErr := exec.LookPath(r.binary)
-		lookupWarning, lookupFailure := runner.SplitIssues(
-			runner.MarkMissingTool(r.binary, lookupErr),
-		)
+		// A missing binary is a warning; a present but unusable binary remains a failure.
+		lookupWarning, lookupFailure := runner.SplitIssues(r.lookupBinary())
 		warning = errors.Join(warning, lookupWarning)
 		failure = errors.Join(failure, lookupFailure)
 	}
 	for _, target := range targets {
-		tasks = append(tasks, runner.Task{
-			ID: runnerName + ":" + targetKind + ":" +
-				url.QueryEscape(target.buildDir) + ":" + url.QueryEscape(target.name),
-			Runner:      runnerName,
-			Name:        target.name,
-			Description: fmt.Sprintf("Build target in CMake tree %q.", target.buildDir),
-			Meta: map[string]any{
-				"kind":      targetKind,
-				"build_dir": target.buildDir,
-				"target":    target.name,
-			},
-		})
+		tasks = append(tasks, buildTargetTask(target))
 	}
 
 	sort.Slice(tasks, func(i, j int) bool {
 		return tasks[i].ID < tasks[j].ID
 	})
-	return tasks, errors.Join(warning, failure)
+	kept := make([]runner.Task, 0, len(tasks))
+	for _, task := range tasks {
+		input, classErr := r.taskRow(task)
+		if classErr != nil {
+			warning = errors.Join(warning, runner.MarkWarning(classErr))
+			continue
+		}
+		if r.table.Grants(input.rowID, r.mode) {
+			kept = append(kept, task)
+		}
+	}
+	return kept, errors.Join(warning, failure)
+}
+
+func (r *Runner) lookupBinary() error {
+	_, err := exec.LookPath(r.binary)
+	return runner.MarkMissingTool(r.binary, err) //nolint:wrapcheck // Already names the binary.
+}
+
+func presetTask(p preset) runner.Task {
+	return runner.Task{
+		ID:          runnerName + ":" + p.kind + ":" + p.name,
+		Runner:      runnerName,
+		Name:        p.name,
+		Description: p.description,
+		Meta:        map[string]any{"kind": p.kind, "preset": p.name},
+	}
+}
+
+func buildTargetTask(target buildTarget) runner.Task {
+	return runner.Task{
+		ID: runnerName + ":" + targetKind + ":" +
+			url.QueryEscape(target.buildDir) + ":" + url.QueryEscape(target.name),
+		Runner:      runnerName,
+		Name:        target.name,
+		Description: fmt.Sprintf("Build target in CMake tree %q.", target.buildDir),
+		Meta: map[string]any{
+			"kind":      targetKind,
+			"build_dir": target.buildDir,
+			"target":    target.name,
+		},
+	}
+}
+
+type taskInput struct {
+	rowID  string
+	preset string
+	target buildTarget
+}
+
+func (r *Runner) taskRow(task runner.Task) (taskInput, error) {
+	name, err := r.table.TaskName(task)
+	if err != nil {
+		return taskInput{}, err //nolint:wrapcheck // The table error already names the task.
+	}
+	kind, remainder, found := strings.Cut(name, ":")
+	if !found {
+		return taskInput{}, fmt.Errorf("task %q has an invalid CMake task ID", task.ID)
+	}
+	if kind == targetKind {
+		buildDir, target, targetErr := taskBuildTarget(task, remainder)
+		if targetErr != nil {
+			return taskInput{}, targetErr
+		}
+		input := taskInput{rowID: targetKind, target: buildTarget{buildDir: buildDir, name: target}}
+		base, _, _ := strings.Cut(target, ":")
+		switch base {
+		case "install", "install/local", "install/strip", "install/parallel", "clean":
+			input.rowID = restrictedTargetKind
+		}
+		return input, nil
+	}
+	for _, row := range r.table.Tasks {
+		if row.ID == kind && row.Command.isPreset() {
+			name, presetErr := taskPreset(task, kind, remainder)
+			if presetErr != nil {
+				return taskInput{}, presetErr
+			}
+			return taskInput{rowID: row.ID, preset: name}, nil
+		}
+	}
+	return taskInput{}, fmt.Errorf("task %q has an unsupported CMake preset kind %q", task.ID, kind)
+}
+
+// ValidateTaskInput checks task identity and authorization without performing discovery.
+func (r *Runner) ValidateTaskInput(task runner.Task, args []string) error {
+	_, _, err := r.validateTaskInput(task, args)
+	return err
+}
+
+func (r *Runner) validateTaskInput(
+	task runner.Task,
+	args []string,
+) (runner.TaskSpec[cmakeCommand], taskInput, error) {
+	input, err := r.taskRow(task)
+	if err != nil {
+		return runner.TaskSpec[cmakeCommand]{}, taskInput{}, err
+	}
+	spec, _, err := r.table.Authorize(task, input.rowID, r.mode, args)
+	return spec, input, err //nolint:wrapcheck // The table error already names the task.
+}
+
+func commandBinary(binary string, tool string) string {
+	if tool == runnerName {
+		return binary
+	}
+	return tool
+}
+
+func (r *Runner) rediscoverTask(
+	ctx context.Context,
+	projectDir string,
+	task runner.Task,
+	spec runner.TaskSpec[cmakeCommand],
+	input taskInput,
+) (runner.Task, error) {
+	if spec.Command.isPreset() {
+		command := presetCommandForRow(spec, r.binary, false)
+		presets, err := command.list(ctx, projectDir)
+		if err != nil {
+			return runner.Task{}, fmt.Errorf("rediscover task %q: %w", task.ID, err)
+		}
+		for _, p := range presets {
+			discovered := presetTask(p)
+			if discovered.ID == task.ID {
+				return discovered, nil
+			}
+		}
+	} else {
+		buildTrees, err := configuredBuildDirs(ctx, projectDir)
+		if err != nil {
+			return runner.Task{}, fmt.Errorf("rediscover task %q: %w", task.ID, err)
+		}
+		for _, buildTree := range buildTrees {
+			if buildTree.path != input.target.buildDir {
+				continue
+			}
+			absoluteDir := filepath.Join(projectDir, filepath.FromSlash(buildTree.path))
+			names, listErr := r.listBuildDirTargets(ctx, absoluteDir, buildTree.generator)
+			if listErr != nil {
+				return runner.Task{}, fmt.Errorf("rediscover task %q: %w", task.ID, listErr)
+			}
+			for _, name := range names {
+				discovered := buildTargetTask(buildTarget{buildDir: input.target.buildDir, name: name})
+				if discovered.ID == task.ID {
+					return discovered, nil
+				}
+			}
+		}
+	}
+	return runner.Task{},
+		fmt.Errorf("task %q is no longer discoverable in this CMake project", task.ID)
 }
 
 // BuildCommand creates an argv-only invocation of a selected preset or target.
@@ -179,15 +449,32 @@ func (r *Runner) BuildCommand(
 	task runner.Task,
 	args []string,
 ) (*exec.Cmd, error) {
-	if strings.HasPrefix(task.ID, runnerName+":"+targetKind+":") {
-		buildDir, target, err := taskBuildTarget(task)
-		if err != nil {
-			return nil, err
+	spec, input, err := r.validateTaskInput(task, args)
+	if err != nil {
+		return nil, err
+	}
+	discovered, err := r.rediscoverTask(ctx, projectDir, task, spec, input)
+	if err != nil {
+		return nil, err
+	}
+	if !reflect.DeepEqual(discovered, task) {
+		return nil, fmt.Errorf("task %q does not match its discovered CMake task", task.ID)
+	}
+
+	binary := commandBinary(r.binary, spec.Command.tool)
+	argv := slices.Clone(spec.Command.prefix)
+	if spec.Command.isPreset() {
+		argv = append(argv, "--preset="+input.preset)
+		argv = append(argv, args...)
+	} else {
+		if lookupErr := r.lookupBinary(); lookupErr != nil {
+			return nil, fmt.Errorf(
+				"build command for task %q: %w",
+				task.ID,
+				lookupErr,
+			)
 		}
-		argv := []string{
-			"--build",
-			filepath.Join(projectDir, filepath.FromSlash(buildDir)),
-		}
+		argv = append(argv, filepath.Join(projectDir, filepath.FromSlash(input.target.buildDir)))
 		targetArgs := args
 		var nativeArgs []string
 		if separator := slices.Index(args, "--"); separator >= 0 {
@@ -195,37 +482,18 @@ func (r *Runner) BuildCommand(
 			nativeArgs = args[separator:]
 		}
 		argv = append(argv, targetArgs...)
-		argv = append(argv, "--target", target)
+		argv = append(argv, "--target", input.target.name)
 		argv = append(argv, nativeArgs...)
-		// #nosec G204 -- task and argv come from discovered runner metadata, not a shell.
-		cmd := exec.CommandContext(ctx, r.binary, argv...)
-		cmd.Dir = projectDir
-		return cmd, nil
 	}
-
-	kind, preset, err := taskPreset(task)
-	if err != nil {
-		return nil, err
-	}
-
-	binary := r.binary
-	argv := []string{"--preset", preset}
-	switch kind {
-	case configurePreset:
-	case buildPreset:
-		argv = []string{"--build", "--preset", preset}
-	case testPreset:
-		binary = ctestBinary
-	case packagePreset:
-		binary = cpackBinary
-	case workflowPreset:
-		argv = []string{"--workflow", "--preset", preset}
-	default:
-		return nil, fmt.Errorf("task %q has an unsupported CMake preset kind %q", task.ID, kind)
-	}
-	argv = append(argv, args...)
 	// #nosec G204 -- task and argv come from discovered runner metadata, not a shell.
 	cmd := exec.CommandContext(ctx, binary, argv...)
+	if cmd.Err != nil {
+		return nil, fmt.Errorf(
+			"build command for task %q: %w",
+			task.ID,
+			runner.MarkMissingTool(binary, cmd.Err),
+		)
+	}
 	cmd.Dir = projectDir
 	return cmd, nil
 }
@@ -1073,56 +1341,44 @@ func sameProjectPath(
 	return os.SameFile(projectIdentity.info, cacheInfo)
 }
 
-func taskBuildTarget(task runner.Task) (string, string, error) {
-	prefix := runnerName + ":" + targetKind + ":"
-	if task.Runner != runnerName || !strings.HasPrefix(task.ID, prefix) {
-		return "", "", fmt.Errorf("task %q does not belong to the %s runner", task.ID, runnerName)
-	}
-	encodedBuildDir, encodedTarget, found := strings.Cut(
-		strings.TrimPrefix(task.ID, prefix),
-		":",
-	)
+func taskBuildTarget(task runner.Task, remainder string) (string, string, error) {
+	encodedBuildDir, encodedTarget, found := strings.Cut(remainder, ":")
 	if !found {
 		return "", "", fmt.Errorf("task %q has an invalid CMake target ID", task.ID)
 	}
 	buildDir, err := url.QueryUnescape(encodedBuildDir)
-	if err != nil || !validBuildDir(buildDir) {
+	if err != nil {
 		return "", "", fmt.Errorf("task %q has an invalid CMake build directory", task.ID)
 	}
 	target, err := url.QueryUnescape(encodedTarget)
-	if err != nil || !validBuildTargetName(target) {
+	if err != nil {
 		return "", "", fmt.Errorf("task %q has an invalid CMake target", task.ID)
 	}
 	if err := validateBuildTargetMetadata(task, buildDir, target); err != nil {
 		return "", "", err
 	}
+	if !validBuildDir(buildDir) {
+		return "", "", fmt.Errorf("task %q has an invalid CMake build directory", task.ID)
+	}
+	if !validBuildTargetName(target) {
+		return "", "", fmt.Errorf("task %q has an invalid CMake target", task.ID)
+	}
 	return buildDir, target, nil
 }
 
 func validateBuildTargetMetadata(task runner.Task, buildDir string, target string) error {
-	if value, ok := task.Meta["kind"]; ok {
-		kind, valid := value.(string)
-		if !valid || kind != targetKind {
-			return fmt.Errorf("task %q has an invalid CMake target kind", task.ID)
-		}
+	if len(task.Meta) != 3 {
+		return fmt.Errorf("task %q requires exactly kind, build_dir and target metadata", task.ID)
 	}
-	if value, ok := task.Meta["build_dir"]; ok {
-		metadataBuildDir, valid := value.(string)
-		if !valid || metadataBuildDir != buildDir {
-			return fmt.Errorf(
-				"task %q does not match its CMake build directory metadata",
-				task.ID,
-			)
-		}
+	if kind, valid := task.Meta["kind"].(string); !valid || kind != targetKind {
+		return fmt.Errorf("task %q has an invalid CMake target kind", task.ID)
 	}
-	if value, ok := task.Meta["target"]; ok {
-		metadataTarget, valid := value.(string)
-		if !valid || metadataTarget != target {
-			return fmt.Errorf(
-				"task %q does not match its CMake target metadata",
-				task.ID,
-			)
-		}
+	if metadataBuildDir, valid := task.Meta["build_dir"].(string); !valid ||
+		metadataBuildDir != buildDir {
+		return fmt.Errorf("task %q does not match its CMake build directory metadata", task.ID)
+	}
+	if metadataTarget, valid := task.Meta["target"].(string); !valid || metadataTarget != target {
+		return fmt.Errorf("task %q does not match its CMake target metadata", task.ID)
 	}
 	return nil
 }
@@ -1300,42 +1556,28 @@ func bestEffortPresetCommands(binary string) []presetCommand {
 }
 
 func presetCommandTable(binary string, bestEffort bool) []presetCommand {
-	return []presetCommand{
-		{
-			kind:           configurePreset,
-			binary:         binary,
-			args:           []string{"--list-presets"},
-			bestEffort:     bestEffort,
-			minimumVersion: cmakeVersion{major: 3, minor: 19},
-		},
-		{
-			kind:           buildPreset,
-			binary:         binary,
-			args:           []string{"--list-presets=build"},
-			bestEffort:     bestEffort,
-			minimumVersion: cmakeVersion{major: 3, minor: 20},
-		},
-		{
-			kind:           testPreset,
-			binary:         ctestBinary,
-			args:           []string{"--list-presets"},
-			bestEffort:     bestEffort,
-			minimumVersion: cmakeVersion{major: 3, minor: 20},
-		},
-		{
-			kind:           packagePreset,
-			binary:         cpackBinary,
-			args:           []string{"--list-presets"},
-			bestEffort:     bestEffort,
-			minimumVersion: cmakeVersion{major: 3, minor: 25},
-		},
-		{
-			kind:           workflowPreset,
-			binary:         binary,
-			args:           []string{"--list-presets=workflow"},
-			bestEffort:     bestEffort,
-			minimumVersion: cmakeVersion{major: 3, minor: 25},
-		},
+	var commands []presetCommand
+	for _, row := range taskTable().Tasks {
+		command := row.Command
+		if !command.isPreset() {
+			continue
+		}
+		commands = append(commands, presetCommandForRow(row, binary, bestEffort))
+	}
+	return commands
+}
+
+func presetCommandForRow(
+	row runner.TaskSpec[cmakeCommand],
+	binary string,
+	bestEffort bool,
+) presetCommand {
+	return presetCommand{
+		kind:           row.ID,
+		binary:         commandBinary(binary, row.Command.tool),
+		args:           row.Command.listArgs,
+		bestEffort:     bestEffort,
+		minimumVersion: row.Command.minimumVersion,
 	}
 }
 
@@ -1466,56 +1708,28 @@ func parsePresets(output string) ([]preset, error) {
 }
 
 func presetHeaderKind(line string) (string, bool) {
-	for _, kind := range []string{
-		configurePreset,
-		buildPreset,
-		testPreset,
-		packagePreset,
-		workflowPreset,
-	} {
-		if line == "Available "+kind+" presets:" {
-			return kind, true
+	for _, row := range taskTable().Tasks {
+		if row.Command.isPreset() && line == "Available "+row.ID+" presets:" {
+			return row.ID, true
 		}
 	}
 	return "", false
 }
 
-func taskPreset(task runner.Task) (string, string, error) {
-	prefix := runnerName + ":"
-	if task.Runner != runnerName || !strings.HasPrefix(task.ID, prefix) {
-		return "", "", fmt.Errorf("task %q does not belong to the %s runner", task.ID, runnerName)
+func taskPreset(task runner.Task, kind, preset string) (string, error) {
+	if kind == "" || preset == "" {
+		return "", fmt.Errorf("task %q has an invalid CMake preset ID", task.ID)
 	}
-	kind, preset, found := strings.Cut(strings.TrimPrefix(task.ID, prefix), ":")
-	if !found || kind == "" || preset == "" {
-		return "", "", fmt.Errorf("task %q has an invalid CMake preset ID", task.ID)
+	if len(task.Meta) != 2 {
+		return "", fmt.Errorf("task %q requires exactly kind and preset metadata", task.ID)
 	}
-	if value, ok := task.Meta["kind"]; ok {
-		metadataKind, valid := value.(string)
-		if !valid || metadataKind == "" {
-			return "", "", fmt.Errorf("task %q has an invalid CMake preset kind", task.ID)
-		}
-		if metadataKind != kind {
-			return "", "", fmt.Errorf(
-				"task %q does not match CMake preset kind %q",
-				task.ID,
-				metadataKind,
-			)
-		}
+	if metadataKind, valid := task.Meta["kind"].(string); !valid || metadataKind != kind {
+		return "", fmt.Errorf("task %q does not match its CMake preset kind metadata", task.ID)
 	}
-	if value, ok := task.Meta["preset"]; ok {
-		metadataPreset, valid := value.(string)
-		if !valid || metadataPreset == "" {
-			return "", "", fmt.Errorf("task %q has an invalid CMake preset name", task.ID)
-		}
-		if metadataPreset != preset {
-			return "", "", fmt.Errorf(
-				"task %q does not match CMake preset %q",
-				task.ID,
-				metadataPreset,
-			)
-		}
+	if metadataPreset, valid := task.Meta["preset"].(string); !valid || metadataPreset != preset {
+		return "", fmt.Errorf("task %q does not match its CMake preset metadata", task.ID)
 	}
-	return kind, preset, nil
+	return preset, nil
 }
 
 func hasPresetFile(projectDir string) (bool, error) {

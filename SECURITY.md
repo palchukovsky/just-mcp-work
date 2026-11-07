@@ -129,7 +129,7 @@ Disabled does not construct the just runner, so it discovers and runs nothing.
 
 ### Unreviewed runners
 
-Make, CMake, and Docker are currently explicit unreviewed declarations.
+Make and Docker are currently explicit unreviewed declarations.
 For compatibility they offer their existing unrestricted `all` behavior by
 default or `disabled`; their command review is tracked separately.
 
@@ -158,10 +158,51 @@ shell execution is acceptable.
 
 ### CMake
 
-CMake target discovery reads an existing `CMakeCache.txt` and `build.ninja`;
-listing does not configure or regenerate the build tree. Treat generated build
-trees as executable metadata: a selected target is passed to `cmake --build`
-with the same privileges as every other task.
+| Mode | Surface | Caller arguments |
+| --- | --- | --- |
+| `safe` (default) | Presets; ordinary Ninja build-tree targets | Rejected |
+| `all` | Adds install and clean targets | Passed unchanged |
+| `disabled` | No CMake presets or targets | Not applicable |
+
+Safe lists and runs configure, build, test, package and workflow presets, and
+the targets of configured Ninja and Ninja Multi-Config build trees except
+install and clean targets. It rejects every caller argument.
+
+All adds the `install`, `install/local`, `install/strip`, `install/parallel`
+and `clean` targets, with `install` and `clean` also under a Ninja Multi-Config
+`:<config>` suffix. Caller arguments are passed unchanged to `cmake`, `ctest`
+and `cpack`.
+
+Target discovery reads an existing `CMakeCache.txt` and `build.ninja`; listing
+does not configure or regenerate the build tree. Treat generated build trees as
+executable metadata: a selected target is passed to `cmake --build` with the
+same privileges as every other task.
+
+A preset runs as the single argument `--preset=<name>` to `cmake`,
+`cmake --build`, `ctest`, `cpack` or `cmake --workflow`, so a preset name that
+looks like an option stays a preset name. A target runs as
+`cmake --build <build-dir> --target <target>`.
+
+Every run re-discovers the selected task - the preset listing of its kind, or
+the configured tree and its targets - and refuses a task whose ID or metadata
+no longer matches what discovery reports; nothing starts. `ctest` and `cpack`
+are looked up on `PATH`. When one is missing, listing warns that the runner tool
+is unavailable and does not list its presets; a run of one, or of one whose
+tool disappears after listing, is refused before it starts.
+
+Runner modes are not a sandbox. In safe mode a preset or target runs the
+project's CMake code, custom commands, tests and packaging scripts as your
+user, and a preset brings its own binary directory, cache variables,
+environment and targets, which can include install or a clean first build. In
+all mode, caller arguments can also redefine cache entries (`-D`, including the
+compiler), point CMake at other source or build trees, run CMake or CTest
+scripts, select more targets or a clean first build, forward any option to the
+native build tool after `--`, write logs, reports and packages anywhere, and
+submit test results over the network. Install targets write to the install
+prefix, by default outside the workspace; clean targets delete build outputs
+and every `ADDITIONAL_CLEAN_FILES` path.
+
+Disabled does not construct the CMake runner, so it discovers and runs nothing.
 
 ## The safe Make subset
 
