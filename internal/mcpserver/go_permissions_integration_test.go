@@ -20,6 +20,7 @@ import (
 	"github.com/palchukovsky/just-mcp-work/internal/aiprofile"
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 	gorunner "github.com/palchukovsky/just-mcp-work/internal/runner/go"
+	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
 	"github.com/palchukovsky/just-mcp-work/internal/runstore"
 	"github.com/palchukovsky/just-mcp-work/internal/workspace"
 )
@@ -307,8 +308,8 @@ func TestTaskInputValidationPrecedesRunnerVersionAndProcessStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	candidate := &rejectingVersionRunner{}
-	registry, err := runner.NewRegistry(
-		runner.StaticRegistration(candidate, runner.UnreviewedPermissions("Test", "Runs test tasks.")),
+	registry, err := runnertest.NewRegistry(
+		runnertest.StaticRegistration(candidate.Name(), candidate, runner.UnreviewedPermissions("Test", "Runs test tasks.")),
 	)
 	if err != nil {
 		t.Fatal(err)

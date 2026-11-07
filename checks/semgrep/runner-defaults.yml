@@ -1,0 +1,35 @@
+# Runner sets built from declared defaults (Go). Wired into check-semgrep.
+#
+# Production code builds its runner registry from the persisted policy, or
+# disables every runner when the policy is absent. Declared defaults are `all`
+# for several runners, so a registry resolved from them is an unrestricted
+# command surface that bypasses the policy. Only tests may build one, through
+# internal/runner/runnertest.
+
+rules:
+  - id: runnertest-imported-by-production
+    message: >-
+      internal/runner/runnertest builds runner registries from declared
+      defaults and bypasses the runner policy. Import it from tests only;
+      production code resolves the catalog from the persisted policy.
+    severity: ERROR
+    languages: [go]
+    pattern-either:
+      - pattern: import "github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
+      - pattern: import $ALIAS "github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
+    paths:
+      exclude:
+        - "**/*_test.go"
+
+  - id: resolve-declared-defaults
+    message: >-
+      Resolve(nil) enables every runner in its declared default mode and
+      bypasses the runner policy. Resolve the persisted policy selections, or
+      DisabledSelections when there is no policy; tests use runnertest.
+    severity: ERROR
+    languages: [go]
+    pattern: $CATALOG.Resolve(nil)
+    paths:
+      exclude:
+        - "**/*_test.go"
+        - "internal/runner/runnertest/**"

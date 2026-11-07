@@ -33,6 +33,7 @@ import (
 	"github.com/palchukovsky/just-mcp-work/internal/executor"
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 	agentrunner "github.com/palchukovsky/just-mcp-work/internal/runner/agent"
+	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
 	"github.com/palchukovsky/just-mcp-work/internal/runstore"
 	"github.com/palchukovsky/just-mcp-work/internal/updatecheck"
 	"github.com/palchukovsky/just-mcp-work/internal/version"
@@ -447,7 +448,7 @@ func TestListTasksExplainsAnEmptyRunner(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "justfile"), []byte("fixture"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	runners, err := runner.NewRegistry(testRegistration(unavailableToolRunner{}))
+	runners, err := runnertest.NewRegistry(testRegistration(unavailableToolRunner{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -495,7 +496,7 @@ func TestDirectHandlerFlow(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "justfile"), []byte("fixture"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	runners, err := runner.NewRegistry(testRegistration(handlerRunner{}))
+	runners, err := runnertest.NewRegistry(testRegistration(handlerRunner{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -618,7 +619,7 @@ func TestListProjectsFilterDefaultsDoNotLimitTaskLookup(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	runners, err := runner.NewRegistry(testRegistration(handlerRunner{}))
+	runners, err := runnertest.NewRegistry(testRegistration(handlerRunner{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -763,7 +764,7 @@ func TestMCPServerHelperProcess(t *testing.T) {
 		}
 	case "mcp":
 		root := t.TempDir()
-		runners, err := runner.NewRegistry()
+		runners, err := runnertest.NewRegistry()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -1238,7 +1239,7 @@ func TestAgentWriteScopeComesFromRunner(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "allowed"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	runners, err := runner.NewRegistry(agentrunner.Registration(
+	runners, err := runnertest.NewRegistry(agentrunner.Registration(
 		"/usr/bin/false",
 		"/usr/bin/false",
 		"/usr/bin/false",
@@ -2225,7 +2226,7 @@ func TestEarlyRejectionsReachMCPClientWithWorktreeRoot(t *testing.T) {
 
 func TestNewRejectsSubMillisecondTaskTimeout(t *testing.T) {
 	root := t.TempDir()
-	runners, err := runner.NewRegistry()
+	runners, err := runnertest.NewRegistry()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2254,7 +2255,7 @@ func setTestTempDir(t *testing.T, dir string) {
 
 func newShellTestServer(t *testing.T, root string) *Server {
 	t.Helper()
-	runners, err := runner.NewRegistry()
+	runners, err := runnertest.NewRegistry()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2283,7 +2284,7 @@ func newRunnerTestServer(t *testing.T, root string, candidate runner.Runner) *Se
 	if err := os.WriteFile(filepath.Join(root, "justfile"), []byte("fixture"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	runners, err := runner.NewRegistry(testRegistration(candidate))
+	runners, err := runnertest.NewRegistry(testRegistration(candidate))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2309,7 +2310,7 @@ func newRunnerTestServer(t *testing.T, root string, candidate runner.Runner) *Se
 func TestNewRejectsRunStoreFromAnotherRoot(t *testing.T) {
 	registryRoot := t.TempDir()
 	storeRoot := t.TempDir()
-	runners, err := runner.NewRegistry()
+	runners, err := runnertest.NewRegistry()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2329,7 +2330,7 @@ func TestNewRejectsRunStoreFromAnotherRoot(t *testing.T) {
 
 func TestNewRejectsRunStoreFromAnotherWorktree(t *testing.T) {
 	root := t.TempDir()
-	runners, err := runner.NewRegistry()
+	runners, err := runnertest.NewRegistry()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2394,7 +2395,7 @@ func TestUpdateNoticeKeepsPrimaryToolResultAndStatusIsFresh(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "justfile"), []byte("fixture"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	runners, err := runner.NewRegistry(testRegistration(handlerRunner{}))
+	runners, err := runnertest.NewRegistry(testRegistration(handlerRunner{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2456,7 +2457,7 @@ func TestGitHubFailureDoesNotBreakRegularTool(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "justfile"), []byte("fixture"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	runners, err := runner.NewRegistry(testRegistration(handlerRunner{}))
+	runners, err := runnertest.NewRegistry(testRegistration(handlerRunner{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2552,7 +2553,7 @@ func TestListTasksRunnerFilterKeepsNonRunnerIssues(t *testing.T) {
 			t.Fatal(writeErr)
 		}
 	}
-	runners, err := runner.NewRegistry(
+	runners, err := runnertest.NewRegistry(
 		testRegistration(issueRunner{name: "alpha"}),
 		testRegistration(issueRunner{name: "beta"}),
 	)
@@ -2728,7 +2729,7 @@ func TestListProjectsAnnotatesLinkedWorktreeOnly(t *testing.T) {
 			t.Fatal(writeErr)
 		}
 	}
-	runners, err := runner.NewRegistry(testRegistration(handlerRunner{}))
+	runners, err := runnertest.NewRegistry(testRegistration(handlerRunner{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2779,7 +2780,7 @@ func TestListProjectsAnnotatesLinkedWorktreeOnly(t *testing.T) {
 }
 
 func testRegistration(candidate runner.Runner) runner.Registration {
-	return runner.StaticRegistration(candidate, runner.UnreviewedPermissions("Test", "Runs test tasks."))
+	return runnertest.StaticRegistration(candidate.Name(), candidate, runner.UnreviewedPermissions("Test", "Runs test tasks."))
 }
 
 // TestClaudePermissionsCoverEveryRegisteredTool guards the managed Claude

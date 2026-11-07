@@ -1,7 +1,8 @@
 # Semgrep invariant gate
 
 Project-specific checks for invariants `golangci-lint` does not cover: text
-hygiene, reference isolation, and swallowed errors, for a public repository.
+hygiene, reference isolation, swallowed errors, and runner policy bypass, for
+a public repository.
 Rules are worded neutrally - they read as style, security, and architecture
 checks.
 
@@ -18,7 +19,8 @@ The generic rules (`text-style.yml`, `isolation.yml`, `ascii-punctuation.yml`,
 `tracker-ids.yml`) carry no `paths.include`: they scan every text file Semgrep
 can read across the whole tree (`.go`, `.py`, `.md`, `.yml`, `.json`,
 justfiles, `.gitignore`/`.gitattributes`), not only source files. `errors-go.yml`
-is Go-specific by `languages: [go]`, not by an include list. Each rule's own
+and `runner-defaults.yml` are Go-specific by `languages: [go]`, not by an
+include list. Each rule's own
 `paths.exclude` is what narrows it, and every exclusion is documented in the
 rule file it appears in.
 
@@ -32,6 +34,10 @@ rule file it appears in.
   assignments (`_ = call(...)` and `_, _ = call(...)`);
   `error-dropped-on-return` catches a checked error path that returns without
   the error.
+- `runner-defaults.yml` - no runner registry built from declared defaults in
+  production code: `runnertest-imported-by-production` keeps
+  `internal/runner/runnertest` test-only, `resolve-declared-defaults` catches
+  `Resolve(nil)` outside tests and that package.
 
 ## Documented exceptions
 

@@ -121,20 +121,6 @@ func NewRegistration(
 	return Registration{name: name, permissions: permissions, factory: factory}
 }
 
-// StaticRegistration adapts a runner whose commands have not yet been split
-// by mode. The caller must still provide an explicit permission declaration.
-func StaticRegistration(candidate Runner, permissions PermissionDeclaration) Registration {
-	name := ""
-	if !isNilRunner(candidate) {
-		name = candidate.Name()
-	}
-	return NewRegistration(
-		name,
-		permissions,
-		func(Mode) (Runner, error) { return candidate, nil },
-	)
-}
-
 // Selection overrides one registration's declared default mode.
 type Selection struct {
 	Name string
@@ -180,16 +166,6 @@ func NewCatalog(registrations ...Registration) (*Catalog, error) {
 		catalog.byName[registration.name] = registration
 	}
 	return catalog, nil
-}
-
-// NewRegistry resolves declared defaults through the same validated catalog
-// boundary. It accepts registrations, never raw runners.
-func NewRegistry(registrations ...Registration) (*Registry, error) {
-	catalog, err := NewCatalog(registrations...)
-	if err != nil {
-		return nil, err
-	}
-	return catalog.Resolve(nil)
 }
 
 func validateRegistration(registration Registration) error {

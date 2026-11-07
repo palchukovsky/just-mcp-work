@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
+	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
 )
 
 func TestDiscoverProjectsAndSurfaceInvalidJustfile(t *testing.T) {
@@ -26,7 +27,7 @@ func TestDiscoverProjectsAndSurfaceInvalidJustfile(t *testing.T) {
 	writeFile(t, filepath.Join(root, "invalid", ".justfile"), "invalid syntax")
 	writeFile(t, filepath.Join(root, ".git", "ignored", "justfile"), "ignored")
 
-	runners, err := runner.NewRegistry(testRegistration(fakeJustRunner{}))
+	runners, err := runnertest.NewRegistry(testRegistration(fakeJustRunner{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +72,7 @@ func TestDiscoverReportsMissingToolAsWarning(t *testing.T) {
 	writeFile(t, filepath.Join(root, "justfile"), "root")
 	writeFile(t, filepath.Join(root, "Makefile"), "root")
 
-	runners, err := runner.NewRegistry(
+	runners, err := runnertest.NewRegistry(
 		testRegistration(fakeJustRunner{}),
 		testRegistration(unavailableToolRunner{}),
 	)
@@ -203,7 +204,7 @@ func TestDiscoverKeepsProjectWithOnlyWarnings(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "Makefile"), "root")
 
-	runners, err := runner.NewRegistry(testRegistration(detectUnavailableToolRunner{}))
+	runners, err := runnertest.NewRegistry(testRegistration(detectUnavailableToolRunner{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +236,7 @@ func TestDiscoverKeepsPartiallyDiscoveredTasks(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "Makefile"), "root")
 
-	runners, err := runner.NewRegistry(testRegistration(partialFakeMakeRunner{}))
+	runners, err := runnertest.NewRegistry(testRegistration(partialFakeMakeRunner{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +341,7 @@ func TestDiscoverSkipsJustfileIncludedByParentProject(t *testing.T) {
 	writeFile(t, filepath.Join(root, "justfile"), "root")
 	writeFile(t, filepath.Join(root, "nested", "justfile"), "nested")
 	writeFile(t, filepath.Join(root, "invalid", "justfile"), "invalid")
-	runners, err := runner.NewRegistry(
+	runners, err := runnertest.NewRegistry(
 		testRegistration(includingFakeJustRunner{
 			included: filepath.Join(root, "nested"),
 		}),
@@ -388,7 +389,7 @@ func TestDiscoverSuppressesOnlyIncludedJustRunnerAfterFullScan(t *testing.T) {
 	writeFile(t, filepath.Join(shared, "justfile"), "shared")
 	writeFile(t, filepath.Join(shared, "Makefile"), "shared")
 	writeFile(t, filepath.Join(root, "z", "app", "justfile"), "app")
-	runners, err := runner.NewRegistry(
+	runners, err := runnertest.NewRegistry(
 		testRegistration(includingFakeJustRunner{included: shared}),
 		testRegistration(fakeMakeRunner{}),
 	)
@@ -446,7 +447,7 @@ func TestDiscoverFilterPrunesBeforeInspection(t *testing.T) {
 		writeFile(t, filepath.Join(root, path), "fixture")
 	}
 	calls := 0
-	runners, err := runner.NewRegistry(
+	runners, err := runnertest.NewRegistry(
 		testRegistration(countingFakeJustRunner{calls: &calls}),
 	)
 	if err != nil {
@@ -552,7 +553,7 @@ func TestDiscoverFilterKeepsProjectDetailsAndValidatesInput(t *testing.T) {
 	writeFile(t, filepath.Join(root, "dual", "justfile"), "fixture")
 	writeFile(t, filepath.Join(root, "dual", "Makefile"), "fixture")
 	writeFile(t, filepath.Join(root, "just-only", "justfile"), "fixture")
-	runners, err := runner.NewRegistry(
+	runners, err := runnertest.NewRegistry(
 		testRegistration(fakeJustRunner{}),
 		testRegistration(fakeMakeRunner{}),
 	)
@@ -683,7 +684,7 @@ func TestNewRegistryRefusesAnExclusionWrittenForAnotherTree(t *testing.T) {
 
 func mustRunnerRegistry(t *testing.T) *runner.Registry {
 	t.Helper()
-	registry, err := runner.NewRegistry(testRegistration(fakeJustRunner{}))
+	registry, err := runnertest.NewRegistry(testRegistration(fakeJustRunner{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -697,7 +698,7 @@ func TestDiscoverDoesNotDescendIntoDirectorySymlink(t *testing.T) {
 	if err := os.Symlink(external, filepath.Join(root, "linked")); err != nil {
 		t.Skipf("directory symlinks unavailable: %v", err)
 	}
-	runners, err := runner.NewRegistry(testRegistration(fakeJustRunner{}))
+	runners, err := runnertest.NewRegistry(testRegistration(fakeJustRunner{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2147,7 +2148,7 @@ func canonicalTestPath(t *testing.T, path string) string {
 }
 
 func testRegistration(candidate runner.Runner) runner.Registration {
-	return runner.StaticRegistration(candidate, runner.UnreviewedPermissions("Test", "Runs test tasks."))
+	return runnertest.StaticRegistration(candidate.Name(), candidate, runner.UnreviewedPermissions("Test", "Runs test tasks."))
 }
 
 func (fakeJustRunner) Detect(projectDir string) (bool, error) {

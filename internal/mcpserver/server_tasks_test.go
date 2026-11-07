@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
+	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
 	"github.com/palchukovsky/just-mcp-work/internal/runstore"
 	"github.com/palchukovsky/just-mcp-work/internal/workspace"
 )
@@ -169,7 +170,7 @@ func newCatalogTestServerWithRunner(t *testing.T, candidate runner.Runner) *Serv
 	if err := os.WriteFile(filepath.Join(root, "justfile"), []byte("fixture"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	runners, err := runner.NewRegistry(testRegistration(candidate))
+	runners, err := runnertest.NewRegistry(testRegistration(candidate))
 	if err != nil {
 		t.Fatal(err)
 	}
