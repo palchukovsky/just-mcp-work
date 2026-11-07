@@ -182,7 +182,8 @@ nothing explains itself without a second call.
   `cmake:target:<build-dir>:<target>`, with both parts URL-escaped.
 - **`docker`** - `docker:build` for the Dockerfile, `docker:compose:up`,
   `docker:compose:down`, and `docker:compose:up:<service>` for Compose.
-  Arguments are options; a bare word is taken by Compose as another service.
+  In `safe` mode every caller argument is refused. In `all` mode arguments
+  are options; a bare word after `compose up` is another service to start.
 - **`go`** - `go:build`, `go:test`, `go:vet`, `go:mod:download`, and, in `all`
   mode, `go:fmt`, `go:mod:tidy`, and `go:any`. Every fixed task rejects
   arguments; only `go:any` forwards argv.
@@ -407,7 +408,8 @@ surface.
 | `just` | `safe`, `all`, `disabled` | `safe` |
 | `agent` | `safe`, `disabled` | `safe` |
 | `cmake` | `safe`, `all`, `disabled` | `safe` |
-| `make`, `docker` | `all`, `disabled` | `all` |
+| `docker` | `safe`, `all`, `disabled` | `safe` |
+| `make` | `all`, `disabled` | `all` |
 
 In Go `safe` mode the four fixed tasks reject caller arguments outright. `all`
 adds `go:fmt`, `go:mod:tidy`, and the unrestricted `go:any`. `disabled` does
@@ -436,8 +438,12 @@ to widen the surface. This reduces the
 command surface, not the trust boundary. Without `write_scope`, the launched
 agent inherits the operator's permissions and unrestricted filesystem access
 in the checkout. `disabled` does not construct the agent runner.
-Make and Docker are still unreviewed: they offer their existing
-unrestricted surface or nothing.
+In Docker `safe` mode, the fixed build and Compose tasks refuse caller
+arguments; `all` forwards them as `docker build` or `docker compose` options.
+Neither mode limits what the Dockerfile and Compose files do through the
+Docker daemon, which is root-equivalent on most hosts.
+Make is still unreviewed: it offers its existing unrestricted surface or
+nothing.
 
 **A task can be absent on purpose.** When a task you expected is not in the
 listing, the operator may have withheld its runner. Do not edit build files

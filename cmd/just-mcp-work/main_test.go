@@ -1168,7 +1168,7 @@ func TestInitQuestionsUseDefaultsAndPersistCanonicalSelections(t *testing.T) {
 		{Name: "just", Mode: runner.ModeSafe},
 		{Name: "agent", Mode: runner.ModeSafe},
 		{Name: "cmake", Mode: runner.ModeSafe},
-		{Name: "docker", Mode: runner.ModeAll},
+		{Name: "docker", Mode: runner.ModeSafe},
 		{Name: "go", Mode: runner.ModeSafe},
 		{Name: "make", Mode: runner.ModeAll},
 	}
@@ -1886,7 +1886,7 @@ func TestInitReconcilesChangedRunnerSet(t *testing.T) {
 		{Name: "just", Mode: runner.ModeDisabled},
 		{Name: "agent", Mode: runner.ModeSafe},
 		{Name: "cmake", Mode: runner.ModeSafe},
-		{Name: "docker", Mode: runner.ModeAll},
+		{Name: "docker", Mode: runner.ModeSafe},
 		{Name: "go", Mode: runner.ModeSafe},
 		{Name: "make", Mode: runner.ModeAll},
 	}
@@ -3237,7 +3237,7 @@ func TestProductionCatalogDeclaresEveryInitQuestion(t *testing.T) {
 	if len(requests) != 6 {
 		t.Fatalf("permission requests = %#v", requests)
 	}
-	for _, index := range []int{3, 5} {
+	for _, index := range []int{5} {
 		request := requests[index]
 		if request.Reviewed || request.Default != runner.ModeAll || len(request.Choices) != 2 ||
 			request.Choices[0].Mode != runner.ModeAll ||
@@ -3245,13 +3245,19 @@ func TestProductionCatalogDeclaresEveryInitQuestion(t *testing.T) {
 			t.Errorf("unreviewed permission request = %#v", request)
 		}
 	}
-	if request := requests[0]; request.Name != "just" || !request.Reviewed ||
-		request.Default != runner.ModeSafe {
-		t.Fatalf("just permission request = %#v", request)
+	for index, name := range map[int]string{0: "just", 3: "docker", 4: "go"} {
+		request := requests[index]
+		if request.Name != name || !request.Reviewed || request.Default != runner.ModeSafe {
+			t.Fatalf("%s permission request = %#v", name, request)
+		}
 	}
-	if request := requests[4]; request.Name != "go" || !request.Reviewed ||
-		request.Default != runner.ModeSafe {
-		t.Fatalf("Go permission request = %#v", request)
+	var dockerModes []runner.Mode
+	for _, choice := range requests[3].Choices {
+		dockerModes = append(dockerModes, choice.Mode)
+	}
+	wantDockerModes := []runner.Mode{runner.ModeSafe, runner.ModeAll, runner.ModeDisabled}
+	if !slices.Equal(dockerModes, wantDockerModes) {
+		t.Fatalf("Docker permission choices = %#v", requests[3].Choices)
 	}
 }
 

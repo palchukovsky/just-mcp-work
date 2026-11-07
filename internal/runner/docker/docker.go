@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -25,10 +26,10 @@ import (
 const (
 	runnerName        = "docker"
 	dockerfileName    = "Dockerfile"
-	dockerBuildTaskID = runnerName + ":build"
-	composeUpTaskID   = runnerName + ":compose:up"
-	composeDownTaskID = runnerName + ":compose:down"
-	composeServiceID  = composeUpTaskID + ":"
+	buildRow          = "build"
+	composeUpRow      = "compose:up"
+	composeServiceRow = "compose:up:<service>"
+	composeDownRow    = "compose:down"
 	buildTaskKind     = "build"
 	composeTaskKind   = "compose"
 	imageNamespace    = "jmw"
@@ -50,6 +51,15 @@ const (
 	profileKind       = "profile"
 	serviceKind       = "service"
 )
+
+func rowPlaceholders() map[string][]string {
+	return map[string][]string{
+		buildRow:          {"<dockerfile>", "<image>"},
+		composeUpRow:      {"<compose-files>"},
+		composeServiceRow: {"<compose-files>", "<service>"},
+		composeDownRow:    {"<compose-files>", "<profiles>"},
+	}
+}
 
 // composeFamily is one Docker Compose file naming family. Compose combines a
 // base file only with an override of the same family, so the override of
@@ -105,32 +115,228 @@ type Runner struct {
 	lookPath       func(string) (string, error)
 	caches         map[string]*composeCache
 	binary         string
+	mode           runner.Mode
+	table          runner.TaskTable[dockerCommand]
 	cachesMutex    sync.Mutex
 }
 
-// New constructs a Docker runner. An empty binary uses "docker" from PATH.
+type dockerCommand struct {
+	arguments string
+	argv      []string
+}
+
+type taskSpec = runner.TaskSpec[dockerCommand]
+
+// New constructs a safe Docker runner. An empty binary uses "docker" from PATH.
 func New(binary string) *Runner {
+	return newRunner(binary, runner.ModeSafe, taskTable())
+}
+
+func newRunner(binary string, mode runner.Mode, table runner.TaskTable[dockerCommand]) *Runner {
 	if binary == "" {
 		binary = runnerName
 	}
+	table = table.Clone(func(command dockerCommand) dockerCommand {
+		command.argv = slices.Clone(command.argv)
+		return command
+	})
 	return &Runner{
 		binary:         binary,
+		mode:           mode,
+		table:          table,
 		commandContext: exec.CommandContext,
 		lookPath:       exec.LookPath,
 		caches:         make(map[string]*composeCache),
 	}
 }
 
-// Registration explicitly keeps the unreviewed Docker command policy enabled.
+// Registration declares the reviewed Docker modes and validates their task table.
 func Registration(binary string) runner.Registration {
+	return registration(binary, taskTable())
+}
+
+func registration(binary string, table runner.TaskTable[dockerCommand]) runner.Registration {
 	return runner.NewRegistration(
 		runnerName,
-		runner.UnreviewedPermissions(
-			"Docker",
-			"Builds images from Dockerfiles and starts or stops Docker Compose services.",
-		),
-		func(runner.Mode) (runner.Runner, error) { return New(binary), nil },
+		table.Permissions(),
+		func(mode runner.Mode) (runner.Runner, error) {
+			if err := validateTaskSpecs(table); err != nil {
+				return nil, err
+			}
+			return newRunner(binary, mode, table), nil
+		},
 	)
+}
+
+func taskTable() runner.TaskTable[dockerCommand] {
+	const upArguments = "Arguments are passed to \"compose up\" as options; " +
+		"a bare word is taken by Compose as another service to start."
+	return runner.TaskTable[dockerCommand]{
+		Runner:  runnerName,
+		Noun:    "Docker",
+		Title:   "Docker",
+		Summary: "Builds images from Dockerfiles and starts or stops Docker Compose services.",
+		Default: runner.ModeSafe,
+		Choices: []runner.PermissionChoice{
+			{
+				Mode:  runner.ModeSafe,
+				Label: "Reduced access (safe default)",
+				Description: "Allow only the project's fixed docker build, compose up of the " +
+					"default services or of one service, and compose down. " +
+					"These fixed tasks reject all caller arguments.",
+				Warning: "Runner modes reduce exposed commands; they are not a sandbox. " +
+					"Docker daemon access is root-equivalent on most hosts, and the project's " +
+					"Dockerfile and Compose files decide what runs: they can start privileged " +
+					"containers, mount host paths, use the host network, read env files and " +
+					"include Compose files from outside the project, and build or pull images. " +
+					"Compose also takes COMPOSE_* settings from the server's environment and " +
+					"the project's .env file, which can change the Compose project name, " +
+					"enable profiles and make compose up remove orphan containers; " +
+					"COMPOSE_REMOVE_ORPHANS in the server's environment also makes compose " +
+					"down remove one-off compose run and orphan containers. " +
+					"compose down stops and removes the containers of the services the Compose " +
+					"files declare, including ones started by hand, with their writable layers, " +
+					"and the networks the project declares unless a remaining container still " +
+					"uses them; without that setting it keeps one-off compose run and orphan " +
+					"containers, and it keeps volumes, images and external networks.",
+			},
+			{
+				Mode:  runner.ModeAll,
+				Label: "All options",
+				Description: "Pass caller arguments to the same tasks as docker build and " +
+					"docker compose options.",
+				Warning: "Includes every safe-mode risk; caller options can also choose another " +
+					"Dockerfile, build context or builder (which can run the build on another " +
+					"Docker context's daemon), write build output to host paths, " +
+					"pass host secrets and the SSH agent, allow the host network or insecure " +
+					"builds, overwrite or push image tags, start extra services, rebuild, " +
+					"recreate or scale them, remove orphan containers, and delete volumes and " +
+					"images with compose down.",
+			},
+			{
+				Mode:        runner.ModeDisabled,
+				Label:       "Disabled",
+				Description: "Do not expose the Docker runner or any Docker tasks.",
+			},
+		},
+		Policies: []runner.ArgumentPolicy{runner.ArgumentsRejected, runner.ArgumentsForwarded},
+		Tasks: []taskSpec{
+			{
+				ID: buildRow, Name: "build",
+				Description: "Build the project Dockerfile as <image>.",
+				Access: map[runner.Mode]runner.ArgumentPolicy{
+					runner.ModeSafe: runner.ArgumentsRejected,
+					runner.ModeAll:  runner.ArgumentsForwarded,
+				},
+				Command: dockerCommand{
+					argv: []string{"build", "--file", "<dockerfile>", "--tag", "<image>", "<args>", "."},
+					arguments: "Arguments are passed to \"docker build\" as options, " +
+						"before the build context.",
+				},
+			},
+			// No profiles: profiled services have their own tasks, and enabling all
+			// profiles would also run opt-in one-shot services such as migrations.
+			// Compose enables a named service's profiles itself, so its row needs none.
+			{
+				ID: composeUpRow, Name: "compose up",
+				Description: "Start the default Docker Compose services in detached mode. " +
+					"A service behind a profile has its own task.",
+				Access: map[runner.Mode]runner.ArgumentPolicy{
+					runner.ModeSafe: runner.ArgumentsRejected,
+					runner.ModeAll:  runner.ArgumentsForwarded,
+				},
+				Command: dockerCommand{
+					argv:      []string{"compose", "<compose-files>", "up", "--detach", "<args>"},
+					arguments: upArguments,
+				},
+			},
+			{
+				ID: composeServiceRow, Name: "compose up <service>",
+				Description: "Start Docker Compose service <service> in detached mode.",
+				Access: map[runner.Mode]runner.ArgumentPolicy{
+					runner.ModeSafe: runner.ArgumentsRejected,
+					runner.ModeAll:  runner.ArgumentsForwarded,
+				},
+				Command: dockerCommand{
+					argv: []string{
+						"compose", "<compose-files>", "up", "--detach", "<args>", "<service>",
+					},
+					arguments: upArguments,
+				},
+			},
+			// Name every profile: down otherwise leaves profile containers running,
+			// and those services are startable through their own tasks.
+			{
+				ID: composeDownRow, Name: "compose down",
+				Description: "Stop and remove the Docker Compose services of this project, " +
+					"including services behind a profile.",
+				Access: map[runner.Mode]runner.ArgumentPolicy{
+					runner.ModeSafe: runner.ArgumentsRejected,
+					runner.ModeAll:  runner.ArgumentsForwarded,
+				},
+				Command: dockerCommand{
+					argv:      []string{"compose", "<compose-files>", "<profiles>", "down", "<args>"},
+					arguments: "Arguments are passed to \"compose down\" as options.",
+				},
+			},
+		},
+	}
+}
+
+func validateTaskSpecs(table runner.TaskTable[dockerCommand]) error {
+	if err := table.Validate(); err != nil {
+		return err //nolint:wrapcheck // The table error already names the Docker runner.
+	}
+	contracts := rowPlaceholders()
+	for _, spec := range table.Tasks {
+		contract, known := contracts[spec.ID]
+		if !known {
+			return fmt.Errorf("docker task %q has no placeholder contract", spec.ID)
+		}
+		want := map[string]int{"<args>": 0}
+		for _, placeholder := range contract {
+			want[placeholder] = 1
+		}
+		for _, policy := range spec.Access {
+			if policy == runner.ArgumentsForwarded {
+				want["<args>"] = 1
+			}
+		}
+		counts := make(map[string]int, len(want))
+		for _, word := range spec.Command.argv {
+			if !isPlaceholder(word) {
+				continue
+			}
+			if _, allowed := want[word]; !allowed {
+				for _, placeholders := range contracts {
+					if slices.Contains(placeholders, word) {
+						return fmt.Errorf("docker task %q has an unexpected %s", spec.ID, word)
+					}
+				}
+				return unknownPlaceholder(spec.ID, word)
+			}
+			counts[word]++
+		}
+		for placeholder, count := range want {
+			if counts[placeholder] != count {
+				return fmt.Errorf(
+					"docker task %q has invalid %s count %d",
+					spec.ID,
+					placeholder,
+					counts[placeholder],
+				)
+			}
+		}
+	}
+	return nil
+}
+
+func isPlaceholder(word string) bool {
+	return strings.HasPrefix(word, "<") && strings.HasSuffix(word, ">")
+}
+
+func unknownPlaceholder(taskID string, word string) error {
+	return fmt.Errorf("docker task %q has unknown placeholder %q", taskID, word)
 }
 
 // Name returns the stable runner name.
@@ -143,7 +349,7 @@ func (r *Runner) command(ctx context.Context, projectDir string, argv ...string)
 	if newCommand == nil {
 		newCommand = exec.CommandContext
 	}
-	// #nosec G204 -- binary is local config and argv is discovered metadata, never a shell.
+	// #nosec G204 -- binary is local config; argv uses reviewed templates and discovery, no shell.
 	cmd := newCommand(ctx, r.binary, argv...)
 	cmd.Dir = projectDir
 	return cmd
@@ -194,7 +400,11 @@ func (r *Runner) ListTasks(ctx context.Context, projectDir string) ([]runner.Tas
 
 	var tasks []runner.Task
 	if _, err := findDockerfile(projectDir); err == nil {
-		tasks = append(tasks, dockerfileTask(projectDir))
+		for _, spec := range r.table.Tasks {
+			if spec.ID == buildRow && r.table.Grants(spec.ID, r.mode) {
+				tasks = append(tasks, canonicalTask(spec, r.mode, imageReference(projectDir), ""))
+			}
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -210,7 +420,20 @@ func (r *Runner) ListTasks(ctx context.Context, projectDir string) ([]runner.Tas
 	if err != nil {
 		return sortTasks(tasks), err
 	}
-	return sortTasks(append(tasks, composeTasks(layout.services)...)), nil
+	for _, spec := range r.table.Tasks {
+		if !r.table.Grants(spec.ID, r.mode) {
+			continue
+		}
+		switch spec.ID {
+		case composeUpRow, composeDownRow:
+			tasks = append(tasks, canonicalTask(spec, r.mode, "", ""))
+		case composeServiceRow:
+			for _, service := range layout.services {
+				tasks = append(tasks, canonicalTask(spec, r.mode, "", service))
+			}
+		}
+	}
+	return sortTasks(tasks), nil
 }
 
 func sortTasks(tasks []runner.Task) []runner.Task {
@@ -221,94 +444,101 @@ func sortTasks(tasks []runner.Task) []runner.Task {
 }
 
 // BuildCommand creates an argv-only invocation for a discovered Docker task.
-// Arguments are placed where Docker expects options, before the positional
-// build context or Compose service. Appending them at the end would turn a bare
-// word into an extra image context or an extra started service.
+// The table places authorized arguments before the build context or service.
 func (r *Runner) BuildCommand(
 	ctx context.Context,
 	projectDir string,
 	task runner.Task,
 	args []string,
 ) (*exec.Cmd, error) {
-	if task.Runner != runnerName {
-		return nil, fmt.Errorf("task %q does not belong to the %s runner", task.ID, runnerName)
-	}
-	var (
-		argv []string
-		err  error
-	)
-	switch {
-	case task.ID == dockerBuildTaskID:
-		argv, err = buildCommand(projectDir, args)
-	case task.ID == composeUpTaskID:
-		argv, err = composeUpCommand(projectDir, "", args)
-	case task.ID == composeDownTaskID:
-		argv, err = r.composeDownCommand(ctx, projectDir, args)
-	case strings.HasPrefix(task.ID, composeServiceID):
-		service := strings.TrimPrefix(task.ID, composeServiceID)
-		if !validComposeName(service) {
-			return nil, fmt.Errorf("task %q has an invalid Docker Compose service", task.ID)
-		}
-		argv, err = composeUpCommand(projectDir, service, args)
-	default:
-		return nil, fmt.Errorf("task %q has an unsupported Docker action", task.ID)
-	}
+	spec, service, err := r.commandSpec(task, args)
 	if err != nil {
 		return nil, err
+	}
+	values := map[string][]string{"<args>": args}
+	if spec.ID == buildRow {
+		image := imageReference(projectDir)
+		if task.Meta["image"] != image {
+			return nil, fmt.Errorf("task %q does not match the image of this project", task.ID)
+		}
+		dockerfile, err := findDockerfile(projectDir)
+		if err != nil {
+			return nil, err
+		}
+		values["<dockerfile>"] = []string{dockerfile}
+		values["<image>"] = []string{image}
+	} else {
+		composeFiles, err := findComposeFiles(projectDir)
+		if err != nil {
+			return nil, err
+		}
+		values["<compose-files>"] = composeFlags("--file", composeFiles)
+		if spec.ID == composeDownRow {
+			layout, err := r.discoverCompose(ctx, projectDir, composeFiles)
+			if err != nil {
+				return nil, err
+			}
+			values["<profiles>"] = composeFlags("--profile", layout.profiles)
+		}
+		if spec.ID == composeServiceRow {
+			values["<service>"] = []string{service}
+		}
+	}
+	var argv []string
+	for _, word := range spec.Command.argv {
+		if value, known := values[word]; known {
+			argv = append(argv, value...)
+		} else {
+			if isPlaceholder(word) {
+				return nil, unknownPlaceholder(spec.ID, word)
+			}
+			argv = append(argv, word)
+		}
 	}
 	return r.command(ctx, projectDir, argv...), nil
 }
 
-// buildCommand builds the Dockerfile under a tag that is stable for one project
-// directory, so repeated builds replace that one image instead of leaving a
-// dangling image per run, and two same-named projects never overwrite each
-// other's image.
-func buildCommand(projectDir string, args []string) ([]string, error) {
-	dockerfilePath, err := findDockerfile(projectDir)
-	if err != nil {
-		return nil, err
-	}
-	argv := []string{"build", "--file", dockerfilePath, "--tag", imageReference(projectDir)}
-	argv = append(argv, args...)
-	return append(argv, "."), nil
+// ValidateTaskInput checks the mode and canonical task without discovery or I/O.
+func (r *Runner) ValidateTaskInput(task runner.Task, args []string) error {
+	_, _, err := r.commandSpec(task, args)
+	return err
 }
 
-// composeUpCommand starts the services Docker Compose starts by default. A
-// service behind a profile stays out: it is discovered as its own task, and
-// enabling every profile here would also run opt-in one-shot services such as
-// migrations. Compose enables the profiles of an explicitly named service by
-// itself, so the service task needs no profile flag either.
-func composeUpCommand(projectDir string, service string, args []string) ([]string, error) {
-	composeFiles, err := findComposeFiles(projectDir)
-	if err != nil {
-		return nil, err
-	}
-	argv := append(composeCommand(composeFiles, nil), "up", "--detach")
-	argv = append(argv, args...)
-	if service != "" {
-		argv = append(argv, service)
-	}
-	return argv, nil
-}
-
-// composeDownCommand stops the whole project. Every declared profile is named
-// explicitly because "down" leaves the containers of profile services running
-// otherwise, and those services are startable through their own tasks.
-func (r *Runner) composeDownCommand(
-	ctx context.Context,
-	projectDir string,
+func (r *Runner) commandSpec(
+	task runner.Task,
 	args []string,
-) ([]string, error) {
-	composeFiles, err := findComposeFiles(projectDir)
+) (taskSpec, string, error) {
+	rowID, err := r.table.TaskName(task)
 	if err != nil {
-		return nil, err
+		return taskSpec{}, "", err //nolint:wrapcheck // Names the task.
 	}
-	layout, err := r.discoverCompose(ctx, projectDir, composeFiles)
+	service := ""
+	if suffix, found := strings.CutPrefix(rowID, composeUpRow+":"); found {
+		service = suffix
+		if !validComposeName(service) {
+			return taskSpec{}, "",
+				fmt.Errorf("task %q has an invalid Docker Compose service", task.ID)
+		}
+		rowID = composeServiceRow
+	}
+	spec, _, err := r.table.Authorize(task, rowID, r.mode, args)
 	if err != nil {
-		return nil, err
+		return taskSpec{}, "", err //nolint:wrapcheck // Names the task.
 	}
-	argv := append(composeCommand(composeFiles, layout.profiles), "down")
-	return append(argv, args...), nil
+	image := ""
+	if rowID == buildRow {
+		var valid bool
+		image, valid = task.Meta["image"].(string)
+		if !valid || image == "" {
+			return taskSpec{}, "",
+				fmt.Errorf("task %q has invalid Docker metadata", task.ID)
+		}
+	}
+	if !reflect.DeepEqual(task, canonicalTask(spec, r.mode, image, service)) {
+		return taskSpec{}, "",
+			fmt.Errorf("task %q has invalid Docker metadata", task.ID)
+	}
+	return spec, service, nil
 }
 
 // discoverCompose reports the Compose profiles and services of projectDir,
@@ -512,74 +742,40 @@ func missingComposePlugin(details string) bool {
 }
 
 func composeCommand(composeFiles []string, profiles []string) []string {
-	argv := []string{"compose"}
-	for _, composeFile := range composeFiles {
-		argv = append(argv, "--file", composeFile)
-	}
-	for _, profile := range profiles {
-		argv = append(argv, "--profile", profile)
+	argv := append([]string{"compose"}, composeFlags("--file", composeFiles)...)
+	return append(argv, composeFlags("--profile", profiles)...)
+}
+
+func composeFlags(flag string, values []string) []string {
+	var argv []string
+	for _, value := range values {
+		argv = append(argv, flag, value)
 	}
 	return argv
 }
 
-func dockerfileTask(projectDir string) runner.Task {
-	image := imageReference(projectDir)
+func canonicalTask(
+	spec taskSpec,
+	mode runner.Mode,
+	image string,
+	service string,
+) runner.Task {
+	replace := strings.NewReplacer("<image>", image, "<service>", service)
+	metadata := map[string]any{"kind": composeTaskKind, "service": service}
+	if spec.ID == buildRow {
+		metadata = map[string]any{"kind": buildTaskKind, "image": image}
+	}
+	description := replace.Replace(spec.Description)
+	if spec.Access[mode] == runner.ArgumentsForwarded {
+		description += " " + spec.Command.arguments
+	}
 	return runner.Task{
-		ID:     dockerBuildTaskID,
-		Runner: runnerName,
-		Name:   "build",
-		Description: "Build the project Dockerfile as " + image + ". " +
-			"Arguments are passed to \"docker build\" as options, before the build context.",
-		Meta: map[string]any{
-			"image": image,
-			"kind":  buildTaskKind,
-		},
+		ID:          runnerName + ":" + replace.Replace(spec.ID),
+		Runner:      runnerName,
+		Name:        replace.Replace(spec.Name),
+		Description: description,
+		Meta:        metadata,
 	}
-}
-
-func composeTasks(services []string) []runner.Task {
-	tasks := []runner.Task{
-		{
-			ID:     composeUpTaskID,
-			Runner: runnerName,
-			Name:   "compose up",
-			Description: "Start the default Docker Compose services in detached mode. " +
-				"A service behind a profile has its own task. " +
-				"Arguments are passed to \"compose up\" as options; " +
-				"a bare word is taken by Compose as another service to start.",
-			Meta: map[string]any{
-				"kind":    composeTaskKind,
-				"service": "",
-			},
-		},
-		{
-			ID:     composeDownTaskID,
-			Runner: runnerName,
-			Name:   "compose down",
-			Description: "Stop and remove the Docker Compose services of this project, " +
-				"including services behind a profile. " +
-				"Arguments are passed to \"compose down\" as options.",
-			Meta: map[string]any{
-				"kind":    composeTaskKind,
-				"service": "",
-			},
-		},
-	}
-	for _, service := range services {
-		tasks = append(tasks, runner.Task{
-			ID:     composeServiceID + service,
-			Runner: runnerName,
-			Name:   "compose up " + service,
-			Description: "Start Docker Compose service " + service + " in detached mode. " +
-				"Arguments are passed to \"compose up\" as options; " +
-				"a bare word is taken by Compose as another service to start.",
-			Meta: map[string]any{
-				"kind":    composeTaskKind,
-				"service": service,
-			},
-		})
-	}
-	return tasks
 }
 
 func parseNames(output string, kind string) ([]string, error) {

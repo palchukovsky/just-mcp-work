@@ -7,6 +7,7 @@ package docker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,13 +18,46 @@ import (
 	"testing"
 
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
+	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
+)
+
+const (
+	dockerBuildTaskID = runnerName + ":" + buildRow
+	composeUpTaskID   = runnerName + ":" + composeUpRow
+	composeDownTaskID = runnerName + ":" + composeDownRow
+	composeServiceID  = runnerName + ":" + composeUpRow + ":"
 )
 
 // newTestRunner returns a runner whose Docker binary always resolves, so file
 // discovery is tested without depending on the host installation.
 func newTestRunner() *Runner {
 	r := New("docker")
-	r.lookPath = func(binary string) (string, error) { return "/usr/bin/" + binary, nil }
+	r.lookPath = testLookPath
+	return r
+}
+
+func testLookPath(binary string) (string, error) {
+	return "/usr/bin/" + binary, nil
+}
+
+func resolvedDockerRunner(t *testing.T, mode runner.Mode) *Runner {
+	t.Helper()
+	registry, err := runnertest.ResolveRegistry(
+		[]runner.Selection{{Name: runnerName, Mode: mode}},
+		Registration("docker"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registered, found := registry.Get(runnerName)
+	if !found {
+		t.Fatal("Docker runner is absent")
+	}
+	r, ok := registered.(*Runner)
+	if !ok {
+		t.Fatalf("Docker runner type = %T, want *Runner", registered)
+	}
+	r.lookPath = testLookPath
 	return r
 }
 
@@ -189,7 +223,12 @@ func TestListTasksIncludesDockerfileBuild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTasks: %v", err)
 	}
-	if got, want := tasks, []runner.Task{dockerfileTask(dir)}; !reflect.DeepEqual(
+	wantTask := runner.Task{
+		ID: dockerBuildTaskID, Runner: runnerName, Name: "build",
+		Description: "Build the project Dockerfile as " + imageReference(dir) + ".",
+		Meta:        map[string]any{"image": imageReference(dir), "kind": buildTaskKind},
+	}
+	if got, want := tasks, []runner.Task{wantTask}; !reflect.DeepEqual(
 		got,
 		want,
 	) {
@@ -247,12 +286,7 @@ func TestListTasksIncludesComposeServicesFromDefaultFiles(t *testing.T) {
 // manifest cannot be listed: the Dockerfile build stays runnable, and it is
 // often the task that repairs the manifest.
 func TestListTasksKeepsBuildTaskWhenComposeFails(t *testing.T) {
-	dir := t.TempDir()
-	for _, name := range []string{dockerfileName, "compose.yaml"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("fixture\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	dir := dockerProject(t)
 	r := newTestRunner()
 	r.commandContext = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
 		// #nosec G204 -- fixed missing-binary path used to exercise the error path.
@@ -315,14 +349,26 @@ func TestRunnerVersionReportsDockerVersion(t *testing.T) {
 }
 
 func TestComposeTasksNameServices(t *testing.T) {
-	tasks := composeTasks([]string{"worker", "api"})
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := newTestRunner()
+	stubCompose(t, r, nil, []string{"worker", "api"})
+	tasks, err := r.ListTasks(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got, want := taskIDs(tasks), []string{
-		"docker:compose:up",
 		"docker:compose:down",
-		"docker:compose:up:worker",
+		"docker:compose:up",
 		"docker:compose:up:api",
+		"docker:compose:up:worker",
 	}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("composeTasks IDs = %#v, want %#v", got, want)
+		t.Fatalf("compose task IDs = %#v, want %#v", got, want)
+	}
+	if tasks[2].Name != "compose up api" || tasks[3].Name != "compose up worker" {
+		t.Fatalf("service task names = %q, %q", tasks[2].Name, tasks[3].Name)
 	}
 }
 
@@ -403,7 +449,7 @@ func TestBuildCommandCreatesDockerCommands(t *testing.T) {
 	}{
 		{
 			name: "build",
-			task: dockerfileTask(dir),
+			task: listedDockerTask(t, r, dir, dockerBuildTaskID),
 			want: []string{
 				"docker",
 				"build",
@@ -416,12 +462,12 @@ func TestBuildCommandCreatesDockerCommands(t *testing.T) {
 		},
 		{
 			name: "compose up",
-			task: composeTasks(nil)[0],
+			task: listedDockerTask(t, r, dir, composeUpTaskID),
 			want: append(append([]string{"docker"}, composeFiles...), "up", "--detach"),
 		},
 		{
 			name: "compose down",
-			task: composeTasks(nil)[1],
+			task: listedDockerTask(t, r, dir, composeDownTaskID),
 			want: append(
 				append([]string{"docker"}, composeFiles...),
 				"--profile", "debug", "--profile", "seed", "down",
@@ -429,7 +475,7 @@ func TestBuildCommandCreatesDockerCommands(t *testing.T) {
 		},
 		{
 			name: "compose service",
-			task: composeTasks([]string{"api"})[2],
+			task: listedDockerTask(t, r, dir, composeServiceID+"api"),
 			want: append(append([]string{"docker"}, composeFiles...), "up", "--detach", "api"),
 		},
 	}
@@ -460,7 +506,8 @@ func TestBuildCommandKeepsDefaultProfilesOnComposeUp(t *testing.T) {
 	}
 	r := newTestRunner()
 	stubCompose(t, r, []string{"debug"}, []string{"api"})
-	cmd, err := r.BuildCommand(context.Background(), dir, composeTasks(nil)[0], nil)
+	task := listedDockerTask(t, r, dir, composeUpTaskID)
+	cmd, err := r.BuildCommand(context.Background(), dir, task, nil)
 	if err != nil {
 		t.Fatalf("BuildCommand: %v", err)
 	}
@@ -482,7 +529,8 @@ func TestBuildCommandNamesNoProfileWithoutOne(t *testing.T) {
 	}
 	r := newTestRunner()
 	stubCompose(t, r, nil, []string{"api"})
-	cmd, err := r.BuildCommand(context.Background(), dir, composeTasks(nil)[1], nil)
+	task := listedDockerTask(t, r, dir, composeDownTaskID)
+	cmd, err := r.BuildCommand(context.Background(), dir, task, nil)
 	if err != nil {
 		t.Fatalf("BuildCommand: %v", err)
 	}
@@ -492,32 +540,23 @@ func TestBuildCommandNamesNoProfileWithoutOne(t *testing.T) {
 	}
 }
 
-func TestBuildCommandRejectsUnsupportedTask(t *testing.T) {
-	dir := t.TempDir()
-	for name, task := range map[string]runner.Task{
-		"foreign runner": {ID: "make:build", Runner: "make"},
-		"unknown action": {ID: runnerName + ":publish", Runner: runnerName},
-		"empty service":  {ID: composeServiceID, Runner: runnerName},
-	} {
-		if _, err := newTestRunner().BuildCommand(
-			context.Background(),
-			dir,
-			task,
-			nil,
-		); err == nil {
-			t.Fatalf("BuildCommand accepted a task with an %s", name)
+func TestBuildCommandReportsMissingProjectFiles(t *testing.T) {
+	dir := dockerProject(t)
+	r := newTestRunner()
+	stubCompose(t, r, nil, nil)
+	build := listedDockerTask(t, r, dir, dockerBuildTaskID)
+	up := listedDockerTask(t, r, dir, composeUpTaskID)
+	for _, name := range []string{dockerfileName, "compose.yaml"} {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
 		}
 	}
-}
-
-func TestBuildCommandReportsMissingProjectFiles(t *testing.T) {
-	dir := t.TempDir()
 	for name, expectations := range map[string]struct {
 		task    runner.Task
 		message string
 	}{
-		"build":   {task: dockerfileTask(dir), message: dockerfileName},
-		"compose": {task: composeTasks(nil)[0], message: "Docker Compose file"},
+		"build":   {task: build, message: dockerfileName},
+		"compose": {task: up, message: "Docker Compose file"},
 	} {
 		_, err := newTestRunner().BuildCommand(
 			context.Background(),
@@ -580,14 +619,9 @@ func TestFindComposeFilesKeepsOverrideFamily(t *testing.T) {
 // after the positional build context or service name a bare word would become
 // another build context or another started service.
 func TestBuildCommandPlacesArgumentsBeforePositionals(t *testing.T) {
-	dir := t.TempDir()
-	for _, name := range []string{dockerfileName, "compose.yaml"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("fixture\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	dir := dockerProject(t)
 	composeFile := filepath.Join(dir, "compose.yaml")
-	r := newTestRunner()
+	r := resolvedDockerRunner(t, runner.ModeAll)
 	stubCompose(t, r, nil, []string{"api"})
 	tests := []struct {
 		name string
@@ -597,7 +631,7 @@ func TestBuildCommandPlacesArgumentsBeforePositionals(t *testing.T) {
 	}{
 		{
 			name: "build",
-			task: dockerfileTask(dir),
+			task: listedDockerTask(t, r, dir, dockerBuildTaskID),
 			args: []string{"--build-arg", "MODE=test"},
 			want: []string{
 				"docker", "build",
@@ -609,7 +643,7 @@ func TestBuildCommandPlacesArgumentsBeforePositionals(t *testing.T) {
 		},
 		{
 			name: "compose service",
-			task: composeTasks([]string{"api"})[2],
+			task: listedDockerTask(t, r, dir, composeServiceID+"api"),
 			args: []string{"--build"},
 			want: []string{
 				"docker", "compose", "--file", composeFile,
@@ -618,7 +652,7 @@ func TestBuildCommandPlacesArgumentsBeforePositionals(t *testing.T) {
 		},
 		{
 			name: "compose down",
-			task: composeTasks(nil)[1],
+			task: listedDockerTask(t, r, dir, composeDownTaskID),
 			args: []string{"--volumes"},
 			want: []string{
 				"docker", "compose", "--file", composeFile,
@@ -749,12 +783,7 @@ func TestListTasksDoesNotCacheCancelledListing(t *testing.T) {
 // binary but not the Compose v2 plugin: the Dockerfile build stays runnable and
 // the gap is a warning about the host, not a broken project.
 func TestListTasksReportsMissingComposePlugin(t *testing.T) {
-	dir := t.TempDir()
-	for _, name := range []string{dockerfileName, "compose.yaml"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("fixture"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	dir := dockerProject(t)
 	r := newTestRunner()
 	helperBinary, err := os.Executable()
 	if err != nil {
@@ -832,4 +861,693 @@ func taskIDs(tasks []runner.Task) []string {
 		ids = append(ids, task.ID)
 	}
 	return ids
+}
+
+func listedDockerTask(t *testing.T, r *Runner, dir string, id string) runner.Task {
+	t.Helper()
+	tasks, err := r.ListTasks(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range tasks {
+		if task.ID == id {
+			return task
+		}
+	}
+	t.Fatalf("task %q was not listed: %v", id, taskIDs(tasks))
+	return runner.Task{}
+}
+
+func dockerProject(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range []string{dockerfileName, "compose.yaml"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("fixture\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestDockerTaskTable(t *testing.T) {
+	if err := taskTable().Validate(); err != nil {
+		t.Fatalf("table validation: %v", err)
+	}
+	if err := validateTaskSpecs(taskTable()); err != nil {
+		t.Fatalf("Docker validation: %v", err)
+	}
+	catalog, err := runner.NewCatalog(Registration(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := catalog.PermissionRequests()
+	if len(requests) != 1 {
+		t.Fatalf("permission requests = %#v", requests)
+	}
+	request := requests[0]
+	const summary = "Builds images from Dockerfiles and starts or stops Docker Compose services."
+	if request.Name != "docker" || !request.Reviewed || request.Default != runner.ModeSafe ||
+		request.Title != "Docker" ||
+		request.Summary != summary {
+		t.Fatalf("Docker permission request = %#v", request)
+	}
+	want := []runner.PermissionChoice{
+		{
+			Mode:  runner.ModeSafe,
+			Label: "Reduced access (safe default)",
+			Description: "Allow only the project's fixed docker build, compose up of the " +
+				"default services or of one service, and compose down. " +
+				"These fixed tasks reject all caller arguments.",
+			Warning: "Runner modes reduce exposed commands; they are not a sandbox. " +
+				"Docker daemon access is root-equivalent on most hosts, and the project's " +
+				"Dockerfile and Compose files decide what runs: they can start privileged " +
+				"containers, mount host paths, use the host network, read env files and " +
+				"include Compose files from outside the project, and build or pull images. " +
+				"Compose also takes COMPOSE_* settings from the server's environment and " +
+				"the project's .env file, which can change the Compose project name, " +
+				"enable profiles and make compose up remove orphan containers; " +
+				"COMPOSE_REMOVE_ORPHANS in the server's environment also makes compose " +
+				"down remove one-off compose run and orphan containers. " +
+				"compose down stops and removes the containers of the services the Compose " +
+				"files declare, including ones started by hand, with their writable layers, " +
+				"and the networks the project declares unless a remaining container still " +
+				"uses them; without that setting it keeps one-off compose run and orphan " +
+				"containers, and it keeps volumes, images and external networks.",
+		},
+		{
+			Mode:  runner.ModeAll,
+			Label: "All options",
+			Description: "Pass caller arguments to the same tasks as docker build and " +
+				"docker compose options.",
+			Warning: "Includes every safe-mode risk; caller options can also choose another " +
+				"Dockerfile, build context or builder (which can run the build on another " +
+				"Docker context's daemon), write build output to host paths, " +
+				"pass host secrets and the SSH agent, allow the host network or insecure " +
+				"builds, overwrite or push image tags, start extra services, rebuild, " +
+				"recreate or scale them, remove orphan containers, and delete volumes and " +
+				"images with compose down.",
+		},
+		{
+			Mode:        runner.ModeDisabled,
+			Label:       "Disabled",
+			Description: "Do not expose the Docker runner or any Docker tasks.",
+		},
+	}
+	if !reflect.DeepEqual(request.Choices, want) {
+		t.Fatalf("Docker permission choices = %#v, want %#v", request.Choices, want)
+	}
+}
+
+func TestDockerCanonicalTaskUsesArgumentPolicy(t *testing.T) {
+	table := taskTable()
+	spec := &table.Tasks[0]
+	spec.Access[runner.ModeAll] = runner.ArgumentsRejected
+	spec.Command.argv = slices.DeleteFunc(spec.Command.argv, func(word string) bool {
+		return word == "<args>"
+	})
+	if err := validateTaskSpecs(table); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []runner.Mode{runner.ModeSafe, runner.ModeAll} {
+		task := canonicalTask(*spec, mode, "test-image", "")
+		want := "Build the project Dockerfile as test-image."
+		if task.ID != dockerBuildTaskID || task.Description != want {
+			t.Fatalf("%s task = %q: %q, want %q", mode, task.ID, task.Description, want)
+		}
+	}
+}
+
+func TestDockerTaskTableRejectsInvalidTemplates(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		row    string
+		change func(*taskSpec)
+		want   string
+	}{
+		{
+			name: "unknown placeholder",
+			row:  buildRow,
+			change: func(spec *taskSpec) {
+				spec.Command.argv = append(spec.Command.argv, "<unknown>")
+			},
+			want: "unknown placeholder",
+		},
+		{
+			name: "missing arguments",
+			row:  buildRow,
+			change: func(spec *taskSpec) {
+				spec.Command.argv = slices.DeleteFunc(spec.Command.argv, func(word string) bool {
+					return word == "<args>"
+				})
+			},
+			want: "invalid <args> count 0",
+		},
+		{
+			name: "duplicate arguments",
+			row:  buildRow,
+			change: func(spec *taskSpec) {
+				spec.Command.argv = append(spec.Command.argv, "<args>")
+			},
+			want: "invalid <args> count 2",
+		},
+		{
+			name: "arguments without forwarding",
+			row:  buildRow,
+			change: func(spec *taskSpec) {
+				spec.Access[runner.ModeAll] = runner.ArgumentsRejected
+			},
+			want: "invalid <args> count 1",
+		},
+		{
+			name: "service in build",
+			row:  buildRow,
+			change: func(spec *taskSpec) {
+				spec.Command.argv = append(spec.Command.argv, "<service>")
+			},
+			want: "unexpected <service>",
+		},
+		{
+			name: "missing service",
+			row:  composeServiceRow,
+			change: func(spec *taskSpec) {
+				spec.Command.argv = slices.DeleteFunc(spec.Command.argv, func(word string) bool {
+					return word == "<service>"
+				})
+			},
+			want: "invalid <service> count 0",
+		},
+		{
+			name: "profiles in up",
+			row:  composeUpRow,
+			change: func(spec *taskSpec) {
+				spec.Command.argv = append(spec.Command.argv, "<profiles>")
+			},
+			want: "unexpected <profiles>",
+		},
+		{
+			name: "dockerfile in compose",
+			row:  composeUpRow,
+			change: func(spec *taskSpec) {
+				spec.Command.argv = append(spec.Command.argv, "<dockerfile>")
+			},
+			want: "unexpected <dockerfile>",
+		},
+		{
+			name: "missing compose files in down",
+			row:  composeDownRow,
+			change: func(spec *taskSpec) {
+				spec.Command.argv = slices.DeleteFunc(spec.Command.argv, func(word string) bool {
+					return word == "<compose-files>"
+				})
+			},
+			want: "invalid <compose-files> count 0",
+		},
+		{
+			name: "duplicate image",
+			row:  buildRow,
+			change: func(spec *taskSpec) {
+				spec.Command.argv = append(spec.Command.argv, "<image>")
+			},
+			want: "invalid <image> count 2",
+		},
+		{
+			name: "unknown row",
+			row:  buildRow,
+			change: func(spec *taskSpec) {
+				spec.ID = "unknown"
+			},
+			want: "no placeholder contract",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			table := taskTable()
+			index := slices.IndexFunc(table.Tasks, func(spec taskSpec) bool {
+				return spec.ID == test.row
+			})
+			if index < 0 {
+				t.Fatalf("missing test row %q", test.row)
+			}
+			spec := &table.Tasks[index]
+			test.change(spec)
+			err := validateTaskSpecs(table)
+			if err == nil || !strings.Contains(err.Error(), test.want) ||
+				!strings.Contains(err.Error(), strconv.Quote(spec.ID)) {
+				t.Fatalf("validation = %v, want row %q and %q", err, spec.ID, test.want)
+			}
+			catalog, err := runner.NewCatalog(registration("", table))
+			if err != nil {
+				t.Fatalf("NewCatalog structural validation: %v", err)
+			}
+			if _, err := catalog.Resolve(nil); err == nil {
+				t.Fatal("Resolve accepted an invalid Docker command table")
+			}
+		})
+	}
+}
+
+func TestDockerBuildCommandRejectsUnboundPlaceholders(t *testing.T) {
+	for _, test := range []struct {
+		row         string
+		placeholder string
+	}{
+		{composeUpRow, "<dockerfile>"},
+		{composeUpRow, "<image>"},
+		{composeUpRow, "<profiles>"},
+		{composeUpRow, "<service>"},
+		{buildRow, "<compose-files>"},
+		{buildRow, "<profiles>"},
+		{buildRow, "<service>"},
+		{composeServiceRow, "<profiles>"},
+		{composeDownRow, "<service>"},
+	} {
+		t.Run(test.row+"/"+test.placeholder, func(t *testing.T) {
+			dir := dockerProject(t)
+			r := newTestRunner()
+			stubCompose(t, r, nil, []string{"web"})
+			index := slices.IndexFunc(r.table.Tasks, func(spec taskSpec) bool {
+				return spec.ID == test.row
+			})
+			if index < 0 {
+				t.Fatalf("missing test row %q", test.row)
+			}
+			spec := &r.table.Tasks[index]
+			spec.Command.argv = append(spec.Command.argv, test.placeholder)
+			service := ""
+			if test.row == composeServiceRow {
+				service = "web"
+			}
+			task := canonicalTask(*spec, runner.ModeSafe, imageReference(dir), service)
+			cmd, err := r.BuildCommand(context.Background(), dir, task, nil)
+			if cmd != nil {
+				t.Fatalf(
+					"BuildCommand accepted unbound placeholder %q in row %q",
+					test.placeholder,
+					test.row,
+				)
+			}
+			want := fmt.Sprintf(
+				"docker task %q has unknown placeholder %q",
+				test.row,
+				test.placeholder,
+			)
+			if err == nil || err.Error() != want {
+				t.Fatalf("error = %v, want %q", err, want)
+			}
+		})
+	}
+}
+
+func TestDockerModeCommandMatrix(t *testing.T) {
+	for _, mode := range []runner.Mode{runner.ModeSafe, runner.ModeAll} {
+		t.Run(string(mode), func(t *testing.T) {
+			dir := dockerProject(t)
+			r := resolvedDockerRunner(t, mode)
+			stubCompose(t, r, []string{"debug", "seed"}, []string{"web"})
+			compose := []string{"docker", "compose", "--file", filepath.Join(dir, "compose.yaml")}
+			for _, test := range []struct {
+				id      string
+				before  []string
+				after   []string
+				options []string
+			}{
+				{
+					id: dockerBuildTaskID,
+					before: []string{
+						"docker", "build", "--file", filepath.Join(dir, dockerfileName),
+						"--tag", imageReference(dir),
+					},
+					after: []string{"."}, options: []string{"--file", "-f"},
+				},
+				{
+					id: composeUpTaskID, before: append(slices.Clone(compose), "up", "--detach"),
+					options: []string{"--build"},
+				},
+				{
+					id:     composeServiceID + "web",
+					before: append(slices.Clone(compose), "up", "--detach"),
+					after:  []string{"web"}, options: []string{"--build"},
+				},
+				{
+					id: composeDownTaskID,
+					before: append(
+						slices.Clone(compose), "--profile", "debug", "--profile", "seed", "down",
+					),
+					options: []string{"--volumes"},
+				},
+			} {
+				t.Run(test.id, func(t *testing.T) {
+					task := listedDockerTask(t, r, dir, test.id)
+					arguments := [][]string{nil, {"extra"}}
+					for _, option := range test.options {
+						arguments = append(arguments, []string{option})
+					}
+					for _, args := range arguments {
+						t.Run(strings.Join(args, " "), func(t *testing.T) {
+							validation := r.ValidateTaskInput(task, args)
+							cmd, err := r.BuildCommand(context.Background(), dir, task, args)
+							if mode == runner.ModeSafe && len(args) != 0 {
+								for _, rejection := range []error{validation, err} {
+									if rejection == nil || !strings.Contains(rejection.Error(), "does not accept arguments") {
+										t.Fatalf("safe arguments accepted: validation=%v, command=%v", validation, err)
+									}
+								}
+								if cmd != nil {
+									t.Fatal("safe arguments produced a command")
+								}
+								return
+							}
+							if validation != nil || err != nil {
+								t.Fatalf("validation=%v, BuildCommand=%v", validation, err)
+							}
+							want := append(slices.Clone(test.before), args...)
+							want = append(want, test.after...)
+							if !slices.Equal(cmd.Args, want) || cmd.Dir != dir {
+								t.Fatalf("command = %v in %q, want %v in %q", cmd.Args, cmd.Dir, want, dir)
+							}
+						})
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestDockerCatalogRunnersOwnTaskTables(t *testing.T) {
+	catalog, err := runner.NewCatalog(Registration("docker"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runners [2]*Runner
+	for index := range runners {
+		registry, err := catalog.Resolve([]runner.Selection{{Name: runnerName, Mode: runner.ModeSafe}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		registered, found := registry.Get(runnerName)
+		r, ok := registered.(*Runner)
+		if !found || !ok {
+			t.Fatalf("Docker runner = %#v", registered)
+		}
+		runners[index] = r
+	}
+	first, second := runners[0], runners[1]
+	first.table.Tasks[0].Name = "changed"
+	first.table.Tasks[0].Access[runner.ModeSafe] = runner.ArgumentsForwarded
+	first.table.Tasks[0].Command.argv[0] = "changed"
+	if got := second.table.Tasks[0].Name; got != "build" {
+		t.Errorf("second runner task name = %q, want build", got)
+	}
+	if got := second.table.Tasks[0].Access[runner.ModeSafe]; got != runner.ArgumentsRejected {
+		t.Errorf("second runner safe access = %q, want %q", got, runner.ArgumentsRejected)
+	}
+	if got := second.table.Tasks[0].Command.argv[0]; got != "build" {
+		t.Errorf("second runner argv[0] = %q, want build", got)
+	}
+}
+
+func TestDockerRegistrationModes(t *testing.T) {
+	if New("").mode != runner.ModeSafe {
+		t.Fatal("New must use safe mode")
+	}
+	for _, mode := range []runner.Mode{runner.ModeSafe, runner.ModeAll, runner.ModeDisabled} {
+		t.Run(string(mode), func(t *testing.T) {
+			registry, err := runnertest.ResolveRegistry(
+				[]runner.Selection{{Name: runnerName, Mode: mode}}, Registration(""),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			registered, found := registry.Get(runnerName)
+			if mode == runner.ModeDisabled {
+				if found {
+					t.Fatal("disabled registry contains Docker")
+				}
+				return
+			}
+			r, ok := registered.(*Runner)
+			if !found || !ok {
+				t.Fatalf("Docker runner = %#v", registered)
+			}
+			dir := dockerProject(t)
+			r.lookPath = testLookPath
+			stubCompose(t, r, nil, []string{"web"})
+			tasks, err := r.ListTasks(context.Background(), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const upArguments = "Arguments are passed to \"compose up\" as options; " +
+				"a bare word is taken by Compose as another service to start."
+			want := map[string][2]string{
+				dockerBuildTaskID: {
+					"Build the project Dockerfile as " + imageReference(dir) + ".",
+					"Arguments are passed to \"docker build\" as options, before the build context.",
+				},
+				composeUpTaskID: {
+					"Start the default Docker Compose services in detached mode. " +
+						"A service behind a profile has its own task.",
+					upArguments,
+				},
+				composeServiceID + "web": {
+					"Start Docker Compose service web in detached mode.", upArguments,
+				},
+				composeDownTaskID: {
+					"Stop and remove the Docker Compose services of this project, " +
+						"including services behind a profile.",
+					"Arguments are passed to \"compose down\" as options.",
+				},
+			}
+			if len(tasks) != len(want) {
+				t.Fatalf("listed task IDs = %v", taskIDs(tasks))
+			}
+			for _, task := range tasks {
+				parts, found := want[task.ID]
+				if !found {
+					t.Fatalf("unexpected task %q", task.ID)
+				}
+				description := parts[0]
+				if mode == runner.ModeAll {
+					description += " " + parts[1]
+				}
+				if task.Description != description {
+					t.Errorf("%s description = %q, want %q", task.ID, task.Description, description)
+				}
+			}
+		})
+	}
+}
+
+func TestDockerRejectsTamperedTasks(t *testing.T) {
+	for _, mode := range []runner.Mode{runner.ModeSafe, runner.ModeAll} {
+		t.Run(string(mode), func(t *testing.T) {
+			dir := dockerProject(t)
+			r := resolvedDockerRunner(t, mode)
+			stubCompose(t, r, nil, []string{"web"})
+			for _, test := range []struct {
+				name   string
+				id     string
+				change func(*runner.Task)
+				want   string
+			}{
+				{
+					name: "foreign runner", id: dockerBuildTaskID,
+					change: func(task *runner.Task) { task.Runner = "go" },
+					want:   "does not belong to the docker runner",
+				},
+				{
+					name: "make build", id: dockerBuildTaskID,
+					change: func(task *runner.Task) {
+						*task = runner.Task{ID: "make:build", Runner: "make"}
+					},
+					want: "does not belong to the docker runner",
+				},
+				{
+					name: "publish", id: dockerBuildTaskID,
+					change: func(task *runner.Task) {
+						*task = runner.Task{ID: "docker:publish", Runner: "docker"}
+					},
+					want: "has an unsupported Docker command",
+				},
+				{
+					name: "unprefixed ID", id: dockerBuildTaskID,
+					change: func(task *runner.Task) { task.ID = "build" },
+					want:   "does not belong to the docker runner",
+				},
+				{
+					name: "unknown action", id: composeUpTaskID,
+					change: func(task *runner.Task) { task.ID = "docker:compose:restart" },
+					want:   "has an unsupported Docker command",
+				},
+				{
+					name: "empty service", id: composeServiceID + "web",
+					change: func(task *runner.Task) { task.ID = composeServiceID },
+					want:   "has an invalid Docker Compose service",
+				},
+				{
+					name: "option service", id: composeServiceID + "web",
+					change: func(task *runner.Task) { task.ID = composeServiceID + "-x" },
+					want:   "has an invalid Docker Compose service",
+				},
+				{
+					name: "name", id: dockerBuildTaskID,
+					change: func(task *runner.Task) { task.Name = "other" },
+					want:   "has invalid Docker metadata",
+				},
+				{
+					name: "description", id: dockerBuildTaskID,
+					change: func(task *runner.Task) { task.Description = "other" },
+					want:   "has invalid Docker metadata",
+				},
+				{
+					name: "kind", id: dockerBuildTaskID,
+					change: func(task *runner.Task) { task.Meta["kind"] = "compose" },
+					want:   "has invalid Docker metadata",
+				},
+				{
+					name: "service metadata", id: composeServiceID + "web",
+					change: func(task *runner.Task) { task.Meta["service"] = "worker" },
+					want:   "has invalid Docker metadata",
+				},
+				{
+					name: "missing image", id: dockerBuildTaskID,
+					change: func(task *runner.Task) { delete(task.Meta, "image") },
+					want:   "has invalid Docker metadata",
+				},
+				{
+					name: "non-string image", id: dockerBuildTaskID,
+					change: func(task *runner.Task) { task.Meta["image"] = 1 },
+					want:   "has invalid Docker metadata",
+				},
+				{
+					name: "empty image", id: dockerBuildTaskID,
+					change: func(task *runner.Task) { task.Meta["image"] = "" },
+					want:   "has invalid Docker metadata",
+				},
+				{
+					name: "parameters", id: dockerBuildTaskID,
+					change: func(task *runner.Task) { task.Params = []runner.Param{{}} },
+					want:   "has invalid Docker metadata",
+				},
+				{
+					name: "private", id: dockerBuildTaskID,
+					change: func(task *runner.Task) { task.Private = true },
+					want:   "has invalid Docker metadata",
+				},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					task := listedDockerTask(t, r, dir, test.id)
+					test.change(&task)
+					validation := r.ValidateTaskInput(task, nil)
+					cmd, err := r.BuildCommand(context.Background(), dir, task, nil)
+					if validation == nil || err == nil || cmd != nil ||
+						!strings.Contains(validation.Error(), test.want) ||
+						!strings.Contains(err.Error(), test.want) {
+						t.Fatalf("tampering: validation=%v, BuildCommand=%v; want %q", validation, err, test.want)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestDockerRejectsDescriptionFromAnotherMode(t *testing.T) {
+	dir := dockerProject(t)
+	all := resolvedDockerRunner(t, runner.ModeAll)
+	stubCompose(t, all, nil, []string{"web"})
+	task := listedDockerTask(t, all, dir, dockerBuildTaskID)
+	safe := newTestRunner()
+	validation := safe.ValidateTaskInput(task, nil)
+	_, err := safe.BuildCommand(context.Background(), dir, task, nil)
+	if validation == nil || err == nil ||
+		!strings.Contains(validation.Error(), "has invalid Docker metadata") ||
+		!strings.Contains(err.Error(), "has invalid Docker metadata") {
+		t.Fatalf("all description in safe mode: validation=%v, BuildCommand=%v", validation, err)
+	}
+}
+
+func TestDockerBuildRejectsAnotherProjectImage(t *testing.T) {
+	for _, mode := range []runner.Mode{runner.ModeSafe, runner.ModeAll} {
+		t.Run(string(mode), func(t *testing.T) {
+			dir := dockerProject(t)
+			other := dockerProject(t)
+			r := resolvedDockerRunner(t, mode)
+			stubCompose(t, r, nil, nil)
+			task := listedDockerTask(t, r, other, dockerBuildTaskID)
+			if err := r.ValidateTaskInput(task, nil); err != nil {
+				t.Fatalf("pure validation rejected a canonical task: %v", err)
+			}
+			cmd, err := r.BuildCommand(context.Background(), dir, task, nil)
+			if err == nil || cmd != nil ||
+				!strings.Contains(err.Error(), "does not match the image of this project") {
+				t.Fatalf("foreign project image accepted: cmd=%v, error=%v", cmd, err)
+			}
+		})
+	}
+}
+
+func TestDockerValidationAndComposeUpDoNotDiscover(t *testing.T) {
+	dir := dockerProject(t)
+	r := newTestRunner()
+	stubCompose(t, r, []string{"debug"}, []string{"web"})
+	tasks, err := r.ListTasks(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(r.caches)
+	r.lookPath = func(string) (string, error) {
+		t.Fatal("input validation looked up the Docker binary")
+		return "", exec.ErrNotFound
+	}
+	commands := 0
+	r.commandContext = func(ctx context.Context, binary string, args ...string) *exec.Cmd {
+		commands++
+		if slices.Contains(args, "config") {
+			t.Fatal("compose up command construction started discovery")
+		}
+		// #nosec G204 -- constructing the test's Docker command without starting it.
+		return exec.CommandContext(ctx, binary, args...)
+	}
+	for _, task := range tasks {
+		if err := r.ValidateTaskInput(task, nil); err != nil {
+			t.Fatalf("ValidateTaskInput(%s): %v", task.ID, err)
+		}
+	}
+	if commands != 0 {
+		t.Fatal("input validation constructed a process")
+	}
+	for _, task := range tasks {
+		if task.ID == composeUpTaskID || task.ID == composeServiceID+"web" {
+			if _, err := r.BuildCommand(context.Background(), dir, task, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if commands != 2 {
+		t.Fatalf("compose up constructed %d commands, want 2", commands)
+	}
+}
+
+func TestDockerMissingToolsInAllMode(t *testing.T) {
+	dir := dockerProject(t)
+	r := resolvedDockerRunner(t, runner.ModeAll)
+	r.lookPath = func(string) (string, error) { return "", exec.ErrNotFound }
+	if _, err := r.ListTasks(context.Background(), dir); !errors.Is(err, runner.ErrToolUnavailable) {
+		t.Fatalf("missing Docker error = %v, want ErrToolUnavailable", err)
+	}
+	r.lookPath = testLookPath
+	helperBinary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.commandContext = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+		// #nosec G204 -- fixed Go test binary and helper selector.
+		cmd := exec.CommandContext(ctx, helperBinary, "-test.run=^TestDockerMissingPluginHelper$")
+		cmd.Env = append(os.Environ(), "JMW_DOCKER_HELPER=missing-plugin")
+		return cmd
+	}
+	tasks, err := r.ListTasks(context.Background(), dir)
+	warning, failure := runner.SplitIssues(err)
+	if !errors.Is(warning, runner.ErrToolUnavailable) || failure != nil ||
+		!slices.Equal(taskIDs(tasks), []string{dockerBuildTaskID}) {
+		t.Fatalf("missing Compose: tasks=%v, warning=%v, failure=%v", taskIDs(tasks), warning, failure)
+	}
 }

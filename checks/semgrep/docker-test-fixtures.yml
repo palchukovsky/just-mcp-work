@@ -1,0 +1,26 @@
+# Docker project fixtures use dockerProject. Wired into check-semgrep.
+
+rules:
+  - id: docker-test-project-fixture
+    message: >-
+      Use dockerProject(t) instead of writing the Dockerfile and Compose
+      fixture inline.
+    severity: ERROR
+    languages: [go]
+    patterns:
+      - pattern-inside: |
+          for _, $NAME := range []string{dockerfileName, "compose.yaml"} {
+            ...
+          }
+      - pattern: os.WriteFile(filepath.Join($DIR, $NAME), $DATA, $MODE)
+      - pattern-not-inside: |
+          func TestDetectRecognizesDockerFiles($T *testing.T) {
+            ...
+          }
+      - pattern-not-inside: |
+          func dockerProject($T *testing.T) string {
+            ...
+          }
+    paths:
+      include:
+        - internal/runner/docker/*_test.go

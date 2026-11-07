@@ -190,10 +190,10 @@ or agent configuration targets above the resolved workspace scope.
 ## Runner modes
 
 Every runner must register a permission declaration before it can enter the
-runtime catalog. `init` asks about every declared runner; Go, just, CMake, and
-the agent runner default to `safe`. Make and Docker are currently
-unreviewed and offer their existing `all` behavior by default or `disabled` for
-compatibility while their command surfaces are reviewed separately. Pass the
+runtime catalog. `init` asks about every declared runner; Go, just, CMake,
+Docker, and the agent runner default to `safe`. Make is currently unreviewed
+and offers its existing `all` behavior by default or `disabled` for
+compatibility while its command surface is reviewed separately. Pass the
 repeatable `init --runner-mode <name>=<mode>` option to answer selected runner
 questions non-interactively. `init` writes the complete canonical selection to
 `.just-mcp-work.json` in the workspace scope root, next to `.mcp.json`. The

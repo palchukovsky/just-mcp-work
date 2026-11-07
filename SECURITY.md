@@ -127,11 +127,89 @@ where `{{param}}` interpolation can turn a value into shell code.
 
 Disabled does not construct the just runner, so it discovers and runs nothing.
 
+### Docker
+
+| Mode | Surface | Caller arguments |
+| --- | --- | --- |
+| `safe` (default) | Fixed build and Compose tasks | Rejected |
+| `all` | Same tasks | Docker build or Compose options |
+| `disabled` | No Docker tasks | Not applicable |
+
+Safe exposes `docker:build`, `docker:compose:up`, `docker:compose:down`, and
+one `docker:compose:up:<service>` task per discovered service when the
+project's Dockerfile or Compose files provide them. Their argv after the
+`docker` binary is fixed, with `<args>` empty:
+
+```text
+build --file <Dockerfile> --tag jmw/<name>-<hash>:latest <args> .
+compose --file <f>... up --detach <args>
+compose --file <f>... up --detach <args> <service>
+compose --file <f>... --profile <p>... down <args>
+```
+
+Each `<f>` is a discovered Compose file; `down` names every discovered profile
+so it also reaches services behind a profile. Safe rejects every caller
+argument before a process starts.
+
+All exposes the same tasks and forwards caller arguments at `<args>` as
+`docker build` or `docker compose` options. Caller options can choose another
+Dockerfile, build context, or builder, write build output to host paths,
+pass host secrets and the SSH agent, allow the host network or insecure
+builds, overwrite or push image tags, start extra services with a bare word,
+rebuild, recreate or scale services, remove orphan containers, and delete
+volumes and images with `compose down`.
+
+Docker has no analogue of `just --one`. Safe fixes the argv; in all mode,
+caller arguments stay within the one subcommand, with the extra-service
+exception for bare words after `compose up`. Docker rejects its global flags
+`-H`, `--context`, and `--config` after `build`; Compose rejects its global
+flags `--file`, `-p`, `--project-directory`, and `--env-file` after `up` and
+`down` as unknown flags. Caller arguments therefore cannot switch the Docker
+connection flags or the Compose files. `docker build --builder` can pick any
+configured buildx builder, which can run the build on another Docker context's
+daemon or a remote BuildKit endpoint. `docker build` takes exactly one
+positional build context, so an extra positional word is rejected; but a
+trailing option that takes a value consumes the template's `.`, and a caller
+word before it becomes the build context. The same trailing option on a
+`docker:compose:up:<service>` task consumes the service name, so that service
+need not start. Checked against Docker 29.2.1, Compose v5.1.0, and buildx
+v0.31.1.
+
+Before starting a process, the runner requires the task to equal exactly
+the task discovery would build for its mode and service, and the build
+task's image to match this project's image. Forged tasks and another
+project's image are refused; the server also refuses an unknown task ID,
+including one for a service no Compose file declares, before a process
+starts.
+
+A missing `docker` binary reports a tool-unavailable warning and lists no
+Docker tasks. A missing Compose plugin also reports a tool-unavailable
+warning, keeps `docker:build` listed when a Dockerfile exists, and lists no
+Compose tasks.
+
+Runner modes are not a sandbox. Docker daemon access is root-equivalent on
+most hosts. In either enabled mode, the project's Dockerfile and Compose
+files decide what runs: privileged containers, host bind mounts, host
+network, `include:` manifests and service `env_file:` files outside the
+project, builds, and pulls. Compose also takes `COMPOSE_*` settings from
+jmw's environment and the project's `.env` file, which can change the
+Compose project name, enable profiles, and make `compose up` remove orphan
+containers; `COMPOSE_REMOVE_ORPHANS` in jmw's environment also makes
+`compose down` remove one-off `compose run` and orphan containers.
+`compose down` stops and removes the containers of the services the Compose
+files declare, including ones started by hand, with their writable layers,
+and the networks the project declares unless a remaining container still
+uses them; without that setting it keeps one-off `compose run` and orphan
+containers, and it keeps volumes, images, and external networks.
+
+Disabled does not construct the Docker runner, so it discovers and runs
+nothing.
+
 ### Unreviewed runners
 
-Make and Docker are currently explicit unreviewed declarations.
-For compatibility they offer their existing unrestricted `all` behavior by
-default or `disabled`; their command review is tracked separately.
+Make is currently an explicit unreviewed declaration.
+For compatibility it offers its existing unrestricted `all` behavior by
+default or `disabled`; its command review is tracked separately.
 
 ### Shell escape hatch
 
