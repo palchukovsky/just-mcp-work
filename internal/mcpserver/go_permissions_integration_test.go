@@ -219,12 +219,9 @@ func assertGoPermissionModeAtMCPBoundary(
 
 func newGoPermissionRegistry(t *testing.T, mode runner.Mode) *runner.Registry {
 	t.Helper()
-	catalog, err := runner.NewCatalog(gorunner.Registration(""))
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry, err := catalog.Resolve(
+	registry, err := runnertest.ResolveRegistry(
 		[]runner.Selection{{Name: "go", Mode: mode}},
+		gorunner.Registration(""),
 	)
 	if err != nil {
 		t.Fatal(err)

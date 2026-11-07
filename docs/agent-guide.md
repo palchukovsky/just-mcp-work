@@ -172,7 +172,9 @@ nothing explains itself without a second call.
 
 - **`just`** - `just:<namepath>`, for example `just:verify` or
   `just:docs::build` for a module recipe. Arguments fill the recipe parameters
-  reported in `parameters` as positional values.
+  reported in `parameters` as positional values in `all` mode. In `safe` mode,
+  only public recipes without `[confirm]` that can run without arguments are
+  listed, and every caller argument is refused.
 - **`make`** - `make:<target>`, for example `make:test`. Arguments follow the
   target on the `make` command line.
 - **`cmake`** - `cmake:<kind>:<name>` for presets, where `kind` is `configure`,
@@ -402,19 +404,26 @@ surface.
 | Runner | Modes | Default |
 | --- | --- | --- |
 | `go` | `safe`, `all`, `disabled` | `safe` |
+| `just` | `safe`, `all`, `disabled` | `safe` |
 | `agent` | `safe`, `disabled` | `safe` |
-| `just`, `make`, `cmake`, `docker` | `all`, `disabled` | `all` |
+| `make`, `cmake`, `docker` | `all`, `disabled` | `all` |
 
 In Go `safe` mode the four fixed tasks reject caller arguments outright. `all`
 adds `go:fmt`, `go:mod:tidy`, and the unrestricted `go:any`. `disabled` does
 not construct the runner at all, so nothing Go-related is discovered or run.
+In just `safe` mode, only public recipes without `[confirm]` or `+` parameters,
+whose other parameters all have defaults or are `*` variadic, are listed, and
+caller arguments are rejected. `all` adds private, `[confirm]`, and
+required-parameter recipes and accepts positional recipe arguments under
+`just --one`; just still refuses `[confirm]` recipes because just-mcp-work
+never confirms them.
 In agent `safe` mode, only the fixed Codex, Claude, Grok, and Antigravity tasks
 accept their declared prompt, model, and effort values; there is no `all` mode
 to widen the surface. This reduces the
 command surface, not the trust boundary. Without `write_scope`, the launched
 agent inherits the operator's permissions and unrestricted filesystem access
 in the checkout. `disabled` does not construct the agent runner.
-Just, Make, CMake, and Docker are still unreviewed: they offer their existing
+Make, CMake, and Docker are still unreviewed: they offer their existing
 unrestricted surface or nothing.
 
 **A task can be absent on purpose.** When a task you expected is not in the

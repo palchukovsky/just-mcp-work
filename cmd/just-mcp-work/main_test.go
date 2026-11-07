@@ -1165,7 +1165,7 @@ func TestInitQuestionsUseDefaultsAndPersistCanonicalSelections(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantSelections := []runner.Selection{
-		{Name: "just", Mode: runner.ModeAll},
+		{Name: "just", Mode: runner.ModeSafe},
 		{Name: "agent", Mode: runner.ModeSafe},
 		{Name: "cmake", Mode: runner.ModeAll},
 		{Name: "docker", Mode: runner.ModeAll},
@@ -1187,7 +1187,7 @@ func TestInitQuestionsUseDefaultsAndPersistCanonicalSelections(t *testing.T) {
 	}
 	for _, help := range []string{
 		"Runs the recipes of the justfiles in this workspace.\n" + runnerIntro + "\n" +
-			unreviewedRunnerNote + "\n",
+			"  safe",
 		"Runs the go command on the Go modules of this workspace: build, test, vet, " +
 			"and module downloads.\n" + runnerIntro + "\n  safe",
 	} {
@@ -1198,9 +1198,19 @@ func TestInitQuestionsUseDefaultsAndPersistCanonicalSelections(t *testing.T) {
 	for _, warning := range []string{
 		"WARNING: Runner modes reduce exposed commands; they are not a sandbox.",
 		"WARNING: Includes every safe-mode risk and also exposes go:any",
+		"WARNING: Includes every safe-mode risk; caller arguments also reach recipe bodies",
 	} {
 		if !strings.Contains(text, warning) {
-			t.Fatalf("Go risk warning %q was not shown before selection:\n%s", warning, text)
+			t.Fatalf("runner risk warning %q was not shown before selection:\n%s", warning, text)
+		}
+	}
+	selection := strings.Index(text, "Mode [safe, default]:")
+	for _, warning := range []string{
+		"WARNING: Runner modes reduce exposed commands; they are not a sandbox. A recipe",
+		"WARNING: Includes every safe-mode risk; caller arguments also reach recipe bodies",
+	} {
+		if position := strings.Index(text, warning); position < 0 || position >= selection {
+			t.Fatalf("just risk warning %q was not shown before selection:\n%s", warning, text)
 		}
 	}
 }
@@ -1243,7 +1253,7 @@ func TestInitRunnerQuestionRepromptsAndSharesInputWithClaudeConfirmation(t *test
 	// silently lowercased. The remaining lines answer the repeated Just
 	// question, the other runner questions, the skipped directories, the shell
 	// permission, and the Claude confirmation.
-	input := strings.NewReader("\nsafe\nall\nsafe\nall\nall\nSAFE\nsafe\nall\n\n\ny\n")
+	input := strings.NewReader("\ninvalid\nall\nsafe\nall\nall\nSAFE\nsafe\nall\n\n\ny\n")
 	err := initWithBetaTest(
 		false,
 		[]string{
@@ -1258,7 +1268,7 @@ func TestInitRunnerQuestionRepromptsAndSharesInputWithClaudeConfirmation(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(output.String(), `Unsupported mode "safe"`) {
+	if !strings.Contains(output.String(), `Unsupported mode "invalid"`) {
 		t.Fatalf("invalid runner answer was not reported:\n%s", output.String())
 	}
 	if !strings.Contains(output.String(), `Unsupported mode "SAFE"`) {
@@ -1296,7 +1306,7 @@ func TestInitEOFRejectsUnansweredRunnerQuestion(t *testing.T) {
 		t.Fatalf("result output = %q, want empty after unanswered question", result.String())
 	}
 	if !strings.Contains(diagnostics.String(), "just runner") ||
-		!strings.Contains(diagnostics.String(), "Mode [all, default]:") {
+		!strings.Contains(diagnostics.String(), "Mode [safe, default]:") {
 		t.Fatalf("diagnostic output does not contain prompts:\n%s", diagnostics.String())
 	}
 	if _, statErr := os.Stat(policy.Path(dir)); !os.IsNotExist(statErr) {
@@ -1823,7 +1833,7 @@ func TestInitOffersExistingRunnerModesAsCurrent(t *testing.T) {
 		t.Fatalf("accepted current selections = %#v, want %#v", loaded.Selections, want)
 	}
 	if !strings.Contains(diagnostics.String(), "Mode [disabled, current]:") ||
-		!strings.Contains(diagnostics.String(), "all (default)") {
+		!strings.Contains(diagnostics.String(), "safe (default)") {
 		t.Fatalf("current offer was not distinguished from the default:\n%s", diagnostics.String())
 	}
 }
@@ -2617,7 +2627,7 @@ func TestInitRejectsRunnerOverridesBeforeWritingFiles(t *testing.T) {
 		{"--runner-mode", "unknown=all"},
 		{"--runner-mode", "go=invalid"},
 		{"--runner-mode", "go=all", "--runner-mode", "go=safe"},
-		{"--runner-mode", "just=safe"},
+		{"--runner-mode", "agent=all"},
 		{"--runner-mode", "GO=safe"},
 		{"--runner-mode", "go=SAFE"},
 	}
@@ -3227,13 +3237,17 @@ func TestProductionCatalogDeclaresEveryInitQuestion(t *testing.T) {
 	if len(requests) != 6 {
 		t.Fatalf("permission requests = %#v", requests)
 	}
-	for _, index := range []int{0, 2, 3, 5} {
+	for _, index := range []int{2, 3, 5} {
 		request := requests[index]
 		if request.Reviewed || request.Default != runner.ModeAll || len(request.Choices) != 2 ||
 			request.Choices[0].Mode != runner.ModeAll ||
 			request.Choices[1].Mode != runner.ModeDisabled {
 			t.Errorf("unreviewed permission request = %#v", request)
 		}
+	}
+	if request := requests[0]; request.Name != "just" || !request.Reviewed ||
+		request.Default != runner.ModeSafe {
+		t.Fatalf("just permission request = %#v", request)
 	}
 	if request := requests[4]; request.Name != "go" || !request.Reviewed ||
 		request.Default != runner.ModeSafe {

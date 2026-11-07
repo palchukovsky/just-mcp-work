@@ -12,11 +12,14 @@ import (
 
 func TestCatalogRejectsInvalidGoCommandTables(t *testing.T) {
 	valid := taskSpec{
-		id:          "build",
-		name:        "build",
-		description: "Build packages.",
-		argv:        []string{"build", "./..."},
-		modes:       []runner.Mode{runner.ModeSafe, runner.ModeAll},
+		ID:          "build",
+		Name:        "build",
+		Description: "Build packages.",
+		Command:     []string{"build", "./..."},
+		Access: map[runner.Mode]runner.ArgumentPolicy{
+			runner.ModeSafe: runner.ArgumentsRejected,
+			runner.ModeAll:  runner.ArgumentsRejected,
+		},
 	}
 	tests := []struct {
 		name  string
@@ -25,53 +28,87 @@ func TestCatalogRejectsInvalidGoCommandTables(t *testing.T) {
 		{name: "empty"},
 		{name: "duplicate", specs: []taskSpec{valid, valid}},
 		{
+			name: "declared policy",
+			specs: []taskSpec{{
+				ID:          "build",
+				Name:        "build",
+				Description: "Build.",
+				Command:     []string{"build"},
+				Access: map[runner.Mode]runner.ArgumentPolicy{
+					runner.ModeSafe: runner.ArgumentsDeclared,
+					runner.ModeAll:  runner.ArgumentsDeclared,
+				},
+			}},
+		},
+		{
+			name: "arbitrary mixed with safe",
+			specs: []taskSpec{{
+				ID:          "any",
+				Name:        "any",
+				Description: "Any.",
+				Access: map[runner.Mode]runner.ArgumentPolicy{
+					runner.ModeSafe: runner.ArgumentsRejected,
+					runner.ModeAll:  runner.ArgumentsForwarded,
+				},
+			}},
+		},
+		{
 			name: "fixed without argv",
 			specs: []taskSpec{{
-				id:          "build",
-				name:        "build",
-				description: "Build.",
-				modes:       []runner.Mode{runner.ModeAll},
+				ID:          "build",
+				Name:        "build",
+				Description: "Build.",
+				Access: map[runner.Mode]runner.ArgumentPolicy{
+					runner.ModeAll: runner.ArgumentsRejected,
+				},
 			}},
 		},
 		{
 			name: "arbitrary with fixed argv",
 			specs: []taskSpec{{
-				id:          "any",
-				name:        "any",
-				description: "Any.",
-				argv:        []string{"test"},
-				modes:       []runner.Mode{runner.ModeAll},
-				arbitrary:   true,
+				ID:          "any",
+				Name:        "any",
+				Description: "Any.",
+				Command:     []string{"test"},
+				Access: map[runner.Mode]runner.ArgumentPolicy{
+					runner.ModeAll: runner.ArgumentsForwarded,
+				},
 			}},
 		},
 		{
 			name: "safe without all",
 			specs: []taskSpec{{
-				id:          "build",
-				name:        "build",
-				description: "Build.",
-				argv:        []string{"build"},
-				modes:       []runner.Mode{runner.ModeSafe},
+				ID:          "build",
+				Name:        "build",
+				Description: "Build.",
+				Command:     []string{"build"},
+				Access: map[runner.Mode]runner.ArgumentPolicy{
+					runner.ModeSafe: runner.ArgumentsRejected,
+				},
 			}},
 		},
 		{
 			name: "arbitrary in safe",
 			specs: []taskSpec{{
-				id:          "any",
-				name:        "any",
-				description: "Any.",
-				modes:       []runner.Mode{runner.ModeSafe, runner.ModeAll},
-				arbitrary:   true,
+				ID:          "any",
+				Name:        "any",
+				Description: "Any.",
+				Access: map[runner.Mode]runner.ArgumentPolicy{
+					runner.ModeSafe: runner.ArgumentsForwarded,
+					runner.ModeAll:  runner.ArgumentsForwarded,
+				},
 			}},
 		},
 		{
 			name: "invalid mode",
 			specs: []taskSpec{{
-				id:          "build",
-				name:        "build",
-				description: "Build.",
-				argv:        []string{"build"},
-				modes:       []runner.Mode{runner.Mode("invalid")},
+				ID:          "build",
+				Name:        "build",
+				Description: "Build.",
+				Command:     []string{"build"},
+				Access: map[runner.Mode]runner.ArgumentPolicy{
+					runner.Mode("invalid"): runner.ArgumentsRejected,
+				},
 			}},
 		},
 	}

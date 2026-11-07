@@ -6,16 +6,67 @@ package just_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 	justrunner "github.com/palchukovsky/just-mcp-work/internal/runner/just"
+	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
 )
+
+func TestRegistrationDeclaresExactReviewedInitPrompt(t *testing.T) {
+	catalog, err := runner.NewCatalog(justrunner.Registration(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := catalog.PermissionRequests()
+	if len(requests) != 1 {
+		t.Fatalf("permission requests = %#v", requests)
+	}
+	request := requests[0]
+	if request.Name != "just" || !request.Reviewed || request.Default != runner.ModeSafe ||
+		request.Title != "just" ||
+		request.Summary != "Runs the recipes of the justfiles in this workspace." {
+		t.Fatalf("just permission request = %#v", request)
+	}
+	want := []runner.PermissionChoice{
+		{
+			Mode:  runner.ModeSafe,
+			Label: "Reduced access (safe default)",
+			Description: "Allow only public recipes without [confirm] or + parameters, whose " +
+				"other parameters have defaults or are * variadic. " +
+				"These recipes reject all caller arguments.",
+			Warning: "Runner modes reduce exposed commands; they are not a sandbox. A recipe " +
+				"runs the justfile's shell code, its dependencies and the justfile's " +
+				"backtick assignments as your user.",
+		},
+		{
+			Mode:  runner.ModeAll,
+			Label: "All recipes",
+			Description: "Add private recipes, [confirm] recipes and recipes with required " +
+				"parameters, and pass caller arguments to recipe parameters. just refuses " +
+				"[confirm] recipes, because just-mcp-work never confirms them.",
+			Warning: "Includes every safe-mode risk; caller arguments also reach recipe " +
+				"bodies, where {{param}} interpolation can turn a value into shell code.",
+		},
+		{
+			Mode:        runner.ModeDisabled,
+			Label:       "Disabled",
+			Description: "Do not expose the just runner or any just recipes.",
+		},
+	}
+	if !reflect.DeepEqual(request.Choices, want) {
+		t.Fatalf("just permission choices = %#v, want %#v", request.Choices, want)
+	}
+}
 
 func TestDetectAcceptsOnlyRegularJustfile(t *testing.T) {
 	dir := t.TempDir()
@@ -41,7 +92,7 @@ func TestDetectAcceptsOnlyRegularJustfile(t *testing.T) {
 func TestListTasksMapsRealDump(t *testing.T) {
 	requireJust(t)
 
-	r := justrunner.New("")
+	r := resolvedJustRunner(t, runner.ModeAll)
 	root := filepath.Join("..", "..", "..", "testdata", "workspace")
 	rootTasks, err := r.ListTasks(context.Background(), filepath.Join(root, "root"))
 	if err != nil {
@@ -85,7 +136,7 @@ func TestListTasksMapsObjectAttributesFromRealDump(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "justfile"), []byte(justfile), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	tasks, err := justrunner.New("").ListTasks(context.Background(), dir)
+	tasks, err := resolvedJustRunner(t, runner.ModeAll).ListTasks(context.Background(), dir)
 	if err != nil {
 		t.Fatalf("ListTasks: %v", err)
 	}
@@ -103,7 +154,7 @@ func TestListTasksDiscoversModulesFromRealDump(t *testing.T) {
 	requireJust(t)
 
 	dir := filepath.Join("..", "..", "..", "testdata", "workspace", "modules")
-	tasks, err := justrunner.New("").ListTasks(context.Background(), dir)
+	tasks, err := resolvedJustRunner(t, runner.ModeAll).ListTasks(context.Background(), dir)
 	if err != nil {
 		t.Fatalf("ListTasks: %v", err)
 	}
@@ -170,7 +221,7 @@ func TestBuildCommandExecutesModuleRecipe(t *testing.T) {
 	requireJust(t)
 
 	dir := filepath.Join("..", "..", "..", "testdata", "workspace", "modules")
-	r := justrunner.New("")
+	r := resolvedJustRunner(t, runner.ModeAll)
 	tasks, err := r.ListTasks(context.Background(), dir)
 	if err != nil {
 		t.Fatalf("ListTasks: %v", err)
@@ -189,23 +240,362 @@ func TestBuildCommandExecutesModuleRecipe(t *testing.T) {
 	}
 }
 
-func TestBuildCommandRejectsMismatchedNamepath(t *testing.T) {
+func resolvedJustRunner(t *testing.T, mode runner.Mode, binary ...string) runner.Runner {
+	t.Helper()
+	configuredBinary := ""
+	if len(binary) > 0 {
+		configuredBinary = binary[0]
+	}
+	registry, err := runnertest.ResolveRegistry(
+		[]runner.Selection{{Name: "just", Mode: mode}},
+		justrunner.Registration(configuredBinary),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, found := registry.Get("just")
+	if !found {
+		t.Fatal("just runner is absent")
+	}
+	return r
+}
+
+func writeJustfile(t *testing.T, dir, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "justfile"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+//nolint:gocyclo // Each mode exercises the complete recipe and argument permission matrix.
+func TestRecipePermissionMatrix(t *testing.T) {
+	requireJust(t)
 	dir := t.TempDir()
+	writeJustfile(t, dir, `mod tools
+
+public:
+    @echo public
+
+defaulted value='default':
+    @echo {{value}}
+
+star *values:
+    @echo {{values}}
+
+_hidden:
+    @echo hidden
+
+[private]
+private:
+    @echo private
+
+[confirm]
+confirm:
+    @echo confirm
+
+required value:
+    @echo {{value}}
+
+plus +values:
+    @echo {{values}}
+`)
 	if err := os.WriteFile(
-		filepath.Join(dir, "justfile"),
-		[]byte("safe:\n    @echo safe\n"),
+		filepath.Join(dir, "tools.just"),
+		[]byte("public:\n    @echo module\n"),
 		0o600,
 	); err != nil {
 		t.Fatal(err)
 	}
-	task := runner.Task{
-		ID:     "just:safe",
-		Runner: "just",
-		Name:   "safe",
-		Meta:   map[string]any{"namepath": "other"},
+	allTasks, err := resolvedJustRunner(t, runner.ModeAll).ListTasks(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := justrunner.New("").BuildCommand(context.Background(), dir, task, nil); err == nil {
-		t.Fatal("BuildCommand accepted a task ID that did not match its namepath")
+	wantAll := []string{
+		"just:_hidden", "just:confirm", "just:defaulted", "just:plus", "just:private",
+		"just:public", "just:required", "just:star", "just:tools::public",
+	}
+	wantSafe := []string{"just:defaulted", "just:public", "just:star", "just:tools::public"}
+	if got := taskIDs(allTasks); !slices.Equal(got, wantAll) {
+		t.Fatalf("all IDs = %v, want %v", got, wantAll)
+	}
+	for _, mode := range []runner.Mode{runner.ModeSafe, runner.ModeAll} {
+		t.Run(string(mode), func(t *testing.T) {
+			r := resolvedJustRunner(t, mode)
+			tasks, listErr := r.ListTasks(context.Background(), dir)
+			if listErr != nil {
+				t.Fatal(listErr)
+			}
+			want := wantAll
+			if mode == runner.ModeSafe {
+				want = wantSafe
+			}
+			if got := taskIDs(tasks); !slices.Equal(got, want) {
+				t.Fatalf("listed IDs = %v, want %v", got, want)
+			}
+			validator, ok := r.(runner.TaskInputValidator)
+			if !ok {
+				t.Fatal("just runner does not implement runner.TaskInputValidator")
+			}
+			for _, task := range allTasks {
+				for _, args := range [][]string{nil, {"value"}} {
+					wantError := ""
+					if mode == runner.ModeSafe {
+						if !slices.Contains(wantSafe, task.ID) {
+							wantError = fmt.Sprintf(
+								"task %q is not authorized in just mode %q", task.ID, mode,
+							)
+						} else if len(args) > 0 {
+							wantError = fmt.Sprintf("task %q does not accept arguments", task.ID)
+						}
+					}
+					validationErr := validator.ValidateTaskInput(task, args)
+					if wantError == "" && validationErr != nil ||
+						wantError != "" && (validationErr == nil || validationErr.Error() != wantError) {
+						t.Errorf(
+							"ValidateTaskInput(%s, %v) = %v, want %q", task.ID, args, validationErr, wantError,
+						)
+					}
+				}
+			}
+		})
+	}
+	defaultTasks, err := justrunner.New("").ListTasks(context.Background(), dir)
+	if err != nil || !slices.Equal(taskIDs(defaultTasks), wantSafe) {
+		t.Fatalf("default tasks = %v, %v, want safe", taskIDs(defaultTasks), err)
+	}
+	registry, err := runnertest.ResolveRegistry(
+		[]runner.Selection{{Name: "just", Mode: runner.ModeDisabled}},
+		justrunner.Registration(""),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found := registry.Get("just"); found {
+		t.Fatal("disabled mode constructed just")
+	}
+}
+
+func TestBuildCommandRefusesSecondaryExecution(t *testing.T) {
+	requireJust(t)
+	for _, test := range []struct {
+		name   string
+		prefix string
+		recipe string
+		args   []string
+	}{
+		{
+			name:   "positional",
+			recipe: "entry value:\n    @echo {{value}}\n",
+			args:   []string{"value", "_secret"},
+		},
+		{
+			name:   "option parameter",
+			recipe: "[arg('value', long)]\nentry value='default':\n    @echo {{value}}\n",
+			args:   []string{"_secret"},
+		},
+		{
+			name:   "backtick assignment",
+			prefix: "stamp := `touch backtick-marker`\n",
+			recipe: "entry value:\n    @echo {{value}}\n",
+			args:   []string{"value", "_secret"},
+		},
+		{name: "confirm", recipe: "[confirm]\nentry:\n    @touch confirm-marker\n"},
+		{
+			name:   "caller cannot confirm",
+			recipe: "[confirm]\nentry:\n    @touch confirm-marker\n",
+			args:   []string{"--yes"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeJustfile(t, dir, test.prefix+test.recipe+"\n_secret:\n    @touch secret-marker\n")
+			r := resolvedJustRunner(t, runner.ModeAll)
+			tasks, err := r.ListTasks(context.Background(), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd, err := r.BuildCommand(context.Background(), dir, taskNamed(t, tasks, "entry"), test.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantArgv := append([]string{
+				"--one", "-f", filepath.Join(dir, "justfile"), "--", "entry",
+			}, test.args...)
+			if !slices.Equal(cmd.Args[1:], wantArgv) {
+				t.Fatalf("argv = %v, want %v", cmd.Args[1:], wantArgv)
+			}
+			if output, err := cmd.CombinedOutput(); err == nil {
+				t.Fatalf("just accepted refused invocation: %s", output)
+			}
+			for _, marker := range []string{"secret-marker", "backtick-marker", "confirm-marker"} {
+				if _, err := os.Stat(filepath.Join(dir, marker)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("marker %q exists or cannot be checked: %v", marker, err)
+				}
+			}
+		})
+	}
+}
+
+func TestValidateTaskInputRejectsTamperedMetadata(t *testing.T) {
+	r := justrunner.New(filepath.Join(t.TempDir(), "missing-just"))
+	base := runner.Task{
+		ID: "just:public", Runner: "just", Name: "public",
+		Meta: map[string]any{"namepath": "public", "confirm": false},
+	}
+	for _, test := range []struct {
+		name    string
+		change  func(*runner.Task)
+		message string
+	}{
+		{
+			name:    "foreign runner",
+			change:  func(task *runner.Task) { task.Runner = "go" },
+			message: "does not belong to the just runner",
+		},
+		{
+			name:    "missing prefix",
+			change:  func(task *runner.Task) { task.ID = "public" },
+			message: "does not belong to the just runner",
+		},
+		{
+			name:    "empty namepath",
+			change:  func(task *runner.Task) { task.ID = "just:" },
+			message: "has an empty just namepath",
+		},
+		{
+			name:    "missing namepath",
+			change:  func(task *runner.Task) { delete(task.Meta, "namepath") },
+			message: "has an invalid just namepath",
+		},
+		{
+			name:    "non-string namepath",
+			change:  func(task *runner.Task) { task.Meta["namepath"] = true },
+			message: "has an invalid just namepath",
+		},
+		{
+			name:    "blank namepath",
+			change:  func(task *runner.Task) { task.Meta["namepath"] = "" },
+			message: "has an invalid just namepath",
+		},
+		{
+			name:    "mismatched namepath",
+			change:  func(task *runner.Task) { task.Meta["namepath"] = "other" },
+			message: "does not match just namepath \"other\"",
+		},
+		{
+			name:    "missing confirm",
+			change:  func(task *runner.Task) { delete(task.Meta, "confirm") },
+			message: "has invalid just confirm metadata",
+		},
+		{
+			name:    "non-bool confirm",
+			change:  func(task *runner.Task) { task.Meta["confirm"] = "false" },
+			message: "has invalid just confirm metadata",
+		},
+		{
+			name: "unknown kind",
+			change: func(task *runner.Task) {
+				task.Params = []runner.Param{{Name: "value", Kind: "future"}}
+			},
+			message: "has parameter \"value\" of unsupported kind \"future\"",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			task := base
+			task.Meta = maps.Clone(base.Meta)
+			test.change(&task)
+			want := fmt.Sprintf("task %q %s", task.ID, test.message)
+			if err := r.ValidateTaskInput(task, nil); err == nil || err.Error() != want {
+				t.Fatalf("ValidateTaskInput = %v, want %q", err, want)
+			}
+			if _, err := r.BuildCommand(context.Background(), t.TempDir(), task, nil); err == nil ||
+				err.Error() != want {
+				t.Fatalf("BuildCommand = %v, want %q", err, want)
+			}
+		})
+	}
+	if err := r.ValidateTaskInput(base, nil); err != nil {
+		t.Fatalf("pure validation accessed missing binary: %v", err)
+	}
+	if err := r.ValidateTaskInput(base, []string{"_secret"}); err == nil ||
+		!strings.Contains(err.Error(), "does not accept arguments") {
+		t.Fatalf("safe secondary recipe was not rejected before start: %v", err)
+	}
+	all := resolvedJustRunner(t, runner.ModeAll, filepath.Join(t.TempDir(), "missing-just"))
+	validator, ok := all.(runner.TaskInputValidator)
+	if !ok {
+		t.Fatal("just runner does not implement runner.TaskInputValidator")
+	}
+	if err := validator.ValidateTaskInput(base, []string{"stamp=zzz"}); err != nil {
+		t.Fatalf("runner rejected a plain caller value: %v", err)
+	}
+}
+
+func TestBuildCommandRejectsForgedDiscoveredTask(t *testing.T) {
+	requireJust(t)
+	dir := t.TempDir()
+	writeJustfile(t, dir, `[private]
+private:
+    @echo private
+
+[confirm]
+confirm:
+    @echo confirm
+
+required value:
+    @echo {{value}}
+`)
+	tasks, err := resolvedJustRunner(t, runner.ModeAll).ListTasks(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	safe := justrunner.New("")
+	for _, name := range []string{"private", "confirm", "required"} {
+		t.Run(name, func(t *testing.T) {
+			task := taskNamed(t, tasks, name)
+			task.Meta = maps.Clone(task.Meta)
+			switch name {
+			case "private":
+				task.Private = false
+			case "confirm":
+				task.Meta["confirm"] = false
+			case "required":
+				task.Params = nil
+			}
+			if validationErr := safe.ValidateTaskInput(task, nil); validationErr != nil {
+				t.Fatalf("forged public task failed initial validation: %v", validationErr)
+			}
+			_, buildErr := safe.BuildCommand(context.Background(), dir, task, nil)
+			want := fmt.Sprintf("task %q does not match its discovered just recipe", task.ID)
+			if buildErr == nil || buildErr.Error() != want {
+				t.Fatalf("BuildCommand = %v, want %q", buildErr, want)
+			}
+		})
+	}
+	unknown := runner.Task{
+		ID: "just:absent", Runner: "just", Name: "absent",
+		Meta: map[string]any{"namepath": "absent", "confirm": false},
+	}
+	_, err = safe.BuildCommand(context.Background(), dir, unknown, nil)
+	if err == nil || err.Error() != `task "just:absent" is not a recipe of this justfile` {
+		t.Fatalf("unknown recipe error = %v", err)
+	}
+}
+
+func TestMissingJustBinaryIsToolUnavailable(t *testing.T) {
+	dir := t.TempDir()
+	writeJustfile(t, dir, "public:\n    @echo public\n")
+	r := resolvedJustRunner(t, runner.ModeSafe, filepath.Join(dir, "missing-just"))
+	if _, err := r.ListTasks(context.Background(), dir); !errors.Is(err, runner.ErrToolUnavailable) {
+		t.Fatalf("ListTasks = %v, want unavailable tool", err)
+	}
+	task := runner.Task{
+		ID: "just:public", Runner: "just", Name: "public",
+		Meta: map[string]any{"namepath": "public", "confirm": false},
+	}
+	_, err := r.BuildCommand(context.Background(), dir, task, nil)
+	if !errors.Is(err, runner.ErrToolUnavailable) {
+		t.Fatalf("BuildCommand = %v, want unavailable tool", err)
 	}
 }
 

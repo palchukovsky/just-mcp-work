@@ -15,6 +15,7 @@ import (
 
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 	gorunner "github.com/palchukovsky/just-mcp-work/internal/runner/go"
+	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
 )
 
 func TestRegistrationDeclaresExactReviewedInitPrompt(t *testing.T) {
@@ -296,11 +297,10 @@ func resolvedGoRunner(t *testing.T, mode runner.Mode, binary ...string) runner.R
 	if len(binary) > 0 {
 		configuredBinary = binary[0]
 	}
-	catalog, err := runner.NewCatalog(gorunner.Registration(configuredBinary))
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry, err := catalog.Resolve([]runner.Selection{{Name: "go", Mode: mode}})
+	registry, err := runnertest.ResolveRegistry(
+		[]runner.Selection{{Name: "go", Mode: mode}},
+		gorunner.Registration(configuredBinary),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -23,65 +23,75 @@ const (
 	moduleFile = "go.mod"
 )
 
-type taskSpec struct {
-	id          string
-	name        string
-	description string
-	argv        []string
-	modes       []runner.Mode
-	arbitrary   bool
-}
+type taskSpec = runner.TaskSpec[[]string]
 
 func taskSpecs() []taskSpec {
 	return []taskSpec{
 		{
-			id:          "build",
-			name:        "build",
-			description: "Build every package in the Go module.",
-			argv:        []string{"build", "./..."},
-			modes:       []runner.Mode{runner.ModeSafe, runner.ModeAll},
+			ID:          "build",
+			Name:        "build",
+			Description: "Build every package in the Go module.",
+			Command:     []string{"build", "./..."},
+			Access: map[runner.Mode]runner.ArgumentPolicy{
+				runner.ModeSafe: runner.ArgumentsRejected,
+				runner.ModeAll:  runner.ArgumentsRejected,
+			},
 		},
 		{
-			id:          "test",
-			name:        "test",
-			description: "Test every package in the Go module.",
-			argv:        []string{"test", "./..."},
-			modes:       []runner.Mode{runner.ModeSafe, runner.ModeAll},
+			ID:          "test",
+			Name:        "test",
+			Description: "Test every package in the Go module.",
+			Command:     []string{"test", "./..."},
+			Access: map[runner.Mode]runner.ArgumentPolicy{
+				runner.ModeSafe: runner.ArgumentsRejected,
+				runner.ModeAll:  runner.ArgumentsRejected,
+			},
 		},
 		{
-			id:          "vet",
-			name:        "vet",
-			description: "Run the Go analyzer on every package in the module.",
-			argv:        []string{"vet", "./..."},
-			modes:       []runner.Mode{runner.ModeSafe, runner.ModeAll},
+			ID:          "vet",
+			Name:        "vet",
+			Description: "Run the Go analyzer on every package in the module.",
+			Command:     []string{"vet", "./..."},
+			Access: map[runner.Mode]runner.ArgumentPolicy{
+				runner.ModeSafe: runner.ArgumentsRejected,
+				runner.ModeAll:  runner.ArgumentsRejected,
+			},
 		},
 		{
-			id:          "mod:download",
-			name:        "mod download",
-			description: "Download dependencies declared by the Go module.",
-			argv:        []string{"mod", "download"},
-			modes:       []runner.Mode{runner.ModeSafe, runner.ModeAll},
+			ID:          "mod:download",
+			Name:        "mod download",
+			Description: "Download dependencies declared by the Go module.",
+			Command:     []string{"mod", "download"},
+			Access: map[runner.Mode]runner.ArgumentPolicy{
+				runner.ModeSafe: runner.ArgumentsRejected,
+				runner.ModeAll:  runner.ArgumentsRejected,
+			},
 		},
 		{
-			id:          "fmt",
-			name:        "fmt",
-			description: "Format every package in the Go module.",
-			argv:        []string{"fmt", "./..."},
-			modes:       []runner.Mode{runner.ModeAll},
+			ID:          "fmt",
+			Name:        "fmt",
+			Description: "Format every package in the Go module.",
+			Command:     []string{"fmt", "./..."},
+			Access: map[runner.Mode]runner.ArgumentPolicy{
+				runner.ModeAll: runner.ArgumentsRejected,
+			},
 		},
 		{
-			id:          "mod:tidy",
-			name:        "mod tidy",
-			description: "Add missing and remove unused Go module requirements.",
-			argv:        []string{"mod", "tidy"},
-			modes:       []runner.Mode{runner.ModeAll},
+			ID:          "mod:tidy",
+			Name:        "mod tidy",
+			Description: "Add missing and remove unused Go module requirements.",
+			Command:     []string{"mod", "tidy"},
+			Access: map[runner.Mode]runner.ArgumentPolicy{
+				runner.ModeAll: runner.ArgumentsRejected,
+			},
 		},
 		{
-			id:          "any",
-			name:        "any",
-			description: "Run arbitrary Go argv exactly as supplied; this is unrestricted and risky.",
-			modes:       []runner.Mode{runner.ModeAll},
-			arbitrary:   true,
+			ID:          "any",
+			Name:        "any",
+			Description: "Run arbitrary Go argv exactly as supplied; this is unrestricted and risky.",
+			Access: map[runner.Mode]runner.ArgumentPolicy{
+				runner.ModeAll: runner.ArgumentsForwarded,
+			},
 		},
 	}
 }
@@ -90,7 +100,7 @@ func taskSpecs() []taskSpec {
 type Runner struct {
 	binary string
 	mode   runner.Mode
-	specs  []taskSpec
+	table  runner.TaskTable[[]string]
 }
 
 // New constructs a safe Go runner. An empty binary uses "go" from PATH.
@@ -102,7 +112,11 @@ func newRunner(binary string, mode runner.Mode, specs []taskSpec) *Runner {
 	if binary == "" {
 		binary = runnerName
 	}
-	return &Runner{binary: binary, mode: mode, specs: cloneTaskSpecs(specs)}
+	return &Runner{
+		binary: binary,
+		mode:   mode,
+		table:  taskTable(specs).Clone(slices.Clone[[]string]),
+	}
 }
 
 // Registration declares the reviewed safe, all, and disabled Go policies.
@@ -110,37 +124,46 @@ func Registration(binary string) runner.Registration {
 	return registration(binary, taskSpecs())
 }
 
-func registration(binary string, specs []taskSpec) runner.Registration {
-	permissions := runner.ReviewedPermissions(
-		"Golang",
-		"Runs the go command on the Go modules of this workspace: build, test, vet, "+
+func taskTable(specs []taskSpec) runner.TaskTable[[]string] {
+	return runner.TaskTable[[]string]{
+		Runner: runnerName,
+		Noun:   "Go",
+		Title:  "Golang",
+		Summary: "Runs the go command on the Go modules of this workspace: build, test, vet, " +
 			"and module downloads.",
-		runner.ModeSafe,
-		runner.PermissionChoice{
-			Mode:  runner.ModeSafe,
-			Label: "Reduced access (safe default)",
-			Description: "Allow only go build ./..., go test ./..., go vet ./..., and " +
-				"go mod download. These fixed tasks reject all caller arguments.",
-			Warning: "Runner modes reduce exposed commands; they are not a sandbox. go test " +
-				"executes code from the checkout, Go may run toolchains and helper programs, and " +
-				"go mod download may use the network and write the module cache.",
+		Default: runner.ModeSafe,
+		Choices: []runner.PermissionChoice{
+			{
+				Mode:  runner.ModeSafe,
+				Label: "Reduced access (safe default)",
+				Description: "Allow only go build ./..., go test ./..., go vet ./..., and " +
+					"go mod download. These fixed tasks reject all caller arguments.",
+				Warning: "Runner modes reduce exposed commands; they are not a sandbox. go test " +
+					"executes code from the checkout, Go may run toolchains and helper programs, and " +
+					"go mod download may use the network and write the module cache.",
+			},
+			{
+				Mode:        runner.ModeAll,
+				Label:       "All commands",
+				Description: "Add go fmt ./..., go mod tidy, and go:any to the safe commands.",
+				Warning: "Includes every safe-mode risk and also exposes go:any, which forwards " +
+					"arbitrary Go argv; exec and tool hooks can execute external programs as your user.",
+			},
+			{
+				Mode:        runner.ModeDisabled,
+				Label:       "Disabled",
+				Description: "Do not expose the Go runner or any Go tasks.",
+			},
 		},
-		runner.PermissionChoice{
-			Mode:        runner.ModeAll,
-			Label:       "All commands",
-			Description: "Add go fmt ./..., go mod tidy, and go:any to the safe commands.",
-			Warning: "Includes every safe-mode risk and also exposes go:any, which forwards " +
-				"arbitrary Go argv; exec and tool hooks can execute external programs as your user.",
-		},
-		runner.PermissionChoice{
-			Mode:        runner.ModeDisabled,
-			Label:       "Disabled",
-			Description: "Do not expose the Go runner or any Go tasks.",
-		},
-	)
+		Policies: []runner.ArgumentPolicy{runner.ArgumentsRejected, runner.ArgumentsForwarded},
+		Tasks:    specs,
+	}
+}
+
+func registration(binary string, specs []taskSpec) runner.Registration {
 	return runner.NewRegistration(
 		runnerName,
-		permissions,
+		taskTable(specs).Permissions(),
 		func(mode runner.Mode) (runner.Runner, error) {
 			if err := validateTaskSpecs(specs); err != nil {
 				return nil, err
@@ -184,9 +207,9 @@ func (r *Runner) ListTasks(_ context.Context, projectDir string) ([]runner.Task,
 			runner.MarkMissingTool(r.binary, err),
 		)
 	}
-	tasks := make([]runner.Task, 0, len(r.specs))
-	for _, spec := range r.specs {
-		if slices.Contains(spec.modes, r.mode) {
+	tasks := make([]runner.Task, 0, len(r.table.Tasks))
+	for _, spec := range r.table.Tasks {
+		if _, granted := spec.Access[r.mode]; granted {
 			tasks = append(tasks, canonicalTask(spec))
 		}
 	}
@@ -222,136 +245,66 @@ func (r *Runner) ValidateTaskInput(task runner.Task, args []string) error {
 }
 
 func (r *Runner) commandArgs(task runner.Task, args []string) ([]string, error) {
-	spec, err := r.taskSpecFor(task)
+	rowID, err := r.table.TaskName(task)
 	if err != nil {
-		return nil, err
+		return nil, err //nolint:wrapcheck // The table error already names the task and Go runner.
 	}
-	if spec.arbitrary {
+	spec, policy, err := r.table.Authorize(task, rowID, r.mode, args)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // The authorization error already names the task.
+	}
+	if !reflect.DeepEqual(task, canonicalTask(spec)) {
+		return nil, fmt.Errorf("task %q has invalid Go metadata", task.ID)
+	}
+	switch policy {
+	case runner.ArgumentsForwarded:
 		if len(args) == 0 {
 			return nil, fmt.Errorf("task %q requires non-empty Go argv", task.ID)
 		}
 		return slices.Clone(args), nil
+	case runner.ArgumentsRejected:
+		return slices.Clone(spec.Command), nil
+	case runner.ArgumentsDeclared:
+		fallthrough
+	default:
+		return nil, fmt.Errorf("task %q has unsupported Go argument policy %q", task.ID, policy)
 	}
-	if len(args) != 0 {
-		return nil, fmt.Errorf("task %q does not accept arguments", task.ID)
-	}
-	return slices.Clone(spec.argv), nil
-}
-
-func (r *Runner) taskSpecFor(task runner.Task) (taskSpec, error) {
-	prefix := runnerName + ":"
-	if task.Runner != runnerName || !strings.HasPrefix(task.ID, prefix) {
-		return taskSpec{}, fmt.Errorf("task %q does not belong to the %s runner", task.ID, runnerName)
-	}
-	for _, spec := range r.specs {
-		if task.ID != prefix+spec.id {
-			continue
-		}
-		if !slices.Contains(spec.modes, r.mode) {
-			return taskSpec{}, fmt.Errorf("task %q is not authorized in Go mode %q", task.ID, r.mode)
-		}
-		if !reflect.DeepEqual(task, canonicalTask(spec)) {
-			return taskSpec{}, fmt.Errorf("task %q has invalid Go metadata", task.ID)
-		}
-		return spec, nil
-	}
-	return taskSpec{}, fmt.Errorf("task %q has an unsupported Go command", task.ID)
 }
 
 func canonicalTask(spec taskSpec) runner.Task {
-	metadata := map[string]any{"command": strings.Join(spec.argv, " ")}
-	if spec.arbitrary {
+	metadata := map[string]any{"command": strings.Join(spec.Command, " ")}
+	if spec.Access[runner.ModeAll] == runner.ArgumentsForwarded {
 		metadata = map[string]any{
 			"arguments": "forwarded exactly as supplied",
 			"risk":      "unrestricted arbitrary Go command execution",
 		}
 	}
 	return runner.Task{
-		ID:          runnerName + ":" + spec.id,
+		ID:          runnerName + ":" + spec.ID,
 		Runner:      runnerName,
-		Name:        spec.name,
-		Description: spec.description,
+		Name:        spec.Name,
+		Description: spec.Description,
 		Meta:        metadata,
 	}
 }
 
 func validateTaskSpecs(specs []taskSpec) error {
-	if len(specs) == 0 {
-		return fmt.Errorf("go command table must not be empty")
+	if err := taskTable(specs).Validate(); err != nil {
+		return err //nolint:wrapcheck // The table error already names the Go runner.
 	}
-	seen := make(map[string]struct{}, len(specs))
 	for _, spec := range specs {
-		if err := validateTaskIdentity(spec, seen); err != nil {
-			return err
-		}
-		modes, err := validateTaskModes(spec)
-		if err != nil {
-			return err
-		}
-		if err := validateTaskCommand(spec, modes); err != nil {
-			return err
+		if spec.Access[runner.ModeAll] == runner.ArgumentsForwarded {
+			if len(spec.Command) != 0 {
+				return fmt.Errorf("arbitrary Go task %q must not have fixed argv", spec.ID)
+			}
+			if len(spec.Access) != 1 {
+				return fmt.Errorf("arbitrary Go task %q must be available only in all mode", spec.ID)
+			}
+		} else if len(spec.Command) == 0 {
+			return fmt.Errorf("fixed Go task %q must have argv", spec.ID)
 		}
 	}
 	return nil
-}
-
-func validateTaskIdentity(spec taskSpec, seen map[string]struct{}) error {
-	if spec.id == "" || spec.name == "" || spec.description == "" {
-		return fmt.Errorf("go command table contains an incomplete task")
-	}
-	if _, duplicate := seen[spec.id]; duplicate {
-		return fmt.Errorf("go command table contains duplicate task %q", spec.id)
-	}
-	seen[spec.id] = struct{}{}
-	return nil
-}
-
-func validateTaskModes(spec taskSpec) (map[runner.Mode]struct{}, error) {
-	if len(spec.modes) == 0 {
-		return nil, fmt.Errorf("go task %q has no modes", spec.id)
-	}
-	modes := make(map[runner.Mode]struct{}, len(spec.modes))
-	for _, mode := range spec.modes {
-		if mode != runner.ModeSafe && mode != runner.ModeAll {
-			return nil, fmt.Errorf("go task %q has invalid mode %q", spec.id, mode)
-		}
-		if _, duplicate := modes[mode]; duplicate {
-			return nil, fmt.Errorf("go task %q has duplicate mode %q", spec.id, mode)
-		}
-		modes[mode] = struct{}{}
-	}
-	if _, safe := modes[runner.ModeSafe]; safe {
-		if _, all := modes[runner.ModeAll]; !all {
-			return nil, fmt.Errorf("safe Go task %q must also be available in all mode", spec.id)
-		}
-	}
-	return modes, nil
-}
-
-func validateTaskCommand(spec taskSpec, modes map[runner.Mode]struct{}) error {
-	if spec.arbitrary {
-		if len(spec.argv) != 0 {
-			return fmt.Errorf("arbitrary Go task %q must not have fixed argv", spec.id)
-		}
-		if _, all := modes[runner.ModeAll]; len(modes) != 1 || !all {
-			return fmt.Errorf("arbitrary Go task %q must be available only in all mode", spec.id)
-		}
-		return nil
-	}
-	if len(spec.argv) == 0 {
-		return fmt.Errorf("fixed Go task %q must have argv", spec.id)
-	}
-	return nil
-}
-
-func cloneTaskSpecs(specs []taskSpec) []taskSpec {
-	cloned := make([]taskSpec, len(specs))
-	for index, spec := range specs {
-		cloned[index] = spec
-		cloned[index].argv = slices.Clone(spec.argv)
-		cloned[index].modes = slices.Clone(spec.modes)
-	}
-	return cloned
 }
 
 func findModule(projectDir string) (string, error) {

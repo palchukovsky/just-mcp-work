@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
+	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
 )
 
 func TestRegistrationDeclaresExactReviewedPermissionPrompt(t *testing.T) {
@@ -412,16 +413,21 @@ func TestGrokScopedCommandDisablesTheNestedSandbox(t *testing.T) {
 func TestCommandRenderingComesFromTaskTable(t *testing.T) {
 	empty := ""
 	spec := taskSpec{
-		id:          "fixture",
-		binary:      "fixture-agent",
-		stateDir:    ".fixture-agent",
-		stateDirEnv: "FIXTURE_AGENT_HOME",
-		name:        "fixture",
-		description: "Run the fixture agent.",
-		argv:        []string{"run"},
-		params: []taskParam{
-			{Param: runner.Param{Name: "prompt", Kind: runner.ParamSingular, Doc: "task prompt"}, argv: []string{"--", "<prompt>"}},
-			{Param: runner.Param{Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: "optional model"}, argv: []string{"--fixture-model", "<model>"}},
+		ID:          "fixture",
+		Name:        "fixture",
+		Description: "Run the fixture agent.",
+		Access: map[runner.Mode]runner.ArgumentPolicy{
+			runner.ModeSafe: runner.ArgumentsDeclared,
+		},
+		Command: agentCommand{
+			binary:      "fixture-agent",
+			stateDir:    ".fixture-agent",
+			stateDirEnv: "FIXTURE_AGENT_HOME",
+			argv:        []string{"run"},
+			params: []taskParam{
+				{Param: runner.Param{Name: "prompt", Kind: runner.ParamSingular, Doc: "task prompt"}, argv: []string{"--", "<prompt>"}},
+				{Param: runner.Param{Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: "optional model"}, argv: []string{"--fixture-model", "<model>"}},
+			},
 		},
 	}
 	if err := validateTaskSpecs([]taskSpec{spec}); err != nil {
@@ -495,18 +501,38 @@ func TestValidateTaskInputRejectsInvalidInputs(t *testing.T) {
 func TestInvalidTaskTablesAreRejectedAtResolve(t *testing.T) {
 	valid := taskSpecs("codex", "claude", "grok", "agy", "cursor-agent")
 	missingRenderer := cloneTaskSpecs(valid)
-	missingRenderer[0].params[1].argv = nil
+	missingRenderer[0].Command.params[1].argv = nil
 	missingStateDir := cloneTaskSpecs(valid)
-	missingStateDir[0].stateDir = ""
+	missingStateDir[0].Command.stateDir = ""
+	rejectedPolicy := cloneTaskSpecs(valid)
+	rejectedPolicy[0].Access = map[runner.Mode]runner.ArgumentPolicy{
+		runner.ModeSafe: runner.ArgumentsRejected,
+	}
 	for _, test := range []struct {
 		name  string
 		specs []taskSpec
 	}{
 		{"empty", nil},
 		{"duplicate id", append(valid, valid[0])},
-		{"missing binary", []taskSpec{{id: "codex", name: "codex", description: "run", argv: []string{"exec"}, params: valid[0].params}}},
+		{"rejected policy", rejectedPolicy[:1]},
+		{"missing binary", []taskSpec{{
+			ID: "codex", Name: "codex", Description: "run",
+			Access: map[runner.Mode]runner.ArgumentPolicy{
+				runner.ModeSafe: runner.ArgumentsDeclared,
+			},
+			Command: agentCommand{argv: []string{"exec"}, params: valid[0].Command.params},
+		}}},
 		{"missing state directory", missingStateDir[:1]},
-		{"missing prompt", []taskSpec{{id: "codex", binary: "codex", name: "codex", description: "run", argv: []string{"exec"}, params: []taskParam{{Param: runner.Param{Name: "model", Kind: runner.ParamSingular}}}}}},
+		{"missing prompt", []taskSpec{{
+			ID: "codex", Name: "codex", Description: "run",
+			Access: map[runner.Mode]runner.ArgumentPolicy{
+				runner.ModeSafe: runner.ArgumentsDeclared,
+			},
+			Command: agentCommand{
+				binary: "codex", argv: []string{"exec"},
+				params: []taskParam{{Param: runner.Param{Name: "model", Kind: runner.ParamSingular}}},
+			},
+		}}},
 		{"missing parameter renderer", missingRenderer[:1]},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -523,12 +549,10 @@ func TestInvalidTaskTablesAreRejectedAtResolve(t *testing.T) {
 
 func resolvedAgentRunner(t *testing.T, codexBinary, claudeBinary string) *Runner {
 	t.Helper()
-	specs := taskSpecs(codexBinary, claudeBinary, codexBinary, claudeBinary, codexBinary)
-	catalog, err := runner.NewCatalog(registration(specs))
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry, err := catalog.Resolve([]runner.Selection{{Name: runnerName, Mode: runner.ModeSafe}})
+	registry, err := runnertest.ResolveRegistry(
+		[]runner.Selection{{Name: runnerName, Mode: runner.ModeSafe}},
+		registration(taskSpecs(codexBinary, claudeBinary, codexBinary, claudeBinary, codexBinary)),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -563,8 +587,8 @@ func writeGitFile(t *testing.T, dir string) {
 
 func taskByID(t *testing.T, r *Runner, id string) runner.Task {
 	t.Helper()
-	for _, spec := range r.specs {
-		if runnerName+":"+spec.id == id {
+	for _, spec := range r.table.Tasks {
+		if runnerName+":"+spec.ID == id {
 			return canonicalTask(spec)
 		}
 	}

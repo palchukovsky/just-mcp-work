@@ -32,10 +32,25 @@ instead of a wall of output.
 The agent gets the usage rules from the server itself, so there is nothing here
 you have to teach it.
 
+Each runner has a default mode and exposes the following task surface:
+
+<!-- markdownlint-disable MD013 -->
+
+| Runner | Default | `safe` | `all` |
+| --- | --- | --- | --- |
+| `go` | `safe` | `build`, `test`, `vet`, `mod download`; no args | +`fmt`, `mod tidy`; `go:any`: any Go argv |
+| `just` | `safe` | Public; no `[confirm]`, `+` or required params; no args | Every recipe; positional recipe values |
+| `agent` | `safe` | Fixed agent CLI tasks; declared args | - |
+| `make`, `cmake`, `docker` | `all` | - | Every discovered task; unrestricted args |
+
+<!-- markdownlint-enable MD013 -->
+
+Every runner also has `disabled`, which constructs and exposes nothing.
+
 Tasks and shell commands otherwise run with your privileges and unrestricted
-filesystem access: runner modes reduce the task surface but do not isolate it,
-and the shell tools bypass them entirely. Read [SECURITY.md](SECURITY.md)
-before pointing this at a workspace.
+filesystem access: runner modes reduce the task surface but are not a sandbox,
+and the shell tools bypass them entirely. Read [SECURITY.md](SECURITY.md) before
+pointing this at a workspace.
 
 ## Install
 
@@ -55,8 +70,8 @@ release [`checksums.txt`][checksums-download] verifies the archive. From source:
 go install github.com/palchukovsky/just-mcp-work/cmd/just-mcp-work@latest
 ```
 
-The [Go toolchain](https://go.dev/), [`just`](https://just.systems/),
-[CMake](https://cmake.org/), [Docker](https://www.docker.com/) with the
+The [Go toolchain](https://go.dev/), [`just`](https://just.systems/) 1.36.0 or
+newer, [CMake](https://cmake.org/), [Docker](https://www.docker.com/) with the
 [Compose](https://docs.docker.com/compose/) v2 plugin,
 [GNU Make](https://www.gnu.org/software/make/),
 [`codex`](https://openai.com/codex/), and

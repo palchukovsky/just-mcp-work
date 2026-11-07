@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -22,25 +23,99 @@ import (
 
 const runnerName = "just"
 
+const (
+	publicRecipe     = "public"
+	restrictedRecipe = "restricted"
+)
+
 // Runner executes tasks using the installed just binary.
 type Runner struct {
 	binary string
+	mode   runner.Mode
+	table  runner.TaskTable[struct{}]
 }
 
-// New constructs a just runner. An empty binary uses "just" from PATH.
+// New constructs a safe just runner. An empty binary uses "just" from PATH.
 func New(binary string) *Runner {
+	return newRunner(binary, runner.ModeSafe)
+}
+
+func newRunner(binary string, mode runner.Mode) *Runner {
 	if binary == "" {
 		binary = runnerName
 	}
-	return &Runner{binary: binary}
+	return &Runner{binary: binary, mode: mode, table: taskTable()}
 }
 
-// Registration explicitly keeps the unreviewed Just command policy enabled.
+func taskTable() runner.TaskTable[struct{}] {
+	return runner.TaskTable[struct{}]{
+		Runner:   runnerName,
+		Noun:     "just",
+		Title:    "just",
+		Summary:  "Runs the recipes of the justfiles in this workspace.",
+		Default:  runner.ModeSafe,
+		Policies: []runner.ArgumentPolicy{runner.ArgumentsRejected, runner.ArgumentsDeclared},
+		Tasks: []runner.TaskSpec[struct{}]{
+			{
+				ID:   publicRecipe,
+				Name: "public recipe",
+				Description: "A public recipe without [confirm] or a + parameter, whose other " +
+					"parameters have defaults or are * variadic.",
+				Access: map[runner.Mode]runner.ArgumentPolicy{
+					runner.ModeSafe: runner.ArgumentsRejected,
+					runner.ModeAll:  runner.ArgumentsDeclared,
+				},
+			},
+			{
+				ID:   restrictedRecipe,
+				Name: "restricted recipe",
+				Description: "A private or [confirm] recipe, or one with a required parameter " +
+					"(+, or a singular parameter without a default).",
+				Access: map[runner.Mode]runner.ArgumentPolicy{
+					runner.ModeAll: runner.ArgumentsDeclared,
+				},
+			},
+		},
+		Choices: []runner.PermissionChoice{
+			{
+				Mode:  runner.ModeSafe,
+				Label: "Reduced access (safe default)",
+				Description: "Allow only public recipes without [confirm] or + parameters, whose " +
+					"other parameters have defaults or are * variadic. " +
+					"These recipes reject all caller arguments.",
+				Warning: "Runner modes reduce exposed commands; they are not a sandbox. A recipe " +
+					"runs the justfile's shell code, its dependencies and the justfile's " +
+					"backtick assignments as your user.",
+			},
+			{
+				Mode:  runner.ModeAll,
+				Label: "All recipes",
+				Description: "Add private recipes, [confirm] recipes and recipes with required " +
+					"parameters, and pass caller arguments to recipe parameters. just refuses " +
+					"[confirm] recipes, because just-mcp-work never confirms them.",
+				Warning: "Includes every safe-mode risk; caller arguments also reach recipe " +
+					"bodies, where {{param}} interpolation can turn a value into shell code.",
+			},
+			{
+				Mode:        runner.ModeDisabled,
+				Label:       "Disabled",
+				Description: "Do not expose the just runner or any just recipes.",
+			},
+		},
+	}
+}
+
+// Registration declares the reviewed just runner policies.
 func Registration(binary string) runner.Registration {
 	return runner.NewRegistration(
 		runnerName,
-		runner.UnreviewedPermissions("just", "Runs the recipes of the justfiles in this workspace."),
-		func(runner.Mode) (runner.Runner, error) { return New(binary), nil },
+		taskTable().Permissions(),
+		func(mode runner.Mode) (runner.Runner, error) {
+			if err := taskTable().Validate(); err != nil {
+				return nil, err //nolint:wrapcheck // The table error already names the just runner.
+			}
+			return newRunner(binary, mode), nil
+		},
 	)
 }
 
@@ -78,7 +153,19 @@ func (r *Runner) ListTasks(ctx context.Context, projectDir string) ([]runner.Tas
 	sort.Slice(tasks, func(i, j int) bool {
 		return tasks[i].ID < tasks[j].ID
 	})
-	return tasks, nil
+	kept := make([]runner.Task, 0, len(tasks))
+	var warning error
+	for _, task := range tasks {
+		rowID, err := recipeClass(task)
+		if err != nil {
+			warning = errors.Join(warning, runner.MarkWarning(err))
+			continue
+		}
+		if r.table.Grants(rowID, r.mode) {
+			kept = append(kept, task)
+		}
+	}
+	return kept, warning
 }
 
 // IncludedProjectDirs returns directories of justfiles reached through imports
@@ -147,11 +234,6 @@ func tasksFromDump(dump justDump) ([]runner.Task, error) {
 		params := make([]runner.Param, 0, len(recipe.Parameters))
 		for _, param := range recipe.Parameters {
 			kind := runner.ParamKind(param.Kind)
-			switch kind {
-			case runner.ParamSingular, runner.ParamPlus, runner.ParamStar:
-			default:
-				kind = runner.ParamSingular
-			}
 			params = append(params, runner.Param{
 				Name:    param.Name,
 				Kind:    kind,
@@ -204,6 +286,66 @@ func tasksFromDump(dump justDump) ([]runner.Task, error) {
 	return tasks, nil
 }
 
+func recipeClass(task runner.Task) (string, error) {
+	for _, param := range task.Params {
+		switch param.Kind {
+		case runner.ParamSingular, runner.ParamPlus, runner.ParamStar:
+		default:
+			return "", fmt.Errorf(
+				"task %q has parameter %q of unsupported kind %q",
+				task.ID,
+				param.Name,
+				param.Kind,
+			)
+		}
+	}
+	confirm, ok := task.Meta["confirm"].(bool)
+	if !ok {
+		return "", fmt.Errorf("task %q has invalid just confirm metadata", task.ID)
+	}
+	if task.Private || confirm {
+		return restrictedRecipe, nil
+	}
+	for _, param := range task.Params {
+		if param.Kind == runner.ParamPlus ||
+			(param.Kind == runner.ParamSingular && param.Default == nil) {
+			return restrictedRecipe, nil
+		}
+	}
+	return publicRecipe, nil
+}
+
+// ValidateTaskInput checks task identity, metadata and mode without executing just.
+func (r *Runner) ValidateTaskInput(task runner.Task, args []string) error {
+	_, err := r.validateTaskInput(task, args)
+	return err
+}
+
+func (r *Runner) validateTaskInput(task runner.Task, args []string) (string, error) {
+	namepath, err := r.table.TaskName(task)
+	if err != nil {
+		return "", err //nolint:wrapcheck // The table error already names the task and just runner.
+	}
+	if namepath == "" {
+		return "", fmt.Errorf("task %q has an empty just namepath", task.ID)
+	}
+	metadataNamepath, valid := task.Meta["namepath"].(string)
+	if !valid || metadataNamepath == "" {
+		return "", fmt.Errorf("task %q has an invalid just namepath", task.ID)
+	}
+	if metadataNamepath != namepath {
+		return "", fmt.Errorf("task %q does not match just namepath %q", task.ID, metadataNamepath)
+	}
+	rowID, err := recipeClass(task)
+	if err != nil {
+		return "", err
+	}
+	if _, _, err := r.table.Authorize(task, rowID, r.mode, args); err != nil {
+		return "", err //nolint:wrapcheck // The authorization error already names the task.
+	}
+	return namepath, nil
+}
+
 // BuildCommand creates an argv-only invocation of the real just binary.
 func (r *Runner) BuildCommand(
 	ctx context.Context,
@@ -211,28 +353,38 @@ func (r *Runner) BuildCommand(
 	task runner.Task,
 	args []string,
 ) (*exec.Cmd, error) {
-	prefix := runnerName + ":"
-	if task.Runner != runnerName || !strings.HasPrefix(task.ID, prefix) {
-		return nil, fmt.Errorf("task %q does not belong to the %s runner", task.ID, runnerName)
+	namepath, err := r.validateTaskInput(task, args)
+	if err != nil {
+		return nil, err
+	}
+	dump, err := r.dump(ctx, projectDir)
+	if err != nil {
+		return nil, err
+	}
+	tasks, err := tasksFromDump(dump)
+	if err != nil {
+		return nil, err
+	}
+	found := false
+	for _, discovered := range tasks {
+		if discovered.ID != task.ID {
+			continue
+		}
+		if !reflect.DeepEqual(discovered, task) {
+			return nil, fmt.Errorf("task %q does not match its discovered just recipe", task.ID)
+		}
+		found = true
+		break
+	}
+	if !found {
+		return nil, fmt.Errorf("task %q is not a recipe of this justfile", task.ID)
 	}
 	justfile, err := findJustfile(projectDir)
 	if err != nil {
 		return nil, err
 	}
-	namepath := strings.TrimPrefix(task.ID, prefix)
-	if namepath == "" {
-		return nil, fmt.Errorf("task %q has an empty just namepath", task.ID)
-	}
-	if value, ok := task.Meta["namepath"]; ok {
-		metadataNamepath, valid := value.(string)
-		if !valid || metadataNamepath == "" {
-			return nil, fmt.Errorf("task %q has an invalid just namepath", task.ID)
-		}
-		if metadataNamepath != namepath {
-			return nil, fmt.Errorf("task %q does not match just namepath %q", task.ID, metadataNamepath)
-		}
-	}
-	argv := []string{"-f", justfile, "--", namepath}
+	// --one requires just 1.36.0 or newer; older just versions reject every run.
+	argv := []string{"--one", "-f", justfile, "--", namepath}
 	argv = append(argv, args...)
 	// #nosec G204 -- task and argv come from discovered runner metadata, not a shell.
 	cmd := exec.CommandContext(ctx, r.binary, argv...)

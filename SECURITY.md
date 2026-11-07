@@ -91,9 +91,45 @@ runner mode. A scoped Codex launch uses `--sandbox danger-full-access` for the
 macOS compatibility described below. Disabled does not construct the agent
 runner, so it discovers and runs nothing.
 
+### Just
+
+| Mode | Surface | Caller arguments |
+| --- | --- | --- |
+| `safe` (default) | Public no-argument recipes | Rejected |
+| `all` | Every recipe | Positional recipe values |
+| `disabled` | No just recipes | Not applicable |
+
+Safe lists and runs only public recipes: neither `[private]` nor `_`-named,
+without `[confirm]` or `+` parameters, and with every other parameter defaulted
+or `*` variadic. It rejects every caller argument.
+
+All adds private recipes, `[confirm]` recipes, and recipes with required
+parameters. Caller arguments are passed as positional values after the
+recipe's namepath under `just --one`, so an argument can never run a second
+recipe. just refuses `[confirm]` recipes because just-mcp-work never confirms
+them.
+
+Every run re-reads just's JSON dump and refuses a task whose metadata no longer
+matches its recipe. A recipe with an unknown parameter kind is not exposed;
+discovery reports a warning.
+
+just's JSON dump does not record `[private]` on a `mod` statement. Recipes in
+a private module dump as public and are classified by their own attributes and
+parameters, so they can appear in safe mode.
+
+just 1.36.0 or newer is required for `--one`. Older versions reject the flag,
+so every just run fails closed.
+
+Runner modes are not a sandbox. A recipe runs the justfile's shell code, its
+dependencies (including private recipes), and the justfile's backtick
+assignments as your user. In all mode, caller values reach recipe bodies,
+where `{{param}}` interpolation can turn a value into shell code.
+
+Disabled does not construct the just runner, so it discovers and runs nothing.
+
 ### Unreviewed runners
 
-Just, Make, CMake, and Docker are currently explicit unreviewed declarations.
+Make, CMake, and Docker are currently explicit unreviewed declarations.
 For compatibility they offer their existing unrestricted `all` behavior by
 default or `disabled`; their command review is tracked separately.
 
