@@ -6,6 +6,8 @@ package agentinit
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +23,60 @@ import (
 	"github.com/palchukovsky/just-mcp-work/internal/policy"
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 )
+
+func TestApplyPersistsShell(t *testing.T) {
+	for _, shell := range []policy.Shell{policy.ShellEnabled, policy.ShellDisabled} {
+		for _, dryRun := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/dry-run=%t", shell, dryRun), func(t *testing.T) {
+				dir := t.TempDir()
+				result, err := Apply(Options{
+					Dir:                dir,
+					Shell:              shell,
+					InstructionsTarget: InstructionsTargetWorkspace,
+					Agents:             []string{"codex"},
+					AIFamilies:         testAIFamilies(),
+					RunnerModes:        testRunnerModes(t),
+					DryRun:             dryRun,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if dryRun {
+					diff := strings.Join(result.Diffs, "\n")
+					if !strings.Contains(diff, `"shell": "`+string(shell)+`"`) {
+						t.Fatalf("policy diff does not carry shell %q", shell)
+					}
+					entries, readErr := os.ReadDir(dir)
+					if readErr != nil || len(entries) != 0 {
+						t.Fatalf("dry run wrote workspace entries %v, error = %v", entries, readErr)
+					}
+					return
+				}
+				loaded, err := policy.Load(dir)
+				if err != nil || loaded.Shell != shell {
+					t.Fatalf("saved shell = %q, error = %v, want %q", loaded.Shell, err, shell)
+				}
+			})
+		}
+	}
+}
+
+func TestApplyRejectsInvalidShell(t *testing.T) {
+	for _, shell := range []policy.Shell{"", "unknown"} {
+		t.Run(fmt.Sprintf("shell=%q", shell), func(t *testing.T) {
+			dir := t.TempDir()
+			_, err := Apply(Options{Dir: dir, Shell: shell})
+			if err == nil || !strings.Contains(err.Error(), "Options.Shell") ||
+				!strings.Contains(err.Error(), "enabled, disabled") {
+				t.Fatalf("Apply() error = %v, want Options.Shell and both allowed values", err)
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("refused Apply() wrote workspace entries %v, error = %v", entries, err)
+			}
+		})
+	}
+}
 
 func testRunnerModes(t *testing.T) runner.ValidatedSelections {
 	t.Helper()
@@ -41,12 +97,14 @@ func testAIFamilies() aiprofile.Selection {
 	return aiprofile.Selection{aiprofile.FamilyCodex, aiprofile.FamilyClaude}
 }
 
+// testClaudeManagedTools returns the managed Claude permission entries of the
+// enabled shell mode, the only one with a shell permission.
 func testClaudeManagedTools(
 	t *testing.T,
 	shell ShellPermission,
 ) ClaudeToolPermissions {
 	t.Helper()
-	managed, err := ClaudeManagedTools(shell)
+	managed, err := ClaudeManagedTools(policy.ShellEnabled, shell)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,6 +140,7 @@ func TestApplyIsIdempotentAndPreservesExistingContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -149,6 +208,7 @@ func TestApplyWritesAgentGuide(t *testing.T) {
 				}
 			}
 			result, err := Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				Dir:                dir, Agents: []string{"cursor"}, RunnerModes: testRunnerModes(t),
 				AIFamilies: testAIFamilies(),
@@ -165,7 +225,8 @@ func TestApplyWritesAgentGuide(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := strings.ReplaceAll(promptText, "\n", testCase.lineBreak) + testCase.lineBreak
+			guide := mustShellModeText(t, promptText, policy.ShellEnabled)
+			want := strings.ReplaceAll(guide, "\n", testCase.lineBreak) + testCase.lineBreak
 			if string(data) != want {
 				t.Fatalf("agent guide = %q, want promptText plus one trailing line break", data)
 			}
@@ -185,6 +246,7 @@ func TestApplyWritesAgentGuide(t *testing.T) {
 		}
 		path := filepath.Join(resolvedDirectory, guideFile)
 		result, err := Apply(Options{
+			Shell:              policy.ShellEnabled,
 			InstructionsTarget: InstructionsTargetWorkspace,
 			Dir:                dir, Agents: []string{"windsurf"}, DryRun: true,
 			AIFamilies:  testAIFamilies(),
@@ -196,7 +258,7 @@ func TestApplyWritesAgentGuide(t *testing.T) {
 		if !containsPath(result.Paths, path) {
 			t.Fatalf("dry-run paths = %#v, want agent guide %s", result.Paths, path)
 		}
-		firstLine, _, _ := strings.Cut(promptText, "\n")
+		firstLine, _, _ := strings.Cut(mustShellModeText(t, promptText, policy.ShellEnabled), "\n")
 		if !strings.Contains(resultDiffForPath(t, result, path), "+"+firstLine) {
 			t.Fatal("dry-run diff does not contain the agent guide")
 		}
@@ -209,6 +271,7 @@ func TestApplyWritesAgentGuide(t *testing.T) {
 func TestApplyMigratesRetiredAgentGuide(t *testing.T) {
 	dir := t.TempDir()
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -219,10 +282,10 @@ func TestApplyMigratesRetiredAgentGuide(t *testing.T) {
 	if _, err := Apply(options); err != nil {
 		t.Fatal(err)
 	}
-	legacyContent := []byte(promptText + "\n")
+	legacyContent := []byte(mustShellModeText(t, promptText, policy.ShellEnabled) + "\n")
 	recordRetiredAgentGuide(t, dir, legacyContent)
 
-	managedSurfaces, err := VerifyManagedSurfaces(dir)
+	managedSurfaces, err := VerifyManagedSurfaces(dir, policy.ShellEnabled)
 	if err != nil {
 		t.Fatalf("VerifyManagedSurfaces() rejected retired guide manifest: %v", err)
 	}
@@ -245,7 +308,7 @@ func TestApplyMigratesRetiredAgentGuide(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(data) != promptText+"\n" {
+	if string(data) != mustShellModeText(t, promptText, policy.ShellEnabled)+"\n" {
 		t.Fatalf("new guide = %q, want current prompt", data)
 	}
 	manifest, _ := readManagedManifest(t, dir)
@@ -271,6 +334,7 @@ func TestApplyMigratesRetiredAgentGuide(t *testing.T) {
 func TestRetiredAgentGuideRefusesStaleContentUntilInitMigrates(t *testing.T) {
 	dir := t.TempDir()
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -283,7 +347,7 @@ func TestRetiredAgentGuideRefusesStaleContentUntilInitMigrates(t *testing.T) {
 	}
 	recordRetiredAgentGuide(t, dir, []byte("stale generated guide\n"))
 
-	_, err := VerifyManagedSurfaces(dir)
+	_, err := VerifyManagedSurfaces(dir, policy.ShellEnabled)
 	retiredPath := resolvedTestPath(t, filepath.Join(dir, retiredGuideFile))
 	if err == nil ||
 		!strings.Contains(err.Error(), "generated configuration changed") ||
@@ -299,10 +363,11 @@ func TestRetiredAgentGuideRefusesStaleContentUntilInitMigrates(t *testing.T) {
 	}
 	// #nosec G304 -- the guide is created in this test's temporary directory.
 	data, readErr := os.ReadFile(filepath.Join(dir, guideFile))
-	if readErr != nil || string(data) != promptText+"\n" {
+	wantGuide := mustShellModeText(t, promptText, policy.ShellEnabled) + "\n"
+	if readErr != nil || string(data) != wantGuide {
 		t.Fatalf("migrated guide = %q, %v, want the current prompt", data, readErr)
 	}
-	managedSurfaces, err := VerifyManagedSurfaces(dir)
+	managedSurfaces, err := VerifyManagedSurfaces(dir, policy.ShellEnabled)
 	if err != nil {
 		t.Fatalf("VerifyManagedSurfaces() rejected the migrated workspace: %v", err)
 	}
@@ -314,6 +379,7 @@ func TestRetiredAgentGuideRefusesStaleContentUntilInitMigrates(t *testing.T) {
 func TestApplyPreservesUnrecordedRetiredAgentGuide(t *testing.T) {
 	dir := t.TempDir()
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -358,6 +424,7 @@ func TestApplyRejectsRetiredGuideCollisionThroughScopedDirectorySymlink(t *testi
 		t.Fatal(err)
 	}
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -417,6 +484,7 @@ func TestApplyRejectsRetiredGuideFileSymlinkBeforeWriting(t *testing.T) {
 		t.Fatal(err)
 	}
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -527,6 +595,7 @@ func TestApplyCodexConfigRoundTripPreservesTerminatedForeignContent(t *testing.T
 			}
 			modes := testRunnerModes(t)
 			if _, err := Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				ShellPermission:    ShellPermissionAsk,
 				Dir:                dir, Agents: []string{"codex"}, WriteMCPConfig: true, RunnerModes: modes,
@@ -535,6 +604,7 @@ func TestApplyCodexConfigRoundTripPreservesTerminatedForeignContent(t *testing.T
 				t.Fatal(err)
 			}
 			if _, err := Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				ShellPermission:    ShellPermissionAsk,
 				Dir:                dir, Agents: []string{"codex"}, WriteMCPConfig: false, RunnerModes: modes,
@@ -570,6 +640,7 @@ func TestApplyBetaTestSelectsTheManagedBlock(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			dir := t.TempDir()
 			if _, err := Apply(Options{
+				Shell:               policy.ShellEnabled,
 				InstructionsTarget:  InstructionsTargetWorkspace,
 				ShellPermission:     ShellPermissionAsk,
 				Dir:                 dir,
@@ -597,8 +668,8 @@ func TestApplyBetaTestSelectsTheManagedBlock(t *testing.T) {
 			); count != testCase.wantPointerCount {
 				t.Fatalf("beta pointer count = %d, want %d", count, testCase.wantPointerCount)
 			}
-			if testCase.pointerInstructions &&
-				!strings.Contains(string(data), canonicalBlock(testCase.betaTest, true)) {
+			pointerBlock := mustCanonicalBlock(t, testCase.betaTest, true, policy.ShellEnabled)
+			if testCase.pointerInstructions && !strings.Contains(string(data), pointerBlock) {
 				t.Fatalf("pointer apply did not write the canonical pointer block:\n%s", data)
 			}
 		})
@@ -606,9 +677,11 @@ func TestApplyBetaTestSelectsTheManagedBlock(t *testing.T) {
 }
 
 func TestPromptWithBetaTestCarriesTheBetaContract(t *testing.T) {
-	betaPrompt := Prompt(aiprofile.Profile{}, true, "")
-	if !strings.Contains(betaPrompt, betaTestManagedBlockText) {
-		t.Fatal("Prompt with betaTest true omitted the beta contract")
+	for _, shell := range testShellModes() {
+		betaPrompt := mustPrompt(t, aiprofile.Profile{}, true, "", shell)
+		if !strings.Contains(betaPrompt, betaTestManagedBlockText) {
+			t.Fatalf("Prompt with betaTest true omitted the beta contract in shell mode %s", shell)
+		}
 	}
 }
 
@@ -626,6 +699,7 @@ func TestApplyBetaTestAndPlainModesAreIdempotent(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			dir := t.TempDir()
 			options := Options{
+				Shell:               policy.ShellEnabled,
 				InstructionsTarget:  InstructionsTargetWorkspace,
 				ShellPermission:     ShellPermissionAsk,
 				Dir:                 dir,
@@ -686,6 +760,7 @@ func TestApplySwitchesBetaTestBlockCleanly(t *testing.T) {
 			dir := t.TempDir()
 			fresh := t.TempDir()
 			initial := Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				ShellPermission:    ShellPermissionAsk,
 				Dir:                dir,
@@ -746,14 +821,16 @@ func TestApplyBetaTestPreservesOperatorTextOutsideManagedBlocks(t *testing.T) {
 		suffix := "\nOperator text after the managed block for " + target.agent + ".\n"
 		if err := os.WriteFile(
 			path,
-			[]byte(prefix+canonicalBlock(false, false)+suffix),
+			[]byte(prefix+mustCanonicalBlock(t, false, false, policy.ShellEnabled)+suffix),
 			0o600,
 		); err != nil {
 			t.Fatal(err)
 		}
-		want[path] = []byte(prefix + canonicalBlock(true, false) + suffix)
+		block := mustCanonicalBlock(t, true, false, policy.ShellEnabled)
+		want[path] = []byte(prefix + block + suffix)
 	}
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -800,6 +877,7 @@ func TestApplyBetaTestPreservesForeignConfigurations(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -842,6 +920,7 @@ func TestApplyCodexConfigCleanupKeepsLegacyTextValid(t *testing.T) {
 	}
 	modes := testRunnerModes(t)
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir, Agents: []string{"codex"}, WriteMCPConfig: true, RunnerModes: modes,
@@ -850,6 +929,7 @@ func TestApplyCodexConfigCleanupKeepsLegacyTextValid(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir, Agents: []string{"codex"}, WriteMCPConfig: false, RunnerModes: modes,
@@ -886,6 +966,7 @@ func TestApplyBroadToNarrowSelectionKeepsDeselectedManagedFiles(t *testing.T) {
 			dir := t.TempDir()
 			all := []string{"claude", "codex", "cursor", "copilot", "windsurf", "grok", "antigravity"}
 			if _, err := Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				ShellPermission:    ShellPermissionAsk,
 				Dir:                dir, Agents: all, RunnerModes: testRunnerModes(t),
@@ -901,6 +982,7 @@ func TestApplyBroadToNarrowSelectionKeepsDeselectedManagedFiles(t *testing.T) {
 				t.Fatal(err)
 			}
 			result, err := Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				ShellPermission:    ShellPermissionAsk,
 				Dir:                dir, Agents: []string{"codex"}, RunnerModes: testRunnerModes(t),
@@ -918,7 +1000,8 @@ func TestApplyBroadToNarrowSelectionKeepsDeselectedManagedFiles(t *testing.T) {
 				path := filepath.Join(dir, named.target.path)
 				// #nosec G304 -- path is created in this test's temporary directory.
 				data, readErr := os.ReadFile(path)
-				if readErr != nil || !strings.Contains(string(data), canonicalBlock(false, false)) {
+				block := mustCanonicalBlock(t, false, false, policy.ShellEnabled)
+				if readErr != nil || !strings.Contains(string(data), block) {
 					t.Fatalf("%s instructions = %q, %v", named.name, data, readErr)
 				}
 			}
@@ -943,6 +1026,7 @@ func TestApplyModeChangeRejectsDeselectedManagedInstructions(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			dir := t.TempDir()
 			first, err := Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				ShellPermission:    ShellPermissionAsk,
 				Dir:                dir,
@@ -964,6 +1048,7 @@ func TestApplyModeChangeRejectsDeselectedManagedInstructions(t *testing.T) {
 			}
 
 			_, err = Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				ShellPermission:    ShellPermissionAsk,
 				Dir:                dir,
@@ -1029,6 +1114,7 @@ func TestApplyKeepsAliasedInstructionOfDeselectedAgent(t *testing.T) {
 			}
 			modes := testRunnerModes(t)
 			if _, err := Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				ShellPermission:    ShellPermissionAsk,
 				Dir:                dir, Agents: []string{"claude", "codex"}, RunnerModes: modes,
@@ -1038,6 +1124,7 @@ func TestApplyKeepsAliasedInstructionOfDeselectedAgent(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, err := Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				ShellPermission:    ShellPermissionAsk,
 				Dir:                dir, Agents: []string{selected}, RunnerModes: modes,
@@ -1051,7 +1138,8 @@ func TestApplyKeepsAliasedInstructionOfDeselectedAgent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(string(after), canonicalBlock(false, false)) {
+			block := mustCanonicalBlock(t, false, false, policy.ShellEnabled)
+			if !strings.Contains(string(after), block) {
 				t.Fatalf("narrow selection destroyed the aliased managed block:\n%s", after)
 			}
 			if strings.Count(string(after), beginMarker) != 1 {
@@ -1090,6 +1178,7 @@ func TestApplyRejectsAliasedAgentInstructionsWithDifferentContent(t *testing.T) 
 	}
 
 	_, err = Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -1116,6 +1205,7 @@ func TestApplyWriteMCPConfigFalseRemovesManagedConfigs(t *testing.T) {
 	dir := t.TempDir()
 	modes := testRunnerModes(t)
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir, Agents: []string{"codex"}, WriteMCPConfig: true, RunnerModes: modes,
@@ -1124,6 +1214,7 @@ func TestApplyWriteMCPConfigFalseRemovesManagedConfigs(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir, Agents: []string{"codex"}, WriteMCPConfig: false, RunnerModes: modes,
@@ -1163,6 +1254,7 @@ func TestApplyNestedCleanupPreservesMCPConfigScopeAnchor(t *testing.T) {
 		t.Fatal(writeErr)
 	}
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                project, Agents: []string{"codex"}, RunnerModes: testRunnerModes(t),
@@ -1220,6 +1312,7 @@ func TestApplyLocalCleanupPreservesScopeWhenHigherMCPConfigExists(t *testing.T) 
 		t.Fatal(writeErr)
 	}
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                scope, Agents: []string{"codex"}, RunnerModes: testRunnerModes(t),
@@ -1277,6 +1370,7 @@ func TestApplyRejectsNonRegularHigherMCPConfigBeforeLocalCleanup(t *testing.T) {
 		t.Fatal(writeErr)
 	}
 	_, err = Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                scope, Agents: []string{"codex"}, RunnerModes: testRunnerModes(t),
@@ -1312,6 +1406,7 @@ func TestApplyCleanupPreservesForeignConfigContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir, Agents: []string{"codex"}, WriteMCPConfig: true, RunnerModes: modes,
@@ -1320,6 +1415,7 @@ func TestApplyCleanupPreservesForeignConfigContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir, Agents: []string{"codex"}, WriteMCPConfig: false, RunnerModes: modes,
@@ -1369,6 +1465,7 @@ func TestApplyClaudePermissionNoAndDeclineRemoveManagedPermissions(t *testing.T)
 			dir := t.TempDir()
 			modes := testRunnerModes(t)
 			if _, err := Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				ShellPermission:    ShellPermissionAllow,
 				Dir:                dir, Agents: []string{"claude"}, RunnerModes: modes,
@@ -1379,6 +1476,7 @@ func TestApplyClaudePermissionNoAndDeclineRemoveManagedPermissions(t *testing.T)
 				t.Fatal(err)
 			}
 			result, err := Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				ShellPermission:    testCase.shell,
 				Dir:                dir,
@@ -1422,6 +1520,7 @@ func TestApplyClaudePermissionCleanupSweepsEveryListAndKeepsForeignEntries(t *te
 		t.Fatal(err)
 	}
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -1462,6 +1561,7 @@ func TestApplyClaudeCleanupKeepsForeignEmptyPermissionKeys(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, err := Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				ShellPermission:    ShellPermissionAsk,
 				Dir:                dir,
@@ -1535,6 +1635,7 @@ func TestApplyDryRunPlansCleanupWithoutWriting(t *testing.T) {
 	dir := t.TempDir()
 	modes := testRunnerModes(t)
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -1569,6 +1670,7 @@ func TestApplyDryRunPlansCleanupWithoutWriting(t *testing.T) {
 	}
 	confirmed := false
 	result, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -1617,6 +1719,7 @@ func TestApplyDryRunDistinguishesEmptyExistingFromMissingAgentFile(t *testing.T)
 				}
 			}
 			result, err := Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				ShellPermission:    ShellPermissionAsk,
 				Dir:                dir, Agents: []string{"codex"}, DryRun: true,
@@ -1662,6 +1765,7 @@ func TestApplyPreflightsEverySurfaceBeforeWriting(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir, Agents: []string{"claude", "codex"}, RunnerModes: testRunnerModes(t),
@@ -1683,6 +1787,7 @@ func TestApplyReportsPolicyAfterManagedConfigurations(t *testing.T) {
 	dir := t.TempDir()
 	result, err := Apply(
 		Options{
+			Shell:              policy.ShellEnabled,
 			InstructionsTarget: InstructionsTargetWorkspace,
 			ShellPermission:    ShellPermissionAsk,
 			Dir:                dir,
@@ -1722,7 +1827,7 @@ func TestApplyWriteFailureLeavesPreviousPolicyUnchanged(t *testing.T) {
 			{Name: "go", Mode: runner.ModeDisabled},
 		},
 	)
-	if err := policy.Save(dir, previous, policy.Exclusions{}); err != nil {
+	if err := policy.Save(dir, previous, policy.Exclusions{}, policy.ShellEnabled); err != nil {
 		t.Fatal(err)
 	}
 	policyPath := policy.Path(dir)
@@ -1750,6 +1855,7 @@ func TestApplyWriteFailureLeavesPreviousPolicyUnchanged(t *testing.T) {
 		},
 	)
 	_, err = Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -1776,6 +1882,7 @@ func TestApplyPlanningFailureLeavesWorkspaceUntouched(t *testing.T) {
 	}
 	_, err := Apply(
 		Options{
+			Shell:              policy.ShellEnabled,
 			InstructionsTarget: InstructionsTargetWorkspace,
 			ShellPermission:    ShellPermissionAsk,
 			Dir:                dir,
@@ -1801,6 +1908,7 @@ func TestApplyReplacesMalformedPolicy(t *testing.T) {
 	}
 	if _, err := Apply(
 		Options{
+			Shell:              policy.ShellEnabled,
 			InstructionsTarget: InstructionsTargetWorkspace,
 			ShellPermission:    ShellPermissionAsk,
 			Dir:                dir,
@@ -1871,34 +1979,31 @@ func TestPromptDescribesTheTokenSavingContract(t *testing.T) {
 			qualified:      shortQualifiedRoutingRule,
 		},
 	} {
-		flat := strings.Join(
-			strings.Fields(Prompt(aiprofile.Profile{}, false, test.agentGuidePath)),
-			" ",
-		)
-		if !strings.Contains(flat, test.qualified) {
-			t.Errorf("%s does not state the qualified routing rule: %s", name, flat)
-		}
-		for _, unqualified := range unqualifiedRoutingRules {
-			if strings.Contains(flat, unqualified) {
-				t.Errorf("%s retains the unqualified routing rule %q", name, unqualified)
+		for _, shell := range testShellModes() {
+			prompt := mustPrompt(t, aiprofile.Profile{}, false, test.agentGuidePath, shell)
+			flat := strings.Join(strings.Fields(prompt), " ")
+			if !strings.Contains(flat, test.qualified) {
+				t.Errorf("%s (%s) does not state the qualified routing rule: %s", name, shell, flat)
+			}
+			for _, unqualified := range unqualifiedRoutingRules {
+				if strings.Contains(flat, unqualified) {
+					t.Errorf(
+						"%s (%s) retains the unqualified routing rule %q",
+						name,
+						shell,
+						unqualified,
+					)
+				}
 			}
 		}
 	}
-	flat := strings.Join(strings.Fields(Prompt(aiprofile.Profile{}, false, "")), " ")
-	for _, expected := range []string{
+	shared := []string{
 		"just-mcp-work (JMW)",
 		"save tokens",
 		"USE JMW WHEN",
 		"RUN IT DIRECTLY WHEN",
 		"too large for a tail",
 		"delegate",
-		"run_shell_command",
-		"define_shell_block",
-		"block_id",
-		"argv blocks bypass the shell",
-		"arguments is accepted only with an argv block_id",
-		"without quoting, splitting, expansion, or other shell handling",
-		"working_directory",
 		"run_task",
 		"status: running",
 		"start_task",
@@ -1908,28 +2013,58 @@ func TestPromptDescribesTheTokenSavingContract(t *testing.T) {
 		"exit code 0",
 		"stdout_tail",
 		"stderr_tail",
-		"stdout_format: json",
-		"into stdout_json after a run that reached the end of its output",
-		"stdout_json_error",
-		"integer outside 2^53 would reach you with different digits",
 		"stdout_truncated",
 		"stderr_truncated",
 		"search_run_logs",
 		"get_run_logs",
 		"tail_bytes: 0",
 		"Omitted tail_bytes means 4096 bytes on status tools",
-		"leaves run_task and run_shell_command receipts unchanged",
 		"first 160 runes",
 		"first description line",
 		"names, name_prefix, and query are mutually exclusive",
 		"limit defaults to 50 and has a maximum of 200",
 		"when truncated is true, continue with next_cursor and unchanged inputs",
 		"withheld it through a runner mode",
-		"Never recreate or run such a task",
-		"genuinely ad-hoc commands",
-	} {
-		if !strings.Contains(flat, expected) {
-			t.Errorf("Prompt does not mention %q", expected)
+		"Never recreate or run such a task through a shell path.",
+	}
+	byMode := map[policy.Shell][]string{
+		policy.ShellEnabled: {
+			"run_shell_command",
+			"define_shell_block",
+			"block_id",
+			"argv blocks bypass the shell",
+			"arguments is accepted only with an argv block_id",
+			"without quoting, splitting, expansion, or other shell handling",
+			"working_directory",
+			"stdout_format: json",
+			"into stdout_json after a run that reached the end of its output",
+			"stdout_json_error",
+			"integer outside 2^53 would reach you with different digits",
+			"leaves run_task and run_shell_command receipts unchanged",
+			"genuinely ad-hoc commands",
+		},
+		policy.ShellDisabled: {
+			"leaves run_task receipts unchanged",
+			"set tail_bytes (1..65536) on run_task; search_run_logs",
+		},
+	}
+	for _, shell := range testShellModes() {
+		prompt := mustPrompt(t, aiprofile.Profile{}, false, "", shell)
+		flat := strings.Join(strings.Fields(prompt), " ")
+		for _, expected := range append(slices.Clone(shared), byMode[shell]...) {
+			if !strings.Contains(flat, expected) {
+				t.Errorf("Prompt (%s) does not mention %q", shell, expected)
+			}
+		}
+		for other, terms := range byMode {
+			if other == shell {
+				continue
+			}
+			for _, term := range terms {
+				if strings.Contains(flat, term) {
+					t.Errorf("Prompt (%s) mentions the %s-mode term %q", shell, other, term)
+				}
+			}
 		}
 	}
 }
@@ -1938,19 +2073,30 @@ func TestPromptDescribesTheTokenSavingContract(t *testing.T) {
 // and CLAUDE.md on the same rule as the served prompt, without repeating it in
 // full: the block is read by agents that may not have the server attached yet.
 func TestManagedBlockCarriesTheSameContract(t *testing.T) {
-	flat := strings.Join(strings.Fields(managedBlockText), " ")
-	for _, expected := range []string{
-		"list_tasks -> run_task/start_task",
-		"receipt or short tail is enough",
-		"tail_bytes on run_task or run_shell_command",
-		"search_run_logs",
-		"too large for a tail",
-		"sub-agents",
-		"withheld it through a runner mode",
-		"another shell path",
-	} {
-		if !strings.Contains(flat, expected) {
-			t.Errorf("managed block does not mention %q: %s", expected, flat)
+	byMode := map[policy.Shell][]string{
+		policy.ShellEnabled: {
+			"tail_bytes on run_task or run_shell_command;",
+			"through run_shell_command, start_shell_command, or another shell path.",
+			"Shell tools remain available for genuinely ad-hoc commands",
+		},
+		policy.ShellDisabled: {
+			"tail_bytes on run_task;",
+			"recreate or run such a task through a shell path.",
+		},
+	}
+	for _, shell := range testShellModes() {
+		flat := strings.Join(strings.Fields(mustShellModeText(t, managedBlockText, shell)), " ")
+		for _, expected := range append([]string{
+			"list_tasks -> run_task/start_task",
+			"receipt or short tail is enough",
+			"search_run_logs",
+			"too large for a tail",
+			"sub-agents",
+			"withheld it through a runner mode",
+		}, byMode[shell]...) {
+			if !strings.Contains(flat, expected) {
+				t.Errorf("managed block (%s) does not mention %q: %s", shell, expected, flat)
+			}
 		}
 	}
 }
@@ -1970,8 +2116,8 @@ withheld it through a runner mode; never
 recreate or run such a task through run_shell_command, start_shell_command, or
 another shell path. Shell tools remain available for genuinely ad-hoc commands
 outside the discovered or withheld task surfaces.`
-	if managedBlockText != want {
-		t.Fatalf("managedBlockText changed bytes:\ngot:  %q\nwant: %q", managedBlockText, want)
+	if got := mustShellModeText(t, managedBlockText, policy.ShellEnabled); got != want {
+		t.Fatalf("enabled managedBlockText changed bytes:\ngot:  %q\nwant: %q", got, want)
 	}
 	const wantBetaPointer = `This workspace beta-tests just-mcp-work (JMW) itself.`
 	const wantBeta = wantBetaPointer + ` Report any JMW bug, friction,
@@ -1987,11 +2133,11 @@ send the report anywhere.`
 		)
 	}
 	wantBlock := beginMarker + "\n" + want + "\n" + endMarker + "\n"
-	if got := canonicalBlock(false, false); got != wantBlock {
+	if got := mustCanonicalBlock(t, false, false, policy.ShellEnabled); got != wantBlock {
 		t.Fatalf("full canonical block changed bytes:\ngot:  %q\nwant: %q", got, wantBlock)
 	}
 	wantBetaBlock := beginMarker + "\n" + want + "\n\n" + wantBeta + "\n" + endMarker + "\n"
-	if got := canonicalBlock(true, false); got != wantBetaBlock {
+	if got := mustCanonicalBlock(t, true, false, policy.ShellEnabled); got != wantBetaBlock {
 		t.Fatalf("full beta canonical block changed bytes:\ngot:  %q\nwant: %q", got, wantBetaBlock)
 	}
 }
@@ -2002,8 +2148,13 @@ server itself carries the full usage rules.`
 	if pointerBlockText != want {
 		t.Fatalf("pointerBlockText = %q, want %q", pointerBlockText, want)
 	}
-	if !strings.HasPrefix(managedBlockText, pointerBlockText+" ") {
-		t.Fatalf("managedBlockText does not extend pointerBlockText: %q", managedBlockText)
+	for _, shell := range testShellModes() {
+		if full := mustShellModeText(t, managedBlockText, shell); !strings.HasPrefix(
+			full,
+			pointerBlockText+" ",
+		) {
+			t.Fatalf("%s managedBlockText does not extend pointerBlockText: %q", shell, full)
+		}
 	}
 	const wantBeta = `This workspace beta-tests just-mcp-work (JMW) itself.`
 	if betaTestPointerBlockText != wantBeta {
@@ -2017,8 +2168,15 @@ server itself carries the full usage rules.`
 	}
 	wantBlock := beginMarker + "\n" + pointerBlockText + "\n\n" +
 		betaTestPointerBlockText + "\n" + endMarker + "\n"
-	if got := canonicalBlock(true, true); got != wantBlock {
-		t.Fatalf("pointer canonical block = %q, want %q", got, wantBlock)
+	wantPlainBlock := beginMarker + "\n" + pointerBlockText + "\n" + endMarker + "\n"
+	// The pointer form names no tool, so it is the same block in both shell modes.
+	for _, shell := range testShellModes() {
+		if got := mustCanonicalBlock(t, true, true, shell); got != wantBlock {
+			t.Fatalf("%s pointer canonical block = %q, want %q", shell, got, wantBlock)
+		}
+		if got := mustCanonicalBlock(t, false, true, shell); got != wantPlainBlock {
+			t.Fatalf("%s plain pointer canonical block = %q, want %q", shell, got, wantPlainBlock)
+		}
 	}
 }
 
@@ -2051,28 +2209,44 @@ func TestPromptAndManagedBlockShareTheContract(t *testing.T) {
 		"tail_bytes",
 		"search_run_logs",
 		"too large for a tail",
-	}
-	for name, text := range map[string]string{
-		"plain prompt": strings.Join(
-			strings.Fields(Prompt(aiprofile.Profile{}, false, "")),
-			" ",
-		),
-		"beta prompt": strings.Join(
-			strings.Fields(Prompt(aiprofile.Profile{}, true, "")),
-			" ",
-		),
-		"managed block": strings.Join(strings.Fields(managedBlockText), " "),
-	} {
-		for _, expected := range shared {
-			if !strings.Contains(text, expected) {
-				t.Errorf("%s does not carry the shared term %q", name, expected)
-			}
-		}
+		"withheld it through a runner mode",
+		"shell path",
 	}
 	guidePath := filepath.Join(t.TempDir(), guideFile)
-	short := strings.Join(strings.Fields(Prompt(aiprofile.Profile{}, false, guidePath)), " ")
-	if !strings.Contains(short, "too large for a tail") {
-		t.Errorf("short prompt does not carry the shared term %q", "too large for a tail")
+	for _, shell := range testShellModes() {
+		for name, text := range map[string]string{
+			"plain prompt": strings.Join(
+				strings.Fields(mustPrompt(t, aiprofile.Profile{}, false, "", shell)),
+				" ",
+			),
+			"beta prompt": strings.Join(
+				strings.Fields(mustPrompt(t, aiprofile.Profile{}, true, "", shell)),
+				" ",
+			),
+			"managed block": strings.Join(
+				strings.Fields(mustShellModeText(t, managedBlockText, shell)),
+				" ",
+			),
+		} {
+			for _, expected := range shared {
+				if !strings.Contains(text, expected) {
+					t.Errorf("%s (%s) does not carry the shared term %q", name, shell, expected)
+				}
+			}
+		}
+		short := strings.Join(
+			strings.Fields(mustPrompt(t, aiprofile.Profile{}, false, guidePath, shell)),
+			" ",
+		)
+		for _, expected := range []string{
+			"too large for a tail",
+			"withheld it through a runner mode",
+			"shell path",
+		} {
+			if !strings.Contains(short, expected) {
+				t.Errorf("short prompt (%s) does not carry the shared term %q", shell, expected)
+			}
+		}
 	}
 }
 
@@ -2086,43 +2260,54 @@ func TestPromptSelectsBetaTestContract(t *testing.T) {
 		profile.Version,
 		profile.Transport,
 	) + "\n\n"
-	for _, test := range []struct {
-		want           string
-		name           string
-		agentGuidePath string
-		betaTest       bool
-	}{
-		{name: "full", want: prefix + promptText},
-		{
-			name:           "short",
-			agentGuidePath: guidePath,
-			want:           prefix + fmt.Sprintf(shortPromptText, guidePath),
-		},
-		{
-			name:     "full beta",
-			betaTest: true,
-			want: prefix + promptText + "\n\nBETA TEST FEEDBACK\n" +
-				betaTestManagedBlockText,
-		},
-		{
-			name:           "short beta",
-			betaTest:       true,
-			agentGuidePath: guidePath,
-			want: prefix + fmt.Sprintf(shortPromptText, guidePath) +
-				"\n\nBETA TEST FEEDBACK\n" + betaTestManagedBlockText,
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if got := Prompt(profile, test.betaTest, test.agentGuidePath); got != test.want {
-				t.Fatalf(
-					"Prompt(%t, %q) = %q, want %q",
+	for _, shell := range testShellModes() {
+		full := mustShellModeText(t, promptText, shell)
+		short := fmt.Sprintf(mustShellModeText(t, shortPromptText, shell), guidePath)
+		for _, test := range []struct {
+			want           string
+			name           string
+			agentGuidePath string
+			betaTest       bool
+		}{
+			{name: "full", want: prefix + full},
+			{
+				name:           "short",
+				agentGuidePath: guidePath,
+				want:           prefix + short,
+			},
+			{
+				name:     "full beta",
+				betaTest: true,
+				want: prefix + full + "\n\nBETA TEST FEEDBACK\n" +
+					betaTestManagedBlockText,
+			},
+			{
+				name:           "short beta",
+				betaTest:       true,
+				agentGuidePath: guidePath,
+				want: prefix + short +
+					"\n\nBETA TEST FEEDBACK\n" + betaTestManagedBlockText,
+			},
+		} {
+			t.Run(string(shell)+"/"+test.name, func(t *testing.T) {
+				if got := mustPrompt(
+					t,
+					profile,
 					test.betaTest,
 					test.agentGuidePath,
-					got,
-					test.want,
-				)
-			}
-		})
+					shell,
+				); got != test.want {
+					t.Fatalf(
+						"Prompt(%t, %q, %s) = %q, want %q",
+						test.betaTest,
+						test.agentGuidePath,
+						shell,
+						got,
+						test.want,
+					)
+				}
+			})
+		}
 	}
 }
 
@@ -2160,17 +2345,20 @@ transport: mcp-stdio
 		},
 	}
 
-	for _, test := range profiles {
-		t.Run(test.name, func(t *testing.T) {
-			got := Prompt(test.profile, false, "")
-			if count := strings.Count(got, promptText); count != 1 {
-				t.Fatalf("common contract count = %d, want 1", count)
-			}
-			got = strings.Replace(got, promptText, "<COMMON>", 1)
-			if got != test.want {
-				t.Fatalf("profile snapshot = %q, want %q", got, test.want)
-			}
-		})
+	for _, shell := range testShellModes() {
+		common := mustShellModeText(t, promptText, shell)
+		for _, test := range profiles {
+			t.Run(string(shell)+"/"+test.name, func(t *testing.T) {
+				got := mustPrompt(t, test.profile, false, "", shell)
+				if count := strings.Count(got, common); count != 1 {
+					t.Fatalf("common contract count = %d, want 1", count)
+				}
+				got = strings.Replace(got, common, "<COMMON>", 1)
+				if got != test.want {
+					t.Fatalf("profile snapshot = %q, want %q", got, test.want)
+				}
+			})
+		}
 	}
 }
 
@@ -2183,6 +2371,208 @@ func mustParseAIProfile(t *testing.T, value string) aiprofile.Profile {
 	return profile
 }
 
+func testShellModes() []policy.Shell {
+	return []policy.Shell{policy.ShellEnabled, policy.ShellDisabled}
+}
+
+// testShellPermission is the shell permission a fixture gives a shell mode:
+// ask for the enabled mode, and none for the disabled mode, which has no shell
+// permission.
+func testShellPermission(shell policy.Shell) ShellPermission {
+	if shell == policy.ShellEnabled {
+		return ShellPermissionAsk
+	}
+	return ""
+}
+
+func mustShellModeText(t *testing.T, text string, shell policy.Shell) string {
+	t.Helper()
+	rendered, err := shellModeText(text, shell)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rendered
+}
+
+func mustPrompt(
+	t *testing.T,
+	profile aiprofile.Profile,
+	betaTest bool,
+	agentGuidePath string,
+	shell policy.Shell,
+) string {
+	t.Helper()
+	prompt, err := Prompt(profile, betaTest, agentGuidePath, shell)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return prompt
+}
+
+func mustCanonicalBlock(
+	t *testing.T,
+	betaTest bool,
+	pointerInstructions bool,
+	shell policy.Shell,
+) string {
+	t.Helper()
+	block, err := canonicalBlock(betaTest, pointerInstructions, shell)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return block
+}
+
+func mustInstructionBlockDigest(
+	t *testing.T,
+	betaTest bool,
+	pointerInstructions bool,
+	shell policy.Shell,
+) string {
+	t.Helper()
+	digest, err := instructionBlockDigest(betaTest, pointerInstructions, shell)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return digest
+}
+
+// TestEnabledTextsKeepTheirBytes pins the enabled renders to the texts released
+// before the shell mode existed: a workspace that keeps the shell tools must see
+// no change in its instructions, its guide, or its recorded digests.
+func TestEnabledTextsKeepTheirBytes(t *testing.T) {
+	for name, test := range map[string]struct {
+		text string
+		want string
+	}{
+		"promptText": {
+			text: promptText,
+			want: "172bab956f662cd529e9ea9a5265730f07804273444a98f61fccff09f2a7d5b9",
+		},
+		"shortPromptText": {
+			text: shortPromptText,
+			want: "0bb4ca521f43620dd086d4e6ffd5b583e41fc9394a8756d0fa54398de1cceac8",
+		},
+		"managedBlockText": {
+			text: managedBlockText,
+			want: "6b7783ca2031d757eec963523938602dedee35eed0ff142292e93c77f0db1e17",
+		},
+		"pointerBlockText": {
+			text: pointerBlockText,
+			want: "c90963ddaa12aa67ef4c93d9a65113646e7c6cab7dde13c50334befd49fbaa2a",
+		},
+	} {
+		sum := sha256.Sum256([]byte(mustShellModeText(t, test.text, policy.ShellEnabled)))
+		if got := hex.EncodeToString(sum[:]); got != test.want {
+			t.Errorf("enabled %s sha256 = %s, want %s", name, got, test.want)
+		}
+	}
+}
+
+// TestDisabledTextsDoNotDescribeTheShellTools holds every generated text a
+// disabled workspace can serve or write to the rule that it names no shell tool
+// and none of their parameters, while it keeps the withheld-task rule and
+// wraps within the enabled text's longest line.
+func TestDisabledTextsDoNotDescribeTheShellTools(t *testing.T) {
+	guidePath := filepath.Join(t.TempDir(), guideFile)
+	texts := map[string]struct{ enabled, disabled string }{
+		"guide": {
+			enabled:  mustShellModeText(t, promptText, policy.ShellEnabled),
+			disabled: mustShellModeText(t, promptText, policy.ShellDisabled),
+		},
+	}
+	for _, betaTest := range []bool{false, true} {
+		for _, guide := range []string{"", guidePath} {
+			for _, profile := range []aiprofile.Profile{{}, mustParseAIProfile(t, "codex")} {
+				name := fmt.Sprintf(
+					"prompt beta=%t short=%t profile=%t",
+					betaTest,
+					guide != "",
+					profile.Declared(),
+				)
+				texts[name] = struct{ enabled, disabled string }{
+					enabled:  mustPrompt(t, profile, betaTest, guide, policy.ShellEnabled),
+					disabled: mustPrompt(t, profile, betaTest, guide, policy.ShellDisabled),
+				}
+			}
+		}
+		for _, pointer := range []bool{false, true} {
+			name := fmt.Sprintf("block beta=%t pointer=%t", betaTest, pointer)
+			texts[name] = struct{ enabled, disabled string }{
+				enabled:  mustCanonicalBlock(t, betaTest, pointer, policy.ShellEnabled),
+				disabled: mustCanonicalBlock(t, betaTest, pointer, policy.ShellDisabled),
+			}
+		}
+	}
+	for name, test := range texts {
+		maxWidth := 0
+		for line := range strings.SplitSeq(test.enabled, "\n") {
+			maxWidth = max(maxWidth, len(line))
+		}
+		text := test.disabled
+		for i, line := range strings.Split(text, "\n") {
+			if len(line) > maxWidth {
+				t.Errorf(
+					"disabled %s line %d has %d columns, enabled maximum is %d: %s",
+					name,
+					i+1,
+					len(line),
+					maxWidth,
+					line,
+				)
+			}
+		}
+		for _, forbidden := range []string{
+			"define_shell_block",
+			"run_shell_command",
+			"start_shell_command",
+			"shell_command",
+			"block_id",
+			"stdout_format",
+			"stdout_json",
+			"argv",
+			"working_directory",
+			"Shell tools remain available",
+			"shell-tool",
+			"{{",
+		} {
+			if strings.Contains(text, forbidden) {
+				t.Errorf("disabled %s names %q:\n%s", name, forbidden, text)
+			}
+		}
+		if strings.HasPrefix(name, "block") && strings.Contains(name, "pointer=true") {
+			continue
+		}
+		flat := strings.Join(strings.Fields(text), " ")
+		for _, withheld := range []string{
+			"withheld it through a runner mode",
+			"through a shell path.",
+		} {
+			if !strings.Contains(flat, withheld) {
+				t.Errorf("disabled %s lost the withheld-task rule %q:\n%s", name, withheld, text)
+			}
+		}
+	}
+}
+
+func TestShellModeTextRefusesAModeItDoesNotKnow(t *testing.T) {
+	for _, shell := range []policy.Shell{"", "on"} {
+		if _, err := shellModeText(promptText, shell); err == nil ||
+			!strings.Contains(err.Error(), "validate shell mode") {
+			t.Errorf("shellModeText(%q) error = %v, want a shell-mode refusal", shell, err)
+		}
+		if _, err := Prompt(aiprofile.Profile{}, false, "", shell); err == nil {
+			t.Errorf("Prompt(%q) error = nil, want a shell-mode refusal", shell)
+		}
+		if _, err := canonicalBlock(false, true, shell); err == nil {
+			t.Errorf("canonicalBlock(pointer, %q) error = nil, want a shell-mode refusal", shell)
+		}
+		if _, err := instructionBlockDigest(false, false, shell); err == nil {
+			t.Errorf("instructionBlockDigest(%q) error = nil, want a shell-mode refusal", shell)
+		}
+	}
+}
+
 // TestShortPromptCarriesTheAlwaysOnContract bounds the text every session pays
 // for. A 128-byte guide path is the representative allowance; the 1200-byte
 // product budget leaves 76 bytes for wording or path growth. Runtime does not
@@ -2193,46 +2583,59 @@ func TestShortPromptCarriesTheAlwaysOnContract(t *testing.T) {
 		guidePathBudgetBytes = 128
 	)
 	guidePath := "/" + strings.Repeat("w", guidePathBudgetBytes-1)
-	// A declared profile adds its header to the text a session pays for, so the
-	// budget holds for every family a generated configuration can declare.
-	for _, family := range aiprofile.Declarable() {
-		profiled := Prompt(mustParseAIProfile(t, string(family)), false, guidePath)
-		if len(profiled) > maxPromptBytes {
-			t.Fatalf(
-				"short %s prompt length with a %d-byte guide path = %d, want at most %d; "+
-					"shorten the wording rather than the path budget",
-				family,
-				guidePathBudgetBytes,
-				len(profiled),
-				maxPromptBytes,
-			)
-		}
+	byMode := map[policy.Shell][]string{
+		policy.ShellEnabled: {
+			"run_shell_command, start_shell_command, or another shell path.",
+			"tail_bytes semantics, receipt fields, and shell-tool details are in",
+		},
+		policy.ShellDisabled: {
+			"never recreate or run it through a shell path.",
+			"tail_bytes semantics, and receipt fields are in",
+		},
 	}
-	prompt := Prompt(aiprofile.Profile{}, false, guidePath)
-	for _, expected := range []string{
-		"JMW is this workspace's task runner",
-		"saves context budget",
-		"list_tasks with a project_path from list_projects, then run_task or start_task.",
-		"Trust a green receipt; do not fetch logs of a successful run.",
-		"read stdout_tail/stderr_tail first, then a byte range if needed.",
-		"Status: running with a run_id is normal",
-		"wait_run or get_run_status; never launch the task twice.",
-		"full output you need is too large for a tail",
-		"withheld it through a runner mode",
-		"run_shell_command, start_shell_command, or another shell path.",
-		"sub-agents and other executors.",
-		guidePath,
-		"read it when working with tasks.",
-	} {
-		if !strings.Contains(prompt, expected) {
-			t.Errorf("short prompt does not mention %q: %s", expected, prompt)
+	for _, shell := range testShellModes() {
+		// A declared profile adds its header to the text a session pays for, so the
+		// budget holds for every family a generated configuration can declare.
+		for _, family := range aiprofile.Declarable() {
+			profile := mustParseAIProfile(t, string(family))
+			profiled := mustPrompt(t, profile, false, guidePath, shell)
+			if len(profiled) > maxPromptBytes {
+				t.Fatalf(
+					"short %s %s prompt length with a %d-byte guide path = %d, want at most %d; "+
+						"shorten the wording rather than the path budget",
+					shell,
+					family,
+					guidePathBudgetBytes,
+					len(profiled),
+					maxPromptBytes,
+				)
+			}
+		}
+		prompt := mustPrompt(t, aiprofile.Profile{}, false, guidePath, shell)
+		for _, expected := range append([]string{
+			"JMW is this workspace's task runner",
+			"saves context budget",
+			"list_tasks with a project_path from list_projects, then run_task or start_task.",
+			"Trust a green receipt; do not fetch logs of a successful run.",
+			"read stdout_tail/stderr_tail first, then a byte range if needed.",
+			"Status: running with a run_id is normal",
+			"wait_run or get_run_status; never launch the task twice.",
+			"full output you need is too large for a tail",
+			"withheld it through a runner mode",
+			"sub-agents and other executors.",
+			guidePath,
+			"read it when working with tasks.",
+		}, byMode[shell]...) {
+			if !strings.Contains(prompt, expected) {
+				t.Errorf("short %s prompt does not mention %q: %s", shell, expected, prompt)
+			}
 		}
 	}
 }
 
 func TestPromptKeepsWindowsGuidePathVerbatim(t *testing.T) {
 	const guidePath = `C:\Users\me\ws\.just-mcp-work\guide.txt`
-	prompt := Prompt(aiprofile.Profile{}, false, guidePath)
+	prompt := mustPrompt(t, aiprofile.Profile{}, false, guidePath, policy.ShellEnabled)
 	if !strings.Contains(prompt, guidePath) {
 		t.Fatalf("short prompt does not contain raw Windows guide path %q: %s", guidePath, prompt)
 	}
@@ -2246,18 +2649,43 @@ func TestPromptKeepsWindowsGuidePathVerbatim(t *testing.T) {
 // directory with a space in it is ordinary on macOS and Windows.
 func TestPromptDelimitsAGuidePathContainingSpaces(t *testing.T) {
 	const guidePath = "/Users/me/My Projects/app/.just-mcp-work/guide.txt"
-	if prompt := Prompt(aiprofile.Profile{}, false, guidePath); !strings.Contains(
-		prompt,
-		`"`+guidePath+`";`,
-	) {
-		t.Fatalf("short prompt does not delimit a guide path containing spaces: %s", prompt)
+	for _, shell := range testShellModes() {
+		if prompt := mustPrompt(t, aiprofile.Profile{}, false, guidePath, shell); !strings.Contains(
+			prompt,
+			`"`+guidePath+`";`,
+		) {
+			t.Fatalf(
+				"short %s prompt does not delimit a guide path containing spaces: %s",
+				shell,
+				prompt,
+			)
+		}
 	}
 }
 
 func TestPromptReferenceCarriesMovedToolDetails(t *testing.T) {
-	flat := strings.Join(strings.Fields(promptText), " ")
-	for _, expected := range []string{
-		"write_scope on run_task, start_task, run_shell_command, and start_shell_command restricts a run's writes to listed paths relative to worktree_root;",
+	byMode := map[policy.Shell][]string{
+		policy.ShellEnabled: {
+			"write_scope on run_task, start_task, run_shell_command, and start_shell_command restricts a run's writes to listed paths relative to worktree_root;",
+			"task_timeout_ms on run_task, start_task, run_shell_command, and start_shell_command overrides",
+			"Task and shell execution",
+			"working_directory is workspace-relative and defaults to the workspace root.",
+			"argv blocks bypass the shell",
+			"arguments is accepted only with an argv block_id",
+			"carries the full argv of that run, starting with the argv the block fixed",
+			"parses the command line by its own rules",
+			"stdout_format: json parses stdout up to 65536 bytes",
+			"ended cancelled, timeout, or spawn_error is not parsed",
+			"withholds stdout_json when a JSON integer outside 2^53",
+		},
+		policy.ShellDisabled: {
+			"write_scope on run_task and start_task restricts a run's writes to listed paths relative to worktree_root;",
+			"task_timeout_ms on run_task and start_task overrides",
+			"Task execution",
+			"through a shell path. Run data",
+		},
+	}
+	shared := []string{
 		"omitted leaves it unrestricted, empty errors; JMW adds the temp directory and, for agent tasks, the agent state directory,",
 		"returns effective list as write_scope in receipt; macOS only, elsewhere scoped runs are refused.",
 		"returned rel_path as project_path for task tools",
@@ -2269,22 +2697,18 @@ func TestPromptReferenceCarriesMovedToolDetails(t *testing.T) {
 		"names, name_prefix, and query are mutually exclusive",
 		"visibility is public, private, or all",
 		"tail_bytes is bytes from each stream's end",
-		"working_directory is workspace-relative and defaults to the workspace root.",
 		"do not edit build files unless asked",
 		"default limit of 65536 bytes and a maximum of 1048576 bytes",
 		"search_run_logs returns bounded matches whose offsets go straight to get_run_logs.",
 		"Receipt fields include status, exit_code (absent until the run has finished), message, run_id, duration_ms, promoted",
-		"argv blocks bypass the shell",
-		"arguments is accepted only with an argv block_id",
-		"carries the full argv of that run, starting with the argv the block fixed",
-		"parses the command line by its own rules",
-		"stdout_format: json parses stdout up to 65536 bytes",
-		"ended cancelled, timeout, or spawn_error is not parsed",
-		"withholds stdout_json when a JSON integer outside 2^53",
 		"completed status views set stdout_truncated or stderr_truncated",
-	} {
-		if !strings.Contains(flat, expected) {
-			t.Errorf("prompt reference does not mention %q", expected)
+	}
+	for _, shell := range testShellModes() {
+		flat := strings.Join(strings.Fields(mustShellModeText(t, promptText, shell)), " ")
+		for _, expected := range append(slices.Clone(shared), byMode[shell]...) {
+			if !strings.Contains(flat, expected) {
+				t.Errorf("%s prompt reference does not mention %q", shell, expected)
+			}
 		}
 	}
 }
@@ -2315,6 +2739,7 @@ func TestApplyReplacesModifiedManagedBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -2331,7 +2756,7 @@ func TestApplyReplacesModifiedManagedBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(data), "user edit") ||
-		strings.Count(string(data), canonicalBlock(false, false)) != 1 {
+		strings.Count(string(data), mustCanonicalBlock(t, false, false, policy.ShellEnabled)) != 1 {
 		t.Fatalf("managed block was not replaced:\n%s", data)
 	}
 }
@@ -2344,6 +2769,7 @@ func TestApplyUpdatesEarlierManagedPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir, Agents: []string{"claude"}, RunnerModes: testRunnerModes(t),
@@ -2361,7 +2787,7 @@ func TestApplyUpdatesEarlierManagedPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(data) != canonicalBlock(false, false) {
+	if string(data) != mustCanonicalBlock(t, false, false, policy.ShellEnabled) {
 		t.Fatalf("managed prompt was not upgraded:\n%s", data)
 	}
 }
@@ -2374,6 +2800,7 @@ func TestApplyMergesMCPConfigWithoutClobberingOtherServers(t *testing.T) {
 		t.Fatal(err)
 	}
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -2419,6 +2846,7 @@ func TestApplyPersistsRunnerPolicyAndKeepsServerArgsMinimal(t *testing.T) {
 	}
 	validated := validatedTestRunnerModes(t, selections)
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -2487,6 +2915,7 @@ func TestApplyPersistsRunnerPolicyAndKeepsServerArgsMinimal(t *testing.T) {
 func TestApplyRejectsUnvalidatedRunnerModesBeforeWriting(t *testing.T) {
 	dir := t.TempDir()
 	_, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir, Agents: []string{"codex"}, WriteMCPConfig: true,
@@ -2526,6 +2955,7 @@ func TestApplyKeepsForeignMCPConfigFormatting(t *testing.T) {
 		t.Fatal(err)
 	}
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -2591,6 +3021,7 @@ func TestApplyKeepsForeignClaudeSettingsFormatting(t *testing.T) {
 		t.Fatal(err)
 	}
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir, Agents: []string{"claude"}, RunnerModes: testRunnerModes(t),
@@ -2649,6 +3080,7 @@ func TestApplyKeepsCRLFLineEndings(t *testing.T) {
 		}
 	}
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -2691,11 +3123,16 @@ func TestApplyPointerPreservesForeignTextAndCRLFLineEndings(t *testing.T) {
 	path := filepath.Join(dir, "AGENTS.md")
 	prefix := "# Operator notes\r\n\r\nbefore\r\n\r\n"
 	suffix := "\r\nafter\r\n"
-	beforeBlock := strings.ReplaceAll(canonicalBlock(false, false), "\n", "\r\n")
+	beforeBlock := strings.ReplaceAll(
+		mustCanonicalBlock(t, false, false, policy.ShellEnabled),
+		"\n",
+		"\r\n",
+	)
 	if err := os.WriteFile(path, []byte(prefix+beforeBlock+suffix), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Apply(Options{
+		Shell:               policy.ShellEnabled,
 		InstructionsTarget:  InstructionsTargetWorkspace,
 		ShellPermission:     ShellPermissionAsk,
 		Dir:                 dir,
@@ -2711,7 +3148,11 @@ func TestApplyPointerPreservesForeignTextAndCRLFLineEndings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pointerBlock := strings.ReplaceAll(canonicalBlock(true, true), "\n", "\r\n")
+	pointerBlock := strings.ReplaceAll(
+		mustCanonicalBlock(t, true, true, policy.ShellEnabled),
+		"\n",
+		"\r\n",
+	)
 	want := prefix + pointerBlock + suffix
 	if string(data) != want {
 		t.Fatalf("pointer apply changed foreign text or line endings:\ngot:  %q\nwant: %q", data, want)
@@ -2739,7 +3180,7 @@ func TestApplyRepairsLegacyLFBlocksInCRLFDocuments(t *testing.T) {
 		"\n",
 	)
 	files := map[string]string{
-		agentsPath: "# Notes\r\n\n" + canonicalBlock(false, false),
+		agentsPath: "# Notes\r\n\n" + mustCanonicalBlock(t, false, false, policy.ShellEnabled),
 		codexPath:  "# notes\r\n\n" + legacyCodexBlock + "\n",
 		mcpPath:    "{\r\n  \"mcpServers\": {}\r\n}\r\n",
 	}
@@ -2752,6 +3193,7 @@ func TestApplyRepairsLegacyLFBlocksInCRLFDocuments(t *testing.T) {
 		}
 	}
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -2816,6 +3258,7 @@ func TestApplyKeepsCodexBlockInPlace(t *testing.T) {
 		t.Fatal(err)
 	}
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -2876,6 +3319,7 @@ func TestApplyRejectsManagedCodexReplacementThatDuplicatesOperatorKey(t *testing
 	}
 
 	_, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -2920,6 +3364,7 @@ func assertApplyWritesCodexShellApprovalModes(t *testing.T, shell ShellPermissio
 	t.Helper()
 	dir := t.TempDir()
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    shell,
 		Dir:                dir,
@@ -2937,7 +3382,7 @@ func assertApplyWritesCodexShellApprovalModes(t *testing.T, shell ShellPermissio
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertCodexShellApprovalModes(t, data, shell)
+	assertCodexShellApprovalModes(t, data, testClaudeManagedTools(t, shell))
 	second, err := Apply(options)
 	if err != nil {
 		t.Fatal(err)
@@ -2947,7 +3392,13 @@ func assertApplyWritesCodexShellApprovalModes(t *testing.T, shell ShellPermissio
 	}
 }
 
-func assertCodexShellApprovalModes(t *testing.T, data []byte, shell ShellPermission) {
+// assertCodexShellApprovalModes checks that the Codex config carries exactly
+// one approval mode for each managed tool, in a stable order.
+func assertCodexShellApprovalModes(
+	t *testing.T,
+	data []byte,
+	managed ClaudeToolPermissions,
+) {
 	t.Helper()
 	text := string(data)
 	if strings.Contains(text, "[mcp_servers.just-mcp-work.tools.") {
@@ -2973,7 +3424,6 @@ func assertCodexShellApprovalModes(t *testing.T, data []byte, shell ShellPermiss
 	if server.DefaultToolsApprovalMode != "prompt" {
 		t.Fatalf("Codex default approval = %q, want prompt", server.DefaultToolsApprovalMode)
 	}
-	managed := testClaudeManagedTools(t, shell)
 	wantModes := codexApprovalModes(managed)
 	if len(server.Tools) != len(wantModes) {
 		t.Fatalf("Codex tools = %#v, want %d managed tools", server.Tools, len(wantModes))
@@ -3038,6 +3488,7 @@ func assertApplySwitchesCodexShellApproval(t *testing.T, lineBreak string) {
 		t.Fatal(err)
 	}
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -3167,6 +3618,7 @@ func TestApplyMergesNearestMCPConfig(t *testing.T) {
 
 	result, err := Apply(
 		Options{
+			Shell:              policy.ShellEnabled,
 			InstructionsTarget: InstructionsTargetWorkspace,
 			ShellPermission:    ShellPermissionAsk,
 			Dir:                project,
@@ -3251,6 +3703,7 @@ func TestApplyKeepsManagedConfigurationInsideActiveWorktree(t *testing.T) {
 	}
 
 	result, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                nested,
@@ -3312,6 +3765,7 @@ func TestApplyDirectLinkedWorktreeCleanupPreservesHigherLocalAnchor(t *testing.T
 		t.Fatal(writeErr)
 	}
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                scope, Agents: []string{"codex"}, RunnerModes: testRunnerModes(t),
@@ -3378,6 +3832,7 @@ func TestApplyNestedRepositoryMarkersStopAtRepositoryBoundary(t *testing.T) {
 			}
 
 			result, err := Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				ShellPermission:    ShellPermissionAsk,
 				Dir:                selectedDir,
@@ -3405,6 +3860,7 @@ func TestApplyCreatesMCPConfigInWorkspaceWhenNoneExists(t *testing.T) {
 	dir := t.TempDir()
 	result, err := Apply(
 		Options{
+			Shell:              policy.ShellEnabled,
 			InstructionsTarget: InstructionsTargetWorkspace,
 			ShellPermission:    ShellPermissionAsk,
 			Dir:                dir,
@@ -3458,6 +3914,7 @@ func TestApplySupportsMissingStandaloneWorkspace(t *testing.T) {
 			dir := filepath.Join(base, "missing", "workspace")
 			result, err := Apply(
 				Options{
+					Shell:              policy.ShellEnabled,
 					InstructionsTarget: InstructionsTargetWorkspace,
 					ShellPermission:    ShellPermissionAsk,
 					Dir:                dir,
@@ -3505,6 +3962,7 @@ func TestApplyMergesWorkspaceCodexMCPConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -3547,6 +4005,7 @@ func TestApplyRejectsUnmanagedCodexServerWithoutChangingFiles(t *testing.T) {
 	}
 
 	_, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -3599,6 +4058,7 @@ func TestApplyDisableRejectsUnmanagedCodexServerWithoutPartialChanges(t *testing
 	}
 
 	_, err = Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir, Agents: []string{"codex"}, WriteMCPConfig: false,
@@ -3643,6 +4103,7 @@ func TestApplyRejectsInlineCodexServerWithoutChangingFiles(t *testing.T) {
 	}
 
 	_, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -3690,6 +4151,7 @@ func TestApplyUpdatesSafeSymlinkedCodexConfigDirectory(t *testing.T) {
 	}
 
 	result, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -3737,6 +4199,7 @@ func TestApplyUpdatesSafeSymlinkedCodexConfigFile(t *testing.T) {
 	}
 
 	result, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -3778,6 +4241,7 @@ func TestApplyDisablePreservesSafeSymlinkedCodexConfigFile(t *testing.T) {
 	managed, err := mergeCodexConfig(
 		nil,
 		dir,
+		policy.ShellEnabled,
 		ShellPermissionAsk,
 		testAIFamilies().ProfileFor(aiprofile.FamilyCodex),
 	)
@@ -3796,6 +4260,7 @@ func TestApplyDisablePreservesSafeSymlinkedCodexConfigFile(t *testing.T) {
 	}
 	modes := testRunnerModes(t)
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir, Agents: []string{"codex"}, RunnerModes: modes,
@@ -3823,6 +4288,7 @@ func TestApplyDisablePreservesSafeSymlinkedCodexConfigFile(t *testing.T) {
 		t.Fatalf("Codex symlink target kept managed content:\n%s", after)
 	}
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir, Agents: []string{"codex"}, WriteMCPConfig: true, RunnerModes: modes,
@@ -3847,7 +4313,7 @@ func TestApplyClaudePermissionNoPreservesSafeSymlinkedClaudeSettingsFile(t *test
 		t.Fatal(err)
 	}
 	target := filepath.Join(dir, "shared-claude-settings.json")
-	managed, err := mergeClaudeSettings(nil, ShellPermissionAsk)
+	managed, err := mergeClaudeSettings(nil, policy.ShellEnabled, ShellPermissionAsk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3863,6 +4329,7 @@ func TestApplyClaudePermissionNoPreservesSafeSymlinkedClaudeSettingsFile(t *test
 	}
 	modes := testRunnerModes(t)
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -3893,6 +4360,7 @@ func TestApplyClaudePermissionNoPreservesSafeSymlinkedClaudeSettingsFile(t *test
 		t.Fatalf("Claude symlink target kept managed content:\n%s", after)
 	}
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -3922,6 +4390,7 @@ func TestApplyRejectsEscapingCodexConfigSymlinkWithoutChanges(t *testing.T) {
 	}
 
 	_, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -3960,6 +4429,7 @@ func TestApplyRejectsEscapingAgentGuideSymlinkBeforeWriting(t *testing.T) {
 	}
 
 	_, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		Dir:                dir, Agents: []string{"codex"}, RunnerModes: testRunnerModes(t),
 		AIFamilies: testAIFamilies(),
@@ -4004,6 +4474,7 @@ func TestApplyRejectsManagedSurfacePathCollisionBeforeWriting(t *testing.T) {
 			}
 
 			_, err = Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				ShellPermission:    ShellPermissionAsk,
 				Dir:                dir,
@@ -4065,6 +4536,7 @@ func TestApplyRejectsReverseManagedSurfacePathCollisionBeforeWriting(t *testing.
 			}
 
 			_, err = Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				ShellPermission:    ShellPermissionAsk,
 				Dir:                dir,
@@ -4104,7 +4576,7 @@ func TestApplyRejectsCollisionWithUnchangedManagedSurface(t *testing.T) {
 		t.Fatal(err)
 	}
 	agentPath := filepath.Join(dir, "AGENTS.md")
-	before := []byte(canonicalBlock(false, false))
+	before := []byte(mustCanonicalBlock(t, false, false, policy.ShellEnabled))
 	if writeErr := os.WriteFile(agentPath, before, 0o600); writeErr != nil {
 		t.Fatal(writeErr)
 	}
@@ -4117,6 +4589,7 @@ func TestApplyRejectsCollisionWithUnchangedManagedSurface(t *testing.T) {
 	}
 
 	_, err = Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -4156,7 +4629,12 @@ func TestApplyRejectsPolicyCollisionThroughSymlinkedWorkspace(t *testing.T) {
 		t.Fatal(linkErr)
 	}
 	modes := testRunnerModes(t)
-	if saveErr := policy.Save(realScope, modes, policy.Exclusions{}); saveErr != nil {
+	if saveErr := policy.Save(
+		realScope,
+		modes,
+		policy.Exclusions{},
+		policy.ShellEnabled,
+	); saveErr != nil {
 		t.Fatal(saveErr)
 	}
 	policyPath := policy.Path(realScope)
@@ -4169,6 +4647,7 @@ func TestApplyRejectsPolicyCollisionThroughSymlinkedWorkspace(t *testing.T) {
 	}
 
 	_, err = Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                linkedScope,
@@ -4239,6 +4718,7 @@ func TestApplyRejectsInvalidCodexConfigSymlinks(t *testing.T) {
 
 			_, err := Apply(
 				Options{
+					Shell:              policy.ShellEnabled,
 					InstructionsTarget: InstructionsTargetWorkspace,
 					ShellPermission:    ShellPermissionAsk,
 					Dir:                dir, Agents: []string{"codex"}, WriteMCPConfig: true,
@@ -4264,6 +4744,7 @@ func TestApplyRejectsNonRegularNearestMCPConfig(t *testing.T) {
 	}
 	_, err := Apply(
 		Options{
+			Shell:              policy.ShellEnabled,
 			InstructionsTarget: InstructionsTargetWorkspace,
 			ShellPermission:    ShellPermissionAsk,
 			Dir:                dir,
@@ -4290,6 +4771,7 @@ func TestApplyKeepsAgentInstructionsWithinResolvedScope(t *testing.T) {
 	}
 
 	result, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                project, Agents: []string{"codex"}, RunnerModes: testRunnerModes(t),
@@ -4315,7 +4797,7 @@ func TestApplyKeepsAgentInstructionsWithinResolvedScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), canonicalBlock(false, false)) {
+	if !strings.Contains(string(data), mustCanonicalBlock(t, false, false, policy.ShellEnabled)) {
 		t.Fatalf("agent instructions do not contain the managed block:\n%s", data)
 	}
 }
@@ -4336,6 +4818,7 @@ func TestApplyDoesNotSearchAboveResolvedWorkspaceScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                project, Agents: []string{"codex"}, RunnerModes: testRunnerModes(t),
@@ -4349,7 +4832,8 @@ func TestApplyDoesNotSearchAboveResolvedWorkspaceScope(t *testing.T) {
 		t.Fatalf("ancestor target changed: %q, %v", ancestorAfter, err)
 	}
 	workspaceData, err := os.ReadFile(filepath.Join(workspace, "AGENTS.md"))
-	if err != nil || !strings.Contains(string(workspaceData), canonicalBlock(false, false)) {
+	workspaceBlock := mustCanonicalBlock(t, false, false, policy.ShellEnabled)
+	if err != nil || !strings.Contains(string(workspaceData), workspaceBlock) {
 		t.Fatalf("workspace target = %q, %v", workspaceData, err)
 	}
 }
@@ -4380,6 +4864,7 @@ func TestApplyUpdatesSafeSymlinkedAgentInstruction(t *testing.T) {
 	}
 
 	result, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                project, Agents: []string{"codex"}, RunnerModes: testRunnerModes(t),
@@ -4396,7 +4881,7 @@ func TestApplyUpdatesSafeSymlinkedAgentInstruction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), canonicalBlock(false, false)) {
+	if !strings.Contains(string(data), mustCanonicalBlock(t, false, false, policy.ShellEnabled)) {
 		t.Fatalf("symlink target does not contain the managed block:\n%s", data)
 	}
 }
@@ -4437,6 +4922,7 @@ func TestApplyDisableKeepsSafeCodexConfigDirectorySymlink(t *testing.T) {
 	managed, err := mergeCodexConfig(
 		nil,
 		workspace,
+		policy.ShellEnabled,
 		ShellPermissionAsk,
 		testAIFamilies().ProfileFor(aiprofile.FamilyCodex),
 	)
@@ -4455,6 +4941,7 @@ func TestApplyDisableKeepsSafeCodexConfigDirectorySymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                workspace, Agents: []string{"codex"}, RunnerModes: testRunnerModes(t),
@@ -4662,6 +5149,7 @@ func TestApplyWritesClaudePermissionsWhenAccepted(t *testing.T) {
 	dir := t.TempDir()
 	path := claudeSettingsPath(t, dir)
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -4719,6 +5207,7 @@ func TestApplyPlacesShellToolsInSelectedClaudeList(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, err := Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				ShellPermission:    testCase.shell,
 				Dir:                dir,
@@ -4759,6 +5248,7 @@ func TestApplyOmitsEmptyOwnedListAndMovesShellToolsOnRerun(t *testing.T) {
 	dir := t.TempDir()
 	path := claudeSettingsPath(t, dir)
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAllow,
 		Dir:                dir,
@@ -4827,6 +5317,7 @@ func TestApplyReplacesEveryManagedClaudeEntry(t *testing.T) {
 	}
 	result, err := Apply(
 		Options{
+			Shell:              policy.ShellEnabled,
 			InstructionsTarget: InstructionsTargetWorkspace,
 			ShellPermission:    ShellPermissionAsk,
 			Dir:                dir,
@@ -4882,6 +5373,7 @@ func TestApplySkipsClaudePermissionsWithoutApproval(t *testing.T) {
 		name    string
 	}{
 		{name: "declined", options: Options{
+			Shell:              policy.ShellEnabled,
 			InstructionsTarget: InstructionsTargetWorkspace,
 			ShellPermission:    ShellPermissionAsk,
 			ClaudePermissions:  ClaudePermissionsAsk,
@@ -4892,6 +5384,7 @@ func TestApplySkipsClaudePermissionsWithoutApproval(t *testing.T) {
 			},
 		}},
 		{name: "no confirmation available", options: Options{
+			Shell:              policy.ShellEnabled,
 			InstructionsTarget: InstructionsTargetWorkspace,
 			ShellPermission:    ShellPermissionAsk,
 			ClaudePermissions:  ClaudePermissionsAsk,
@@ -4899,6 +5392,7 @@ func TestApplySkipsClaudePermissionsWithoutApproval(t *testing.T) {
 			RunnerModes:        testRunnerModes(t),
 		}},
 		{name: "opted out", options: Options{
+			Shell:              policy.ShellEnabled,
 			InstructionsTarget: InstructionsTargetWorkspace,
 			ShellPermission:    ShellPermissionAsk,
 			ClaudePermissions:  ClaudePermissionsNo,
@@ -4906,6 +5400,7 @@ func TestApplySkipsClaudePermissionsWithoutApproval(t *testing.T) {
 			RunnerModes:        testRunnerModes(t),
 		}},
 		{name: "claude not selected", options: Options{
+			Shell:              policy.ShellEnabled,
 			InstructionsTarget: InstructionsTargetWorkspace,
 			ShellPermission:    ShellPermissionAsk,
 			Agents:             []string{"codex"},
@@ -4941,6 +5436,7 @@ func TestApplyReportsClaudePermissionsDiffWithoutAskingOnDryRun(t *testing.T) {
 	confirmed := false
 	result, err := Apply(
 		Options{
+			Shell:              policy.ShellEnabled,
 			InstructionsTarget: InstructionsTargetWorkspace,
 			ShellPermission:    ShellPermissionAsk,
 			Dir:                dir,
@@ -5011,6 +5507,7 @@ func TestApplyRejectsInvalidClaudePermissionLists(t *testing.T) {
 			}
 			_, err := Apply(
 				Options{
+					Shell:              policy.ShellEnabled,
 					InstructionsTarget: InstructionsTargetWorkspace,
 					ShellPermission:    ShellPermissionAsk,
 					Dir:                dir,
@@ -5049,6 +5546,7 @@ func TestApplyWritesClaudePermissionsOverNullLists(t *testing.T) {
 		t.Fatal(err)
 	}
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir, Agents: []string{"claude"}, RunnerModes: testRunnerModes(t),
@@ -5103,6 +5601,7 @@ func TestApplyRejectsUnusableMCPConfig(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, err := Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				ShellPermission:    ShellPermissionAsk,
 				Dir:                dir, Agents: []string{"codex"}, WriteMCPConfig: true,
@@ -5128,6 +5627,7 @@ func TestApplyReportsClaudePermissionConfirmationFailure(t *testing.T) {
 	dir := t.TempDir()
 	_, err := Apply(
 		Options{
+			Shell:              policy.ShellEnabled,
 			InstructionsTarget: InstructionsTargetWorkspace,
 			ShellPermission:    ShellPermissionAsk,
 			Dir:                dir,
@@ -5216,14 +5716,235 @@ func TestClaudeManagedToolsPlacesShellRulesWithoutChangingTheUnion(t *testing.T)
 	) {
 		t.Fatalf("managed rule union differs: ask = %#v, allow = %#v", ask, allow)
 	}
-	if _, err := ClaudeManagedTools(""); err == nil {
+	if _, err := ClaudeManagedTools(policy.ShellEnabled, ""); err == nil {
 		t.Fatal("ClaudeManagedTools accepted an empty shell permission")
+	}
+}
+
+// TestClaudeManagedToolsDisabledShellKeepsOnlyTheTaskTools pins the disabled
+// mode to the task tools of the enabled one: the server registers no shell tool
+// there, so no client permission may name one.
+func TestClaudeManagedToolsDisabledShellKeepsOnlyTheTaskTools(t *testing.T) {
+	disabled, err := ClaudeManagedTools(policy.ShellDisabled, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := testClaudeManagedTools(t, ShellPermissionAsk)
+	if !slices.Equal(disabled.Allow, ask.Allow) {
+		t.Fatalf("disabled allow = %#v, want the task tools %#v", disabled.Allow, ask.Allow)
+	}
+	if len(disabled.Ask) != 0 {
+		t.Fatalf("disabled ask = %#v, want empty", disabled.Ask)
+	}
+	for _, rule := range disabled.Allow {
+		if strings.Contains(rule, "shell") {
+			t.Fatalf("disabled allow carries the shell rule %q: %#v", rule, disabled.Allow)
+		}
+	}
+}
+
+func TestClaudeManagedToolsRefusesAPermissionTheModeCannotPlace(t *testing.T) {
+	for _, testCase := range []struct {
+		name       string
+		shell      policy.Shell
+		permission ShellPermission
+		want       string
+	}{
+		{
+			name:       "disabled with allow",
+			shell:      policy.ShellDisabled,
+			permission: ShellPermissionAllow,
+			want:       "disabled shell mode has no shell permission",
+		},
+		{
+			name:       "disabled with ask",
+			shell:      policy.ShellDisabled,
+			permission: ShellPermissionAsk,
+			want:       "disabled shell mode has no shell permission",
+		},
+		{
+			name:  "enabled without a permission",
+			shell: policy.ShellEnabled,
+			want:  "use allow or ask",
+		},
+		{
+			name:       "enabled with an unknown permission",
+			shell:      policy.ShellEnabled,
+			permission: "sometimes",
+			want:       "use allow or ask",
+		},
+		{name: "empty mode", permission: ShellPermissionAsk, want: "enabled, disabled"},
+		{name: "empty mode without a permission", want: "enabled, disabled"},
+		{
+			name:       "unknown mode",
+			shell:      "sometimes",
+			permission: ShellPermissionAsk,
+			want:       "enabled, disabled",
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			managed, err := ClaudeManagedTools(testCase.shell, testCase.permission)
+			if err == nil || !strings.Contains(err.Error(), testCase.want) {
+				t.Fatalf(
+					"ClaudeManagedTools(%q, %q) = %#v, %v; want an error with %q",
+					testCase.shell,
+					testCase.permission,
+					managed,
+					err,
+					testCase.want,
+				)
+			}
+		})
+	}
+}
+
+func TestApplyDisabledShellWritesNoShellPermissions(t *testing.T) {
+	dir := t.TempDir()
+	options := Options{
+		Shell:              policy.ShellDisabled,
+		InstructionsTarget: InstructionsTargetWorkspace,
+		Dir:                dir,
+		WriteMCPConfig:     true,
+		AIFamilies:         testAIFamilies(),
+		RunnerModes:        testRunnerModes(t),
+		ClaudePermissions:  ClaudePermissionsYes,
+		AskShellPermission: func(ShellPermission, bool) (ShellPermission, error) {
+			t.Fatal("disabled shell mode asked for a shell permission")
+			return "", nil
+		},
+	}
+	if _, err := Apply(options); err != nil {
+		t.Fatal(err)
+	}
+	assertNoShellPermissions(t, dir)
+	var settings struct {
+		Permissions map[string]json.RawMessage `json:"permissions"`
+	}
+	settingsData := readTestFile(t, claudeSettingsPath(t, dir))
+	if err := json.Unmarshal(settingsData, &settings); err != nil {
+		t.Fatal(err)
+	}
+	if _, hasAsk := settings.Permissions["ask"]; hasAsk {
+		t.Fatalf("disabled Claude settings carry an ask list:\n%s", settingsData)
+	}
+	second, err := Apply(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Paths) != 0 {
+		t.Fatalf("second disabled Apply() changed paths: %#v", second.Paths)
+	}
+}
+
+// TestApplyDisabledShellRemovesEarlierShellPermissions switches an enabled
+// workspace to the disabled shell mode with every agent selected: the shell rules
+// and approval lines the enabled run wrote must not survive the switch.
+func TestApplyDisabledShellRemovesEarlierShellPermissions(t *testing.T) {
+	for _, permission := range []ShellPermission{ShellPermissionAsk, ShellPermissionAllow} {
+		t.Run(string(permission), func(t *testing.T) {
+			dir := t.TempDir()
+			modes := testRunnerModes(t)
+			if _, err := Apply(Options{
+				Shell:              policy.ShellEnabled,
+				InstructionsTarget: InstructionsTargetWorkspace,
+				ShellPermission:    permission,
+				Dir:                dir,
+				WriteMCPConfig:     true,
+				AIFamilies:         testAIFamilies(),
+				RunnerModes:        modes,
+				ClaudePermissions:  ClaudePermissionsYes,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Apply(Options{
+				Shell:              policy.ShellDisabled,
+				InstructionsTarget: InstructionsTargetWorkspace,
+				Dir:                dir,
+				WriteMCPConfig:     true,
+				AIFamilies:         testAIFamilies(),
+				RunnerModes:        modes,
+				ClaudePermissions:  ClaudePermissionsYes,
+			}); err != nil {
+				t.Fatalf("disabled Apply() error = %v, want nil", err)
+			}
+			assertNoShellPermissions(t, dir)
+		})
+	}
+}
+
+// assertNoShellPermissions checks the generated permission surfaces of a disabled
+// shell mode: Claude settings allow the task tools only, Codex approves exactly
+// them, and the managed manifest records no shell permission.
+func assertNoShellPermissions(t *testing.T, dir string) {
+	t.Helper()
+	disabled, err := ClaudeManagedTools(policy.ShellDisabled, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	allow, ask := readClaudePermissions(t, claudeSettingsPath(t, dir))
+	if !slices.Equal(allow, disabled.Allow) {
+		t.Fatalf("disabled Claude allow = %#v, want the task tools %#v", allow, disabled.Allow)
+	}
+	if len(ask) != 0 {
+		t.Fatalf("disabled Claude ask = %#v, want empty", ask)
+	}
+	for _, rule := range allow {
+		if strings.Contains(rule, "shell") {
+			t.Fatalf("disabled Claude allow carries the shell rule %q: %#v", rule, allow)
+		}
+	}
+	codexData := readTestFile(t, filepath.Join(dir, codexConfig))
+	assertCodexShellApprovalModes(t, codexData, disabled)
+	for _, tool := range []string{
+		"define_shell_block",
+		"run_shell_command",
+		"start_shell_command",
+	} {
+		if strings.Contains(string(codexData), "tools."+tool+".") {
+			t.Fatalf("disabled Codex config carries the shell tool %s:\n%s", tool, codexData)
+		}
+	}
+	manifest, manifestData := readManagedManifest(t, dir)
+	if manifest.ShellPermission != "" ||
+		strings.Contains(string(manifestData), "shell_permission") {
+		t.Fatalf("disabled managed manifest records a shell permission:\n%s", manifestData)
+	}
+}
+
+func TestApplyRefusesShellPermissionInDisabledModeBeforeWriting(t *testing.T) {
+	for _, permission := range []ShellPermission{ShellPermissionAsk, ShellPermissionAllow} {
+		t.Run(string(permission), func(t *testing.T) {
+			dir := t.TempDir()
+			_, err := Apply(Options{
+				Shell:              policy.ShellDisabled,
+				InstructionsTarget: InstructionsTargetWorkspace,
+				ShellPermission:    permission,
+				Dir:                dir,
+				WriteMCPConfig:     true,
+				AIFamilies:         testAIFamilies(),
+				RunnerModes:        testRunnerModes(t),
+				ClaudePermissions:  ClaudePermissionsYes,
+			})
+			want := "validate Options.ShellPermission: the disabled shell mode has no " +
+				"shell permission, got \"" + string(permission) + "\""
+			if err == nil || err.Error() != want {
+				t.Fatalf("Apply() error = %v, want %q", err, want)
+			}
+			entries, readErr := os.ReadDir(dir)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("refused disabled Apply() wrote %d entries", len(entries))
+			}
+		})
 	}
 }
 
 func TestApplyRejectsInvalidShellPermission(t *testing.T) {
 	for _, shellPermission := range []ShellPermission{"sometimes"} {
 		_, err := Apply(Options{
+			Shell:              policy.ShellEnabled,
 			InstructionsTarget: InstructionsTargetWorkspace,
 			ShellPermission:    shellPermission,
 			AIFamilies:         testAIFamilies(),
@@ -5254,6 +5975,7 @@ func TestApplyAllowsUnsetShellPermissionWithoutClaudeSettingsSurface(t *testing.
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			_, err := Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				Dir:                t.TempDir(),
 				Agents:             testCase.agents,
@@ -5271,6 +5993,7 @@ func TestApplyAllowsUnsetShellPermissionWithoutClaudeSettingsSurface(t *testing.
 func TestApplyRequiresShellPermissionCallbackWhenChoiceIsUnset(t *testing.T) {
 	dir := t.TempDir()
 	_, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		Dir:                dir,
 		Agents:             []string{"codex"},
@@ -5326,6 +6049,7 @@ func TestApplyResolvesShellPermissionAfterNormalizingAgents(t *testing.T) {
 			}
 			asked := 0
 			_, err := Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				Dir:                dir,
 				Agents:             testCase.agents,
@@ -5568,7 +6292,13 @@ func TestApplyWorkspaceInstructionsKeepCanonicalBytes(t *testing.T) {
 	if !containsPath(result.Paths, path) {
 		t.Fatalf("updated paths = %#v, want %s", result.Paths, path)
 	}
-	want, err := managedContent(nil, agentTargets()[0].target.header, false, false)
+	want, err := managedContent(
+		nil,
+		agentTargets()[0].target.header,
+		false,
+		false,
+		policy.ShellEnabled,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -5614,7 +6344,7 @@ func TestApplyMachineInstructionsStayOutsideManifestSurfaces(t *testing.T) {
 	if err := os.Remove(machinePath); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := VerifyManagedSurfaces(root); err != nil {
+	if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 		t.Fatalf("VerifyManagedSurfaces read the unrecorded machine file: %v", err)
 	}
 }
@@ -5908,7 +6638,13 @@ func TestMachineInstructionPlanPinsResolvedParentAcrossSwap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	edit, err := planMachineAgentInstruction(canonicalHome, claude, false, false)
+	edit, err := planMachineAgentInstruction(
+		canonicalHome,
+		claude,
+		false,
+		false,
+		policy.ShellEnabled,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -5975,7 +6711,9 @@ func TestApplyMachineDryRunShowsOnlyManagedBlock(t *testing.T) {
 	root := t.TempDir()
 	home := setTestHome(t)
 	path := filepath.Join(home, ".claude", "CLAUDE.md")
-	before := []byte("private before\n\n" + canonicalBlock(false, false) + "\nprivate after\n")
+	before := []byte("private before\n\n" +
+		mustCanonicalBlock(t, false, false, policy.ShellEnabled) +
+		"\nprivate after\n")
 	writeTestFile(t, path, before)
 	options := instructionTargetTestOptions(
 		t,
@@ -6075,7 +6813,7 @@ func TestApplyLeavingMachineAdvisesOnlyRecordedAgents(t *testing.T) {
 	}
 	claudePath := resolvedTestPath(t, filepath.Join(home, ".claude", "CLAUDE.md"))
 	codexPath := filepath.Join(home, ".codex", "AGENTS.md")
-	codexBefore := []byte(canonicalBlock(false, false))
+	codexBefore := []byte(mustCanonicalBlock(t, false, false, policy.ShellEnabled))
 	writeTestFile(t, codexPath, codexBefore)
 	codexPath = resolvedTestPath(t, codexPath)
 
@@ -6100,7 +6838,7 @@ func TestApplyLeavingMachineAdvisesOnlyRecordedAgents(t *testing.T) {
 }
 
 func TestApplyRejectsEmptyInstructionsTarget(t *testing.T) {
-	_, err := Apply(Options{})
+	_, err := Apply(Options{Shell: policy.ShellEnabled})
 	if err == nil || !strings.Contains(err.Error(), "Options.InstructionsTarget") ||
 		!strings.Contains(err.Error(), "unsupported instructions target") {
 		t.Fatalf("empty instructions target error = %v", err)
@@ -6115,6 +6853,7 @@ func instructionTargetTestOptions(
 ) Options {
 	t.Helper()
 	return Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: target,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -6217,7 +6956,7 @@ func TestPlanMachineAgentInstructionWritesThePointerBlock(t *testing.T) {
 			break
 		}
 	}
-	edit, planErr := planMachineAgentInstruction(home, claude, true, true)
+	edit, planErr := planMachineAgentInstruction(home, claude, true, true, policy.ShellEnabled)
 	if planErr != nil {
 		t.Fatal(planErr)
 	}
@@ -6225,10 +6964,10 @@ func TestPlanMachineAgentInstructionWritesThePointerBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := readTestFile(t, filepath.Join(home, ".claude", "CLAUDE.md"))
-	if !bytes.Contains(got, []byte(canonicalBlock(true, true))) {
+	if !bytes.Contains(got, []byte(mustCanonicalBlock(t, true, true, policy.ShellEnabled))) {
 		t.Fatalf("machine instructions are not the canonical pointer block:\n%s", got)
 	}
-	if bytes.Contains(got, []byte(managedBlockText)) ||
+	if bytes.Contains(got, []byte(mustShellModeText(t, managedBlockText, policy.ShellEnabled))) ||
 		bytes.Contains(got, []byte(betaTestManagedBlockText)) {
 		t.Fatalf("pointer machine instructions carry a full contract:\n%s", got)
 	}

@@ -345,18 +345,6 @@ func (c *Catalog) PermissionRequests() []PermissionRequest {
 	return requests
 }
 
-// DisabledSelections returns one disabled selection per registration in catalog order.
-func (c *Catalog) DisabledSelections() []Selection {
-	selections := make([]Selection, 0, len(c.registrations))
-	for _, registration := range c.registrations {
-		selections = append(selections, Selection{
-			Name: registration.name,
-			Mode: ModeDisabled,
-		})
-	}
-	return selections
-}
-
 // CanonicalSelections applies explicit overrides to declared defaults and
 // returns one selection per registration in catalog order.
 func (c *Catalog) CanonicalSelections(overrides []Selection) (ValidatedSelections, error) {

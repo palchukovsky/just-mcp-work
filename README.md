@@ -24,7 +24,7 @@ instead of a wall of output.
   a run ID the agent can follow, wait on, or stop.
 - **Genuinely ad-hoc commands still run.** A plain shell command is only for
   work outside both the discovered tasks and any task surface withheld by a
-  runner mode.
+  runner mode. The workspace owner can switch the shell tools off.
 - **Writes can be bounded per launch.** On macOS, a caller can declare the
   paths a run may write; JMW refuses a scoped launch where it cannot enforce
   that boundary.
@@ -51,8 +51,8 @@ Every runner also has `disabled`, which constructs and exposes nothing.
 
 Tasks and shell commands otherwise run with your privileges and unrestricted
 filesystem access: runner modes reduce the task surface but are not a sandbox,
-and the shell tools bypass them entirely. Read [SECURITY.md](SECURITY.md) before
-pointing this at a workspace.
+and the shell tools bypass them unless the workspace policy switches them off.
+Read [SECURITY.md](SECURITY.md) before pointing this at a workspace.
 
 ## Install
 
@@ -91,12 +91,17 @@ just-mcp-work init
 
 It asks whether the workspace takes part in the JMW beta test, where the
 managed instruction block goes, what mode each runner gets, which directories
-project discovery skips, which AI families to declare, and whether the shell
-tools may run without a client confirmation.
+project discovery skips, which AI families to declare, whether the shell tools
+are offered at all and, when they are, whether they may run without a client
+confirmation.
 Then it writes those surfaces, the runner policy, and the generated agent
 guide. A terminal that can draw it shows the questions as one keyboard-driven
 form; anywhere else they come one at a time as text. Every question has a flag
 for a scripted run; `init --help` lists them.
+
+A workspace whose policy predates the `shell` member must rerun `init` with
+`--keep-recorded --shell enabled|disabled`; see
+[After an update](docs/setup.md#after-an-update) for the other flags to pass.
 
 [Set up a workspace](docs/setup.md) covers the questions, the files `init`
 owns, and when a later release asks you to run it again.

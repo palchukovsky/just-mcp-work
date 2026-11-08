@@ -7,6 +7,8 @@ package agentinit
 import (
 	"slices"
 	"testing"
+
+	"github.com/palchukovsky/just-mcp-work/internal/policy"
 )
 
 func TestDefaultAgentsReturnsIndependentOrderedSelections(t *testing.T) {
@@ -67,6 +69,7 @@ func TestOfferShellPermissionDefaultsToAskWithoutARecord(t *testing.T) {
 func TestOfferShellPermissionOffersTheRecordedChoice(t *testing.T) {
 	root := t.TempDir()
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAllow,
 		Dir:                root,

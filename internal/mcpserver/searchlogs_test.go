@@ -13,11 +13,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/palchukovsky/just-mcp-work/internal/policy"
 	"github.com/palchukovsky/just-mcp-work/internal/runstore"
 )
 
 func TestSearchRunLogsSearchesEachStreamAndBothInDiagnosticOrder(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	runID := writeSearchRun(t, server, []byte("stdout target\n"), []byte("stderr target\n"))
 	withMCPClientSession(t, server, func(session *mcp.ClientSession) {
 		for _, stream := range []string{"stdout", "stderr"} {
@@ -49,7 +50,7 @@ func TestSearchRunLogsSearchesEachStreamAndBothInDiagnosticOrder(t *testing.T) {
 }
 
 func TestSearchRunLogsMaxMatchesIsSharedAcrossStreams(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	runID := writeSearchRun(
 		t,
 		server,
@@ -94,7 +95,7 @@ func TestSearchRunLogsMaxMatchesIsSharedAcrossStreams(t *testing.T) {
 }
 
 func TestSearchRunLogsSharesTheResponseTextBudgetAcrossStreams(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	line := bytes.Repeat([]byte{'a'}, 2048)
 	copy(line[1024:], "needle")
 	line = append(line, '\n')
@@ -131,7 +132,7 @@ func TestSearchRunLogsSharesTheResponseTextBudgetAcrossStreams(t *testing.T) {
 }
 
 func TestSearchRunLogsOffsetRoundTripsThroughGetRunLogs(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	const matchingLine = "needle line\n"
 	runID := writeSearchRun(t, server, []byte("alpha\n"+matchingLine+"omega\n"), nil)
 	withMCPClientSession(t, server, func(session *mcp.ClientSession) {
@@ -180,7 +181,7 @@ func TestSearchRunLogsOffsetRoundTripsThroughGetRunLogs(t *testing.T) {
 }
 
 func TestSearchRunLogsCursorReturnsFirstUnreturnedMatch(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	content := []byte("first hit\ncontext\nsecond hit\n")
 	runID := writeSearchRun(t, server, content, nil)
 	withMCPClientSession(t, server, func(session *mcp.ClientSession) {
@@ -220,7 +221,7 @@ func TestSearchRunLogsCursorReturnsFirstUnreturnedMatch(t *testing.T) {
 }
 
 func TestSearchRunLogsContextAndLossyOutputThroughTool(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	stdout := append([]byte("before\n"), []byte{'n', 'e', 'e', 'd', 'l', 'e', 0xff, '\n'}...)
 	stdout = append(stdout, []byte("after\n")...)
 	runID := writeSearchRun(t, server, stdout, nil)
@@ -251,7 +252,7 @@ func TestSearchRunLogsContextAndLossyOutputThroughTool(t *testing.T) {
 }
 
 func TestSearchRunLogsRejectsInvalidInputsInBand(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	tests := []struct {
 		name      string
 		arguments map[string]any

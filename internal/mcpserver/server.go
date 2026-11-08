@@ -26,10 +26,12 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/palchukovsky/just-mcp-work/internal/agentinit"
 	"github.com/palchukovsky/just-mcp-work/internal/aiprofile"
 	"github.com/palchukovsky/just-mcp-work/internal/executor"
+	"github.com/palchukovsky/just-mcp-work/internal/policy"
 	"github.com/palchukovsky/just-mcp-work/internal/runmanager"
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 	"github.com/palchukovsky/just-mcp-work/internal/runstats"
@@ -38,6 +40,14 @@ import (
 	"github.com/palchukovsky/just-mcp-work/internal/version"
 	"github.com/palchukovsky/just-mcp-work/internal/workspace"
 	"github.com/palchukovsky/just-mcp-work/internal/writescope"
+)
+
+// The shell tools: registered only when the workspace policy enables the
+// shell, refused by name when it disables it.
+const (
+	defineShellBlockTool  = "define_shell_block"
+	runShellCommandTool   = "run_shell_command"
+	startShellCommandTool = "start_shell_command"
 )
 
 func listTasksDescription() string {
@@ -68,6 +78,9 @@ func startShellCommandDescription() string {
 //
 //nolint:govet // Field order groups process settings before the logger dependency.
 type Config struct {
+	// Shell is the workspace policy's shell mode; New accepts only
+	// policy.ShellEnabled and policy.ShellDisabled, with no default.
+	Shell            policy.Shell
 	BetaTest         bool
 	AgentGuidePath   string
 	AIProfile        aiprofile.Profile
@@ -103,6 +116,9 @@ func New(
 	store *runstore.Store,
 	config Config,
 ) (*Server, error) {
+	if _, err := policy.ParseShell(string(config.Shell)); err != nil {
+		return nil, fmt.Errorf("validate Config.Shell: %w", err)
+	}
 	if workspaceRegistry == nil || runners == nil || store == nil {
 		return nil, fmt.Errorf("workspace registry, runner registry, and run store are required")
 	}
@@ -194,22 +210,31 @@ func (s *Server) Run(ctx context.Context) error {
 		defer cancel()
 		s.manager.Shutdown(shutdownCtx)
 	}()
-	if err := s.newMCPServer().Run(ctx, &mcp.StdioTransport{}); err != nil {
+	server, err := s.newMCPServer()
+	if err != nil {
+		return err
+	}
+	if err = server.Run(ctx, &mcp.StdioTransport{}); err != nil {
 		return fmt.Errorf("run MCP transport: %w", err)
 	}
 	return nil
 }
 
-func (s *Server) newMCPServer() *mcp.Server {
+func (s *Server) newMCPServer() (*mcp.Server, error) {
+	instructions, err := agentinit.Prompt(
+		s.config.AIProfile,
+		s.config.BetaTest,
+		s.config.AgentGuidePath,
+		s.config.Shell,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("generate server instructions: %w", err)
+	}
 	server := mcp.NewServer(
 		&mcp.Implementation{Name: "just-mcp-work", Version: version.Current().Display()},
 		&mcp.ServerOptions{
-			Instructions: agentinit.Prompt(
-				s.config.AIProfile,
-				s.config.BetaTest,
-				s.config.AgentGuidePath,
-			),
-			Logger: s.config.Logger,
+			Instructions: instructions,
+			Logger:       s.config.Logger,
 		},
 	)
 	mcp.AddTool(
@@ -248,30 +273,35 @@ func (s *Server) newMCPServer() *mcp.Server {
 		},
 		recoverTool(withUpdateNotification(s, s.startTask)),
 	)
-	mcp.AddTool(
-		server,
-		&mcp.Tool{
-			Name:        "define_shell_block",
-			Description: defineShellBlockDescription(),
-		},
-		recoverTool(withUpdateNotification(s, s.defineShellBlock)),
-	)
-	mcp.AddTool(
-		server,
-		&mcp.Tool{
-			Name:        "run_shell_command",
-			Description: runShellCommandDescription(),
-		},
-		recoverTool(withUpdateNotification(s, s.runShellCommand)),
-	)
-	mcp.AddTool(
-		server,
-		&mcp.Tool{
-			Name:        "start_shell_command",
-			Description: startShellCommandDescription(),
-		},
-		recoverTool(withUpdateNotification(s, s.startShellCommand)),
-	)
+	switch s.config.Shell {
+	case policy.ShellEnabled:
+		mcp.AddTool(
+			server,
+			&mcp.Tool{
+				Name:        defineShellBlockTool,
+				Description: defineShellBlockDescription(),
+			},
+			recoverTool(withUpdateNotification(s, s.defineShellBlock)),
+		)
+		mcp.AddTool(
+			server,
+			&mcp.Tool{
+				Name:        runShellCommandTool,
+				Description: runShellCommandDescription(),
+			},
+			recoverTool(withUpdateNotification(s, s.runShellCommand)),
+		)
+		mcp.AddTool(
+			server,
+			&mcp.Tool{
+				Name:        startShellCommandTool,
+				Description: startShellCommandDescription(),
+			},
+			recoverTool(withUpdateNotification(s, s.startShellCommand)),
+		)
+	case policy.ShellDisabled:
+		server.AddReceivingMiddleware(refuseShellTools)
+	}
 	mcp.AddTool(
 		server,
 		&mcp.Tool{Name: "get_run", Description: "Get persisted metadata for one task run."},
@@ -333,7 +363,27 @@ func (s *Server) newMCPServer() *mcp.Server {
 		},
 		recoverTool(s.versionStatus),
 	)
-	return server
+	return server, nil
+}
+
+// refuseShellTools answers a tools/call of a shell tool, which a disabled
+// shell leaves unregistered, with the SDK's own unknown-tool error form and a
+// message naming the policy. Every other request reaches next untouched.
+func refuseShellTools(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		shellTools := []string{defineShellBlockTool, runShellCommandTool, startShellCommandTool}
+		call, ok := req.(*mcp.CallToolRequest)
+		if ok && slices.Contains(shellTools, call.Params.Name) {
+			return nil, &jsonrpc.Error{
+				Code: jsonrpc.CodeInvalidParams,
+				Message: fmt.Sprintf(
+					`%s is unavailable: the workspace policy sets "shell": "disabled"`,
+					call.Params.Name,
+				),
+			}
+		}
+		return next(ctx, method, req)
+	}
 }
 
 type versionStatusInput struct{}

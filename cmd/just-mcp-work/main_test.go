@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -116,8 +115,392 @@ func TestRunRejectsRemovedInitBetaTestCommand(t *testing.T) {
 	}
 }
 
+func TestInitShellFlagWritesChosenMode(t *testing.T) {
+	for _, shell := range []policy.Shell{policy.ShellEnabled, policy.ShellDisabled} {
+		t.Run(string(shell), func(t *testing.T) {
+			dir := t.TempDir()
+			var diagnostics bytes.Buffer
+			if err := initWithBetaTest(
+				false,
+				append(initArgsWithoutQuestions(dir), "--shell", string(shell)),
+				strings.NewReader(""),
+				io.Discard,
+				&diagnostics,
+			); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(policy.Path(dir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(data, []byte(`"shell": "`+string(shell)+`"`)) {
+				t.Fatalf("policy does not record shell %q: %s", shell, data)
+			}
+			if strings.Contains(diagnostics.String(), "Should JMW offer shell tools") {
+				t.Fatalf("--shell did not answer the question: %s", diagnostics.String())
+			}
+		})
+	}
+}
+
+// TestInitInteractiveShellWritesChosenMode answers the shell question by input:
+// the shell-permission question follows it only when the answer is enabled, so
+// the input carries a permission answer for that mode alone.
+func TestInitInteractiveShellWritesChosenMode(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		input string
+		want  policy.Shell
+	}{
+		{name: "enabled", input: "enabled\nask\n", want: policy.ShellEnabled},
+		{name: "disabled", input: "disabled\n", want: policy.ShellDisabled},
+		{name: "preselection", input: "\nask\n", want: policy.ShellEnabled},
+		{name: "reprompt", input: "unknown\ndisabled\n", want: policy.ShellDisabled},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			var diagnostics bytes.Buffer
+			if err := initWithBetaTest(
+				false,
+				append(initArgsWithClaudeShellQuestion(dir), "--shell", ""),
+				strings.NewReader(test.input),
+				io.Discard,
+				&diagnostics,
+			); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := policy.Load(dir)
+			if err != nil || loaded.Shell != test.want {
+				t.Fatalf("saved shell = %q, error = %v, want %q", loaded.Shell, err, test.want)
+			}
+			text := diagnostics.String()
+			modeQuestion := strings.Index(text, "Should JMW offer shell tools")
+			permissionQuestion := strings.Index(text, "May your AI agents run shell commands")
+			if modeQuestion < 0 {
+				t.Fatalf("the shell question was not asked: %s", text)
+			}
+			if test.want == policy.ShellDisabled {
+				if permissionQuestion >= 0 {
+					t.Fatalf("the disabled shell mode asked for a shell permission: %s", text)
+				}
+				return
+			}
+			if permissionQuestion <= modeQuestion {
+				t.Fatalf("shell mode must precede shell permission: %s", text)
+			}
+		})
+	}
+}
+
+func TestInitShellPermissionQuestionFollowsTheShellFlag(t *testing.T) {
+	for _, test := range []struct {
+		input io.Reader
+		shell policy.Shell
+		asked bool
+	}{
+		{shell: policy.ShellEnabled, input: strings.NewReader("ask\n"), asked: true},
+		{
+			shell: policy.ShellDisabled,
+			input: erroringReader{err: errors.New("input must not be read")},
+		},
+	} {
+		t.Run(string(test.shell), func(t *testing.T) {
+			dir := t.TempDir()
+			var diagnostics bytes.Buffer
+			if err := initWithBetaTest(
+				false,
+				append(initArgsWithClaudeShellQuestion(dir), "--shell", string(test.shell)),
+				test.input,
+				io.Discard,
+				&diagnostics,
+			); err != nil {
+				t.Fatal(err)
+			}
+			asked := strings.Contains(
+				diagnostics.String(),
+				"May your AI agents run shell commands through JMW",
+			)
+			if asked != test.asked {
+				t.Fatalf(
+					"--shell %s asked the shell-permission question = %t, want %t:\n%s",
+					test.shell,
+					asked,
+					test.asked,
+					diagnostics.String(),
+				)
+			}
+			settings, err := os.ReadFile(filepath.Join(dir, ".claude", "settings.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			hasShellRule := bytes.Contains(settings, []byte("run_shell_command"))
+			if hasShellRule != test.asked {
+				t.Fatalf(
+					"--shell %s Claude settings carry a shell rule = %t:\n%s",
+					test.shell,
+					hasShellRule,
+					settings,
+				)
+			}
+		})
+	}
+}
+
+// TestInitRefusesShellPermissionWithADisabledShellMode covers --shell-permission
+// once the flags settle the disabled shell mode: init refuses before it asks or
+// writes anything, naming --shell-permission and the disabled mode.
+func TestInitRefusesShellPermissionWithADisabledShellMode(t *testing.T) {
+	t.Run("shell flag", func(t *testing.T) {
+		dir := t.TempDir()
+		err := initWithBetaTest(
+			false,
+			append(
+				initArgsWithClaudeShellQuestion(dir),
+				"--shell", "disabled",
+				"--shell-permission", "allow",
+			),
+			erroringReader{err: errors.New("input must not be read")},
+			io.Discard,
+			io.Discard,
+		)
+		const want = "validate init flags: --shell-permission cannot be used with " +
+			"the disabled shell mode: that mode has no shell permission to set"
+		if err == nil || err.Error() != want {
+			t.Fatalf("init error = %v, want %q", err, want)
+		}
+		entries, readErr := os.ReadDir(dir)
+		if readErr != nil || len(entries) != 0 {
+			t.Fatalf("refused init wrote workspace entries %v, error = %v", entries, readErr)
+		}
+	})
+	t.Run("keep recorded", func(t *testing.T) {
+		staging := stageRecordedInitAnswers(t)
+		document, err := os.ReadFile(policy.Path(staging))
+		if err != nil {
+			t.Fatal(err)
+		}
+		document = bytes.ReplaceAll(
+			document,
+			[]byte(`"shell": "enabled"`),
+			[]byte(`"shell": "disabled"`),
+		)
+		//nolint:gosec // The test rewrites generated policy bytes at a fixed path below t.TempDir().
+		if err = os.WriteFile(policy.Path(staging), document, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before := readRecordedState(t, staging)
+		err = initCommandWithIO(
+			recordedStagingArgs(staging, "--keep-recorded", "--shell-permission", "allow"),
+			erroringReader{err: errors.New("input must not be read")},
+			io.Discard,
+			io.Discard,
+		)
+		const want = "keep recorded answers: refuse shell mode \"disabled\": " +
+			"--shell-permission cannot be used with the disabled shell mode: " +
+			"that mode has no shell permission to set"
+		if err == nil || err.Error() != want {
+			t.Fatalf("init error = %v, want %q", err, want)
+		}
+		if !bytes.Equal(readRecordedState(t, staging), before) {
+			t.Fatal("refused init --keep-recorded wrote the recorded state")
+		}
+	})
+}
+
+func TestInitRefusesShellPermissionAtDisabledShellAnswer(t *testing.T) {
+	dir := t.TempDir()
+	args := initArgsWithClaudeShellQuestion(dir)
+	shellFlag := slices.Index(args, "--shell")
+	args = slices.Delete(args, shellFlag, shellFlag+2)
+	var diagnostics bytes.Buffer
+	err := initWithBetaTest(
+		false,
+		append(args, "--shell-permission", "allow"),
+		strings.NewReader("disabled\n"),
+		io.Discard,
+		&diagnostics,
+	)
+	const want = "ask init questions: refuse shell mode \"disabled\": " +
+		"--shell-permission cannot be used with the disabled shell mode: " +
+		"that mode has no shell permission to set"
+	if err == nil || err.Error() != want {
+		t.Fatalf("init error = %v, want %q", err, want)
+	}
+	entries, readErr := os.ReadDir(dir)
+	if readErr != nil || len(entries) != 0 {
+		t.Fatalf("refused init wrote workspace entries %v, error = %v", entries, readErr)
+	}
+}
+
+func TestInitKeepRecordedPermissionWithoutRecordedShellMode(t *testing.T) {
+	for _, shell := range []policy.Shell{policy.ShellEnabled, policy.ShellDisabled} {
+		t.Run(string(shell), func(t *testing.T) {
+			staging := stageRecordedInitAnswers(t)
+			document, err := os.ReadFile(policy.Path(staging))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var recorded map[string]json.RawMessage
+			if err = json.Unmarshal(document, &recorded); err != nil {
+				t.Fatal(err)
+			}
+			delete(recorded, "shell")
+			document, err = json.Marshal(recorded)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(policy.Path(staging), document, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var diagnostics bytes.Buffer
+			if err = initCommandWithIO(
+				recordedStagingArgs(staging, "--keep-recorded"),
+				strings.NewReader(string(shell)+"\n"),
+				io.Discard,
+				&diagnostics,
+			); err != nil {
+				t.Fatalf("init --keep-recorded with shell %s: %v", shell, err)
+			}
+			if strings.Contains(diagnostics.String(), "May your AI agents run shell commands") {
+				t.Fatalf("init asked for the recorded shell permission:\n%s", diagnostics.String())
+			}
+			loaded, err := policy.Load(staging)
+			if err != nil || loaded.Shell != shell {
+				t.Fatalf("saved shell = %q, error = %v, want %q", loaded.Shell, err, shell)
+			}
+			assertRecordedShellPermissions(t, staging, shell)
+		})
+	}
+}
+
+func assertRecordedShellPermissions(t *testing.T, staging string, shell policy.Shell) {
+	t.Helper()
+	permission, found, err := agentinit.ReadRecordedShellPermission(staging)
+	wantPermission := agentinit.ShellPermissionAllow
+	if shell == policy.ShellDisabled {
+		wantPermission = ""
+	}
+	if err != nil || permission != wantPermission || found != (wantPermission != "") {
+		t.Fatalf("recorded permission = %q, found = %t, error = %v", permission, found, err)
+	}
+	data, err := os.ReadFile(filepath.Join(staging, ".claude", "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings struct {
+		Permissions struct {
+			Allow []string `json:"allow"`
+			Ask   []string `json:"ask"`
+		} `json:"permissions"`
+	}
+	if err = json.Unmarshal(data, &settings); err != nil {
+		t.Fatal(err)
+	}
+	want, err := agentinit.ClaudeManagedTools(shell, wantPermission)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(settings.Permissions.Allow, want.Allow) || len(settings.Permissions.Ask) != 0 {
+		t.Fatalf("Claude permissions = %#v, want allow = %v and no ask", settings, want.Allow)
+	}
+	if _, err = agentinit.VerifyManagedSurfaces(staging, shell); err != nil {
+		t.Fatalf("written settings do not verify: %v", err)
+	}
+}
+
+func TestInitKeepRecordedKeepsShellMode(t *testing.T) {
+	for _, shell := range []policy.Shell{policy.ShellEnabled, policy.ShellDisabled} {
+		t.Run(string(shell), func(t *testing.T) {
+			dir := stageRecordedInitAnswers(t)
+			before, err := os.ReadFile(policy.Path(dir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			before = bytes.ReplaceAll(
+				before,
+				[]byte(`"shell": "enabled"`),
+				[]byte(`"shell": "`+string(shell)+`"`),
+			)
+			//nolint:gosec // The test rewrites generated policy bytes at a fixed path below t.TempDir().
+			if err = os.WriteFile(policy.Path(dir), before, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err = initCommandWithIO(
+				recordedStagingArgs(dir, "--keep-recorded"),
+				strings.NewReader(""),
+				io.Discard,
+				io.Discard,
+			); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := policy.Load(dir)
+			if err != nil || loaded.Shell != shell {
+				t.Fatalf("kept shell = %q, error = %v, want %q", loaded.Shell, err, shell)
+			}
+		})
+	}
+}
+
+func TestInitKeepRecordedWithoutShellDoesNotAnswer(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		content string
+	}{
+		{name: "no policy"},
+		{name: "old policy", content: `{"version":1,"runners":[]}`},
+		{name: "unparseable policy", content: `{"version":`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if test.content != "" {
+				if err := os.WriteFile(policy.Path(dir), []byte(test.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := initWithBetaTest(
+				false,
+				append(initArgsWithoutQuestions(dir), "--shell", "", "--keep-recorded"),
+				strings.NewReader(""),
+				io.Discard,
+				io.Discard,
+			)
+			const want = "shell mode was unanswered at end of input; " +
+				"use --shell enabled|disabled for non-interactive init"
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("init --keep-recorded error = %v, want %q", err, want)
+			}
+			after, err := os.ReadFile(policy.Path(dir))
+			if test.content == "" {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("unanswered init created policy %q, error = %v", after, err)
+				}
+			} else if err != nil || string(after) != test.content {
+				t.Fatalf("unanswered init changed policy to %q, error = %v", after, err)
+			}
+		})
+	}
+}
+
+func TestInitRejectsInvalidShellFlag(t *testing.T) {
+	dir := t.TempDir()
+	err := initCommandWithIO(
+		[]string{"--dir", dir, "--shell", "unknown"},
+		erroringReader{err: errors.New("console was read")},
+		io.Discard,
+		io.Discard,
+	)
+	if err == nil || !strings.Contains(err.Error(), "--shell") ||
+		!strings.Contains(err.Error(), "enabled, disabled") {
+		t.Fatalf("init error = %v, want --shell and both allowed values", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("invalid --shell wrote workspace entries %v, error = %v", entries, err)
+	}
+}
+
 func defaultRunnerInput() *strings.Reader {
-	return strings.NewReader(strings.Repeat("\n", 10))
+	return strings.NewReader(strings.Repeat("\n", 11))
 }
 
 func TestInitCursorPermissions(t *testing.T) {
@@ -200,6 +583,7 @@ func initArgsAskingOnlyExclusionsWithoutAI(dir string) []string {
 		"--runner-mode", "docker=all",
 		"--runner-mode", "go=safe",
 		"--runner-mode", "make=all",
+		"--shell", "enabled",
 	}
 }
 
@@ -233,7 +617,7 @@ func assertWorkspaceBetaTest(t *testing.T, dir string, want bool) {
 	if _, err := os.ReadFile(filepath.Join(dir, ".just-mcp-work", "managed.json")); err != nil {
 		t.Fatal(err)
 	}
-	managedSurfaces, err := agentinit.VerifyManagedSurfaces(dir)
+	managedSurfaces, err := agentinit.VerifyManagedSurfaces(dir, policy.ShellEnabled)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +635,7 @@ func assertWorkspaceInstructionsPointer(t *testing.T, dir string, want bool) {
 	if !known || got != want {
 		t.Fatalf("workspace instructions_pointer = (%t, %t), want (%t, true)", got, known, want)
 	}
-	if _, err := agentinit.VerifyManagedSurfaces(dir); err != nil {
+	if _, err := agentinit.VerifyManagedSurfaces(dir, policy.ShellEnabled); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -369,10 +753,61 @@ func TestServeUsesVerifiedAgentGuideForInstructions(t *testing.T) {
 	}
 }
 
+func TestServeDisablesShellToolsFromWorkspacePolicy(t *testing.T) {
+	root := t.TempDir()
+	args := append(initArgsWithRunnerModes(root), "--shell", "disabled")
+	if err := initWithBetaTest(
+		false,
+		args,
+		strings.NewReader(""),
+		io.Discard,
+		io.Discard,
+	); err != nil {
+		t.Fatal(err)
+	}
+	ctx, session, finish := startServeMCP(t, root, "")
+	defer finish()
+	listed, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runTaskListed := false
+	for _, tool := range listed.Tools {
+		switch tool.Name {
+		case "define_shell_block", "run_shell_command", "start_shell_command":
+			t.Fatalf("disabled shell tool %q is listed", tool.Name)
+		case "run_task":
+			runTaskListed = true
+		}
+	}
+	if !runTaskListed {
+		t.Fatal("run_task is absent from the disabled-shell tool listing")
+	}
+	_, err = session.CallTool(
+		ctx,
+		&mcp.CallToolParams{
+			Name:      "run_shell_command",
+			Arguments: map[string]any{"command": "echo disabled"},
+		},
+	)
+	if err == nil || !strings.Contains(err.Error(), `"shell": "disabled"`) {
+		t.Fatalf("run_shell_command error = %v, want the disabled shell policy reason", err)
+	}
+}
+
 func runServeMCP(t *testing.T, root, ai string) (string, string) {
 	t.Helper()
+	_, session, finish := startServeMCP(t, root, ai)
+	return session.InitializeResult().Instructions, finish()
+}
+
+func startServeMCP(
+	t *testing.T,
+	root, ai string,
+) (context.Context, *mcp.ClientSession, func() string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 	//nolint:gosec // The test intentionally reexecutes the current test binary.
 	command := exec.CommandContext(
 		ctx,
@@ -411,14 +846,17 @@ func runServeMCP(t *testing.T, root, ai string) (string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	instructions := session.InitializeResult().Instructions
-	if err := stdin.Close(); err != nil {
-		t.Fatal(err)
+	finish := func() string {
+		defer cancel()
+		if err := stdin.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := command.Wait(); err != nil {
+			t.Fatalf("serve helper failed: %v: %s", err, stderr.String())
+		}
+		return stderr.String()
 	}
-	if err := command.Wait(); err != nil {
-		t.Fatalf("serve helper failed: %v: %s", err, stderr.String())
-	}
-	return instructions, stderr.String()
+	return ctx, session, finish
 }
 
 func TestServeContinuesWhenStartupFailureRemovalFails(t *testing.T) {
@@ -641,7 +1079,7 @@ func TestInitRecordsAntigravityFamilyFromFlagAndInteractiveChoice(t *testing.T) 
 			); err != nil {
 				t.Fatalf("repeat init did not retain the family: %v", err)
 			}
-			if _, err = agentinit.VerifyManagedSurfaces(dir); err != nil {
+			if _, err = agentinit.VerifyManagedSurfaces(dir, policy.ShellEnabled); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -1252,8 +1690,8 @@ func TestInitRunnerQuestionRepromptsAndSharesInputWithClaudeConfirmation(t *test
 	// typed in the wrong case, which must be rejected literally rather than
 	// silently lowercased. The remaining lines answer the repeated Just
 	// question, the other runner questions, the skipped directories, the shell
-	// permission, and the Claude confirmation.
-	input := strings.NewReader("\ninvalid\nall\nsafe\nall\nall\nSAFE\nsafe\nall\n\n\ny\n")
+	// mode and permission, and the Claude confirmation.
+	input := strings.NewReader("\ninvalid\nall\nsafe\nall\nall\nSAFE\nsafe\nall\n\nenabled\n\ny\n")
 	err := initWithBetaTest(
 		false,
 		[]string{
@@ -1751,7 +2189,6 @@ func TestDiscoveryExclusionsKeepTheDirectoryEachPatternWasWrittenFor(t *testing.
 }
 
 func TestResolveWorkspacePolicyReturnsTheRecordedExclusions(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	for _, test := range []struct {
 		name     string
 		document string
@@ -1763,7 +2200,8 @@ func TestResolveWorkspacePolicyReturnsTheRecordedExclusions(t *testing.T) {
 				`{"name":"just","mode":"all"},{"name":"agent","mode":"safe"},` +
 				`{"name":"cmake","mode":"all"},{"name":"docker","mode":"all"},` +
 				`{"name":"go","mode":"safe"},{"name":"make","mode":"all"}],` +
-				`"exclude":{"recommended":["build"],"custom":["tools/*/out"]}}`,
+				`"exclude":{"recommended":["build"],"custom":["tools/*/out"]},` +
+				`"shell":"enabled"}`,
 			want: []string{"build", "tools/*/out"},
 		},
 		{
@@ -1771,18 +2209,16 @@ func TestResolveWorkspacePolicyReturnsTheRecordedExclusions(t *testing.T) {
 			document: `{"version":1,"runners":[` +
 				`{"name":"just","mode":"all"},{"name":"agent","mode":"safe"},` +
 				`{"name":"cmake","mode":"all"},{"name":"docker","mode":"all"},` +
-				`{"name":"go","mode":"safe"},{"name":"make","mode":"all"}]}`,
+				`{"name":"go","mode":"safe"},{"name":"make","mode":"all"}],` +
+				`"shell":"enabled"}`,
 		},
-		{name: "absent"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
-			if test.document != "" {
-				if err := os.WriteFile(policy.Path(root), []byte(test.document), 0o600); err != nil {
-					t.Fatal(err)
-				}
+			if err := os.WriteFile(policy.Path(root), []byte(test.document), 0o600); err != nil {
+				t.Fatal(err)
 			}
-			_, excludes, err := resolveWorkspacePolicy(root, logger)
+			_, _, excludes, err := loadAndResolveWorkspacePolicy(root)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1808,7 +2244,7 @@ func TestInitOffersExistingRunnerModesAsCurrent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saveErr := policy.Save(dir, current, policy.Exclusions{}); saveErr != nil {
+	if saveErr := policy.Save(dir, current, policy.Exclusions{}, policy.ShellEnabled); saveErr != nil {
 		t.Fatal(saveErr)
 	}
 	want, err := current.Selections()
@@ -2379,6 +2815,7 @@ func claudeInitArgs(dir string) []string {
 	return []string{
 		"--dir", dir,
 		"--instructions-target", "workspace",
+		"--shell", "enabled",
 		"--agents", "claude",
 		"--ai", "claude",
 		"--runner-mode", "just=all",
@@ -2443,6 +2880,50 @@ func TestInitClaudeQuestionListsTheAnsweredShellPermission(t *testing.T) {
 		if !strings.Contains(diagnostics.String(), want) {
 			t.Fatalf("the Claude question lacks %q:\n%s", want, diagnostics.String())
 		}
+	}
+}
+
+// TestInitClaudeQuestionListsOnlyTheTaskToolsInDisabledShellMode reads the
+// disabled shell mode from the flag and from the answer: either way the Claude
+// question offers the task tools alone, with nothing left to ask about.
+func TestInitClaudeQuestionListsOnlyTheTaskToolsInDisabledShellMode(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		shell string
+		input string
+	}{
+		{name: "flag", shell: "disabled", input: "\n"},
+		{name: "answer", shell: "", input: "disabled\n\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			var diagnostics bytes.Buffer
+			if err := initWithBetaTest(
+				false,
+				append(claudeInitArgs(dir), "--shell", test.shell),
+				strings.NewReader(test.input),
+				io.Discard,
+				&diagnostics,
+			); err != nil {
+				t.Fatal(err)
+			}
+			var allowLine string
+			for line := range strings.SplitSeq(diagnostics.String(), "\n") {
+				if strings.HasPrefix(line, "With yes, these still ask every time: ") {
+					t.Fatalf("the disabled shell mode lists tools under ask:\n%s", diagnostics.String())
+				}
+				if strings.HasPrefix(line, "With yes, these run without asking: ") {
+					allowLine = line
+				}
+			}
+			if !strings.Contains(allowLine, "run_task") ||
+				strings.Contains(allowLine, "shell") {
+				t.Fatalf(
+					"the Claude question does not list the task tools alone:\n%s",
+					diagnostics.String(),
+				)
+			}
+		})
 	}
 }
 
@@ -2556,6 +3037,8 @@ func TestRunSelectsTheRequestedManagedBlock(t *testing.T) {
 				"--agents",
 				"codex",
 				"--write-mcp-config=false",
+				"--shell",
+				"enabled",
 				"--ai",
 				"codex",
 				"--runner-mode",
@@ -3098,8 +3581,11 @@ func writeStaleStartupFailure(t *testing.T, root string) {
 	}
 }
 
-func TestServeVerifiesManagedSurfacesBeforeRunnerRegistry(t *testing.T) {
-	root := t.TempDir()
+// initWorkspaceWithEditedManagedBlock initializes root for codex and replaces
+// its managed instruction block with a hand edit, so verification refuses it.
+// It returns the edited file's path as verification reports it.
+func initWorkspaceWithEditedManagedBlock(t *testing.T, root string) string {
+	t.Helper()
 	if err := initWithBetaTest(
 		false,
 		[]string{"--dir", root, "--agents", "codex"},
@@ -3120,7 +3606,47 @@ func TestServeVerifiesManagedSurfacesBeforeRunnerRegistry(t *testing.T) {
 	if err := os.WriteFile(managedPath, []byte(editedBlock), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(policy.Path(root), []byte("{not json"), 0o600); err != nil {
+	return managedPath
+}
+
+// TestServeReadsThePolicyBeforeVerifyingManagedSurfaces keeps the policy first:
+// verification regenerates the texts with the policy's shell mode, so a policy
+// that does not choose one is refused before any managed surface is judged.
+func TestServeReadsThePolicyBeforeVerifyingManagedSurfaces(t *testing.T) {
+	root := t.TempDir()
+	initWorkspaceWithEditedManagedBlock(t, root)
+	if err := os.WriteFile(policy.Path(root), []byte(`{"version":1,"runners":[`+
+		`{"name":"just","mode":"disabled"},{"name":"agent","mode":"disabled"},`+
+		`{"name":"cmake","mode":"disabled"},{"name":"docker","mode":"disabled"},`+
+		`{"name":"go","mode":"safe"},{"name":"make","mode":"disabled"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stateRoot, err := agentinit.ResolveScope(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf(
+		`workspace policy %s has no "shell" member (written by an older init); `+
+			`run just-mcp-work init to choose the shell mode`,
+		policy.Path(stateRoot),
+	)
+
+	if err = serve([]string{"--root", root}); err == nil || err.Error() != want {
+		t.Fatalf("serve error = %v, want the policy refusal %q", err, want)
+	}
+}
+
+// TestServeVerifiesManagedSurfacesBeforeResolvingRunners keeps verification
+// ahead of the runner selection the policy names: an edited managed block stops
+// the server before any runner is resolved.
+func TestServeVerifiesManagedSurfacesBeforeResolvingRunners(t *testing.T) {
+	root := t.TempDir()
+	managedPath := initWorkspaceWithEditedManagedBlock(t, root)
+	if err := os.WriteFile(policy.Path(root), []byte(`{"version":1,"runners":[`+
+		`{"name":"just","mode":"all"},{"name":"agent","mode":"safe"},`+
+		`{"name":"cmake","mode":"all"},{"name":"docker","mode":"all"},`+
+		`{"name":"go","mode":"safe"},{"name":"make","mode":"all"},`+
+		`{"name":"future","mode":"all"}],"shell":"enabled"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -3129,11 +3655,47 @@ func TestServeVerifiesManagedSurfacesBeforeRunnerRegistry(t *testing.T) {
 		!strings.Contains(err.Error(), "verify managed surfaces") ||
 		!strings.Contains(err.Error(), managedPath) ||
 		!strings.Contains(err.Error(), "was edited") ||
-		strings.Contains(err.Error(), "load runner policy") {
+		strings.Contains(err.Error(), "validate runner policy") {
 		t.Fatalf(
-			"serve error = %v, want managed-surface refusal before runner policy",
+			"serve error = %v, want managed-surface refusal before runner resolution",
 			err,
 		)
+	}
+}
+
+// TestServeRefusesAHandEditedShellMode covers the policy shell edited by hand
+// after init: verification regenerates with the new mode, finds the texts init
+// wrote for the old one, and sends the operator back to init.
+func TestServeRefusesAHandEditedShellMode(t *testing.T) {
+	root := t.TempDir()
+	if err := initWithBetaTest(
+		false,
+		initArgsWithRunnerModes(root),
+		strings.NewReader(""),
+		io.Discard,
+		io.Discard,
+	); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(policy.Path(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := bytes.Replace(data, []byte(`"shell": "enabled"`), []byte(`"shell": "disabled"`), 1)
+	if bytes.Equal(edited, data) {
+		t.Fatalf("init did not write the enabled shell mode:\n%s", data)
+	}
+	//nolint:gosec // The test rewrites generated policy bytes at a fixed path below t.TempDir().
+	if err = os.WriteFile(policy.Path(root), edited, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err = serve([]string{"--root", root})
+	if err == nil ||
+		!strings.Contains(err.Error(), "verify managed surfaces") ||
+		!strings.Contains(err.Error(), "generated configuration changed") ||
+		!strings.Contains(err.Error(), "run just-mcp-work init") {
+		t.Fatalf("serve error = %v, want the rerun-init refusal", err)
 	}
 }
 
@@ -3170,6 +3732,56 @@ func TestServeWithoutManifestDoesNotSearchForWorkspaceState(t *testing.T) {
 			"serve error = %v, want unchanged no-manifest policy validation",
 			err,
 		)
+	}
+}
+
+func TestServeRefusesAPolicyThatDoesNotChooseTheShellMode(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		document string
+		// wantError is formatted with the policy path.
+		wantError string
+	}{
+		{
+			name: "absent policy",
+			wantError: `workspace policy %s is absent; run just-mcp-work init to write it, ` +
+				`including its "shell" member`,
+		},
+		{
+			name: "no shell member",
+			document: `{"version":1,"runners":[` +
+				`{"name":"just","mode":"disabled"},{"name":"agent","mode":"disabled"},` +
+				`{"name":"cmake","mode":"disabled"},{"name":"docker","mode":"disabled"},` +
+				`{"name":"go","mode":"safe"},{"name":"make","mode":"disabled"}]}`,
+			wantError: `workspace policy %s has no "shell" member (written by an older init); ` +
+				`run just-mcp-work init to choose the shell mode`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("JMW_TIMEOUT", "")
+			t.Setenv("JMW_SYNC_DEADLINE", "")
+			t.Setenv("JMW_RETENTION", "")
+			root := t.TempDir()
+			if test.document != "" {
+				if err := os.WriteFile(policy.Path(root), []byte(test.document), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			args := []string{"--root", root}
+			want := fmt.Sprintf(test.wantError, policy.Path(root))
+
+			err := serve(args)
+			if err == nil || err.Error() != want {
+				t.Fatalf("serve error = %v, want %q", err, want)
+			}
+			failure := readStartupFailureRecord(t, root)
+			if failure.Error != want {
+				t.Fatalf("recorded startup error = %q, want %q", failure.Error, want)
+			}
+			if !slices.Equal(failure.Args, args) {
+				t.Errorf("recorded args = %q, want %q", failure.Args, args)
+			}
+		})
 	}
 }
 
@@ -3289,7 +3901,7 @@ func TestRunnerRegistryRequiresCompleteKnownPolicyAndFailsClosedWhenAbsent(t *te
 				`{"name":"cmake","mode":"all"},` +
 				`{"name":"docker","mode":"all"},` +
 				`{"name":"go","mode":"safe"},` +
-				`{"name":"make","mode":"all"}]}`,
+				`{"name":"make","mode":"all"}],"shell":"enabled"}`,
 			wantError: "agent",
 		},
 		{
@@ -3301,7 +3913,7 @@ func TestRunnerRegistryRequiresCompleteKnownPolicyAndFailsClosedWhenAbsent(t *te
 				`{"name":"docker","mode":"all"},` +
 				`{"name":"go","mode":"safe"},` +
 				`{"name":"make","mode":"all"},` +
-				`{"name":"future","mode":"all"}]}`,
+				`{"name":"future","mode":"all"}],"shell":"enabled"}`,
 			wantError: `unknown runner selection "future"`,
 		},
 		{
@@ -3312,10 +3924,10 @@ func TestRunnerRegistryRequiresCompleteKnownPolicyAndFailsClosedWhenAbsent(t *te
 				`{"name":"cmake","mode":"disabled"},` +
 				`{"name":"docker","mode":"disabled"},` +
 				`{"name":"go","mode":"safe"},` +
-				`{"name":"make","mode":"disabled"}]}`,
+				`{"name":"make","mode":"disabled"}],"shell":"enabled"}`,
 			wantNames: []string{"go"},
 		},
-		{name: "absent policy"},
+		{name: "absent policy", wantError: "is absent"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -3329,13 +3941,12 @@ func TestRunnerRegistryRequiresCompleteKnownPolicyAndFailsClosedWhenAbsent(t *te
 					t.Fatal(err)
 				}
 			}
-			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-			registry, _, err := resolveWorkspacePolicy(root, logger)
+			registry, _, _, err := loadAndResolveWorkspacePolicy(root)
 			if test.wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), test.wantError) ||
 					!strings.Contains(err.Error(), policy.Path(root)) {
 					t.Fatalf(
-						"resolveWorkspacePolicy error = %v, want %q and policy path",
+						"loadAndResolveWorkspacePolicy error = %v, want %q and policy path",
 						err,
 						test.wantError,
 					)
@@ -3371,30 +3982,85 @@ func TestRunnerRegistryRequiresCompleteKnownPolicyAndFailsClosedWhenAbsent(t *te
 	}
 }
 
-func TestRunnerRegistryWarnsOnceWhenPolicyIsAbsent(t *testing.T) {
-	root := t.TempDir()
-	var output bytes.Buffer
-	logger := slog.New(slog.NewJSONHandler(&output, nil))
-	registry, _, err := resolveWorkspacePolicy(root, logger)
+// loadAndResolveWorkspacePolicy takes the two policy steps serve takes around
+// verification: it reads the policy at root, then resolves its runner selection.
+func loadAndResolveWorkspacePolicy(
+	root string,
+) (*runner.Registry, policy.Policy, []string, error) {
+	workspacePolicy, err := loadWorkspacePolicy(root)
 	if err != nil {
-		t.Fatal(err)
+		return nil, policy.Policy{}, nil, err
 	}
-	if len(registry.All()) != 0 {
-		t.Fatalf("absent-policy registry contains runners: %#v", registry.All())
-	}
-	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
-	if len(lines) != 1 {
-		t.Fatalf("absent-policy log lines = %d, want 1: %q", len(lines), output.String())
-	}
-	var record map[string]any
-	if err := json.Unmarshal([]byte(lines[0]), &record); err != nil {
-		t.Fatalf("decode absent-policy warning: %v", err)
-	}
-	const message = "runner policy is absent; no runner is enabled; " +
-		"run just-mcp-work init to write it"
-	if record["level"] != "WARN" || record["msg"] != message ||
-		record["policy_path"] != policy.Path(root) {
-		t.Fatalf("absent-policy warning = %#v", record)
+	registry, excludes, err := resolveWorkspacePolicy(root, workspacePolicy)
+	return registry, workspacePolicy, excludes, err
+}
+
+func TestLoadWorkspacePolicyRequiresTheShellMode(t *testing.T) {
+	const runners = `{"version":1,"runners":[` +
+		`{"name":"just","mode":"disabled"},{"name":"agent","mode":"disabled"},` +
+		`{"name":"cmake","mode":"disabled"},{"name":"docker","mode":"disabled"},` +
+		`{"name":"go","mode":"safe"},{"name":"make","mode":"disabled"}]`
+	for _, test := range []struct {
+		name     string
+		document string
+		// wantError is formatted with the policy path.
+		wantError string
+		wantShell policy.Shell
+	}{
+		{
+			name: "absent policy",
+			wantError: `workspace policy %s is absent; run just-mcp-work init to write it, ` +
+				`including its "shell" member`,
+		},
+		{
+			name:     "no shell member",
+			document: runners + `}`,
+			wantError: `workspace policy %s has no "shell" member (written by an older init); ` +
+				`run just-mcp-work init to choose the shell mode`,
+		},
+		{
+			name:      "enabled",
+			document:  runners + `,"shell":"enabled"}`,
+			wantShell: policy.ShellEnabled,
+		},
+		{
+			name:      "disabled",
+			document:  runners + `,"shell":"disabled"}`,
+			wantShell: policy.ShellDisabled,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			if test.document != "" {
+				if err := os.WriteFile(policy.Path(root), []byte(test.document), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			loaded, err := loadWorkspacePolicy(root)
+			if test.wantError != "" {
+				want := fmt.Sprintf(test.wantError, policy.Path(root))
+				if err == nil || err.Error() != want {
+					t.Fatalf("loadWorkspacePolicy error = %v, want %q", err, want)
+				}
+				if loaded.Found || loaded.Shell != "" {
+					t.Fatalf("refused policy returned %#v", loaded)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if loaded.Shell != test.wantShell {
+				t.Fatalf("shell mode = %q, want %q", loaded.Shell, test.wantShell)
+			}
+			registry, _, err := resolveWorkspacePolicy(root, loaded)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, found := registry.Get("go"); !found {
+				t.Fatal("Go runner enabled by the workspace policy is absent")
+			}
+		})
 	}
 }
 
@@ -4289,9 +4955,13 @@ func readRecordedInitAnswers(t *testing.T, dir string) recordedInitAnswers {
 	}
 }
 
-// stageRecordedInitAnswers answers every init question by a flag, none of them
-// the way a new workspace is offered, and seeds a staging directory with what
-// init recorded - the runner policy and the managed manifest, nothing else.
+// stageRecordedInitAnswers answers every init question by a flag and seeds a
+// staging directory with what that init recorded - the runner policy and the
+// managed manifest, nothing else. Every answer is a non-default one except
+// --shell enabled: only the enabled shell mode has a shell permission, so it
+// keeps the non-default --shell-permission allow among the recorded answers the
+// keep-recorded tests built on this helper take back.
+// TestInitKeepRecordedKeepsShellMode covers a recorded disabled shell mode.
 func stageRecordedInitAnswers(t *testing.T) string {
 	t.Helper()
 	source := t.TempDir()
@@ -4303,6 +4973,7 @@ func stageRecordedInitAnswers(t *testing.T) string {
 			"--instructions-target", "project",
 			"--ai", "claude",
 			"--shell-permission", "allow",
+			"--shell", "enabled",
 			"--runner-mode", "just=disabled",
 			"--runner-mode", "agent=disabled",
 			"--runner-mode", "cmake=disabled",

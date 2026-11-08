@@ -18,12 +18,13 @@ import (
 	"time"
 
 	"github.com/palchukovsky/just-mcp-work/internal/executor"
+	"github.com/palchukovsky/just-mcp-work/internal/policy"
 	"github.com/palchukovsky/just-mcp-work/internal/runmanager"
 	"github.com/palchukovsky/just-mcp-work/internal/runstore"
 )
 
 func TestSyncReceiptCarriesStatisticsWithoutRunningFields(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	for range 2 {
 		_, receipt, err := server.runShellCommand(
 			context.Background(),
@@ -135,7 +136,7 @@ func TestSyncShellReceiptTails(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			server := newShellTestServer(t, t.TempDir())
+			server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 			_, receipt, err := server.runShellCommand(
 				context.Background(),
 				nil,
@@ -176,7 +177,7 @@ func TestSyncShellTailBytesRejectBeforeRunStart(t *testing.T) {
 	for _, tailBytes := range []int64{-1, 65537} {
 		t.Run(strconv.FormatInt(tailBytes, 10), func(t *testing.T) {
 			root := t.TempDir()
-			server := newShellTestServer(t, root)
+			server := newShellTestServer(t, root, policy.ShellEnabled)
 			marker := filepath.Join(root, "tail-bytes-marker")
 			result, receipt, err := server.runShellCommand(
 				context.Background(),
@@ -203,7 +204,7 @@ func TestSyncShellTailBytesRejectBeforeRunStart(t *testing.T) {
 
 func TestSyncShellTailBytesAcceptsUpperBound(t *testing.T) {
 	tailBytes := int64(65536)
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	result, receipt, err := server.runShellCommand(
 		context.Background(),
 		nil,
@@ -310,7 +311,7 @@ func TestSyncShellStdoutJSON(t *testing.T) {
 		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			server := newShellTestServer(t, t.TempDir())
+			server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 			block := defineArgvShellBlockForTest(t, server, shellArgvHelperBase(testCase.mode), "")
 			arguments := []string(nil)
 			if testCase.mode == "stdout" {
@@ -356,7 +357,7 @@ func TestSyncShellStdoutJSON(t *testing.T) {
 }
 
 func TestSyncShellStdoutJSONAcceptsSizeLimit(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	block := defineArgvShellBlockForTest(t, server, shellArgvHelperBase("json-limit"), "")
 	_, receipt, err := server.runShellCommand(
 		context.Background(),
@@ -375,7 +376,7 @@ func TestSyncShellStdoutJSONAcceptsSizeLimit(t *testing.T) {
 }
 
 func TestSyncShellStdoutJSONIsAbsentFromPromotedReceipt(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	immediate := int64(0)
 	_, receipt, err := server.runShellCommand(
 		context.Background(),
@@ -400,7 +401,7 @@ func TestSyncShellStdoutJSONIsAbsentFromPromotedReceipt(t *testing.T) {
 }
 
 func TestSyncShellStdoutJSONOnAlreadyCompletedImmediateReceipt(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	run, stats, output := server.startShellRun(
 		context.Background(),
 		runShellCommandInput{
@@ -426,7 +427,7 @@ func TestSyncShellStdoutJSONOnAlreadyCompletedImmediateReceipt(t *testing.T) {
 
 func TestSyncShellStdoutFormatRejectsBeforeRunStart(t *testing.T) {
 	root := t.TempDir()
-	server := newShellTestServer(t, root)
+	server := newShellTestServer(t, root, policy.ShellEnabled)
 	marker := filepath.Join(root, "stdout-format-marker")
 	result, receipt, err := server.runShellCommand(
 		context.Background(),
@@ -467,7 +468,7 @@ func TestSyncShellStdoutJSONFollowsTheTerminalStatus(t *testing.T) {
 		{status: runstore.StatusSpawnError},
 	} {
 		t.Run(string(testCase.status), func(t *testing.T) {
-			server := newShellTestServer(t, t.TempDir())
+			server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 			handle, err := server.store.Begin(runstore.Meta{TaskID: "shell:command"})
 			if err != nil {
 				t.Fatal(err)
@@ -506,7 +507,7 @@ func TestSyncShellStdoutJSONFollowsTheTerminalStatus(t *testing.T) {
 }
 
 func TestSyncShellStdoutJSONReportsStoreReadFailure(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	handle, err := server.store.Begin(runstore.Meta{TaskID: "shell:command"})
 	if err != nil {
 		t.Fatal(err)
@@ -530,7 +531,7 @@ func TestSyncShellStdoutJSONReportsStoreReadFailure(t *testing.T) {
 
 //nolint:gocyclo // Both receipt surfaces and false-value omission form one response contract.
 func TestStreamTruncationFlagsReachSyncReceiptAndStatus(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	block := defineArgvShellBlockForTest(t, server, shellArgvHelperBase("truncate"), "")
 	_, receipt, err := server.runShellCommand(
 		context.Background(),
@@ -588,7 +589,7 @@ func TestStreamTruncationFlagsReachSyncReceiptAndStatus(t *testing.T) {
 }
 
 func TestSyncWaitBounds(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	immediate := int64(0)
 	_, started, err := server.runShellCommand(
 		context.Background(),
@@ -655,7 +656,7 @@ func TestWaitRunDurationAcceptsLegacyTimeoutMS(t *testing.T) {
 }
 
 func TestStartedRunIgnoresRequestCancellation(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	ctx, cancel := context.WithCancel(context.Background())
 	_, started, err := server.startShellCommand(
 		ctx,
@@ -737,7 +738,7 @@ func TestStatusDoesNotTreatLiveForeignOwnerAsThisServer(t *testing.T) {
 	if !runstore.ProcessMatches(cmd.Process.Pid, identity) {
 		t.Fatal("foreign helper must be live for the ownership assertion")
 	}
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	handle, err := server.store.Begin(runstore.Meta{TaskID: "shell:command"})
 	if err != nil {
 		t.Fatal(err)
@@ -763,7 +764,7 @@ func TestStatusDoesNotTreatReusedOwnerPIDAsThisServer(t *testing.T) {
 	if identity == "" {
 		t.Skip("process identity is unavailable on this platform")
 	}
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	handle, err := server.store.Begin(runstore.Meta{TaskID: "shell:command"})
 	if err != nil {
 		t.Fatal(err)
@@ -785,7 +786,7 @@ func TestStatusDoesNotTreatReusedOwnerPIDAsThisServer(t *testing.T) {
 }
 
 func TestRunStatusUsesPersistedTaskTimeout(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	timeout := int64((10 * time.Second) / time.Millisecond)
 	handle, err := server.store.Begin(
 		runstore.Meta{TaskID: "shell:command", TaskTimeoutMS: &timeout},
@@ -816,7 +817,7 @@ func TestRunStatusUsesPersistedTaskTimeout(t *testing.T) {
 // An agent told to expect them on a completed status call finds nothing and can
 // read the receipt as incomplete.
 func TestRunStatusCompletedRunOmitsTimeoutCountdowns(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	timeout := int64((10 * time.Second) / time.Millisecond)
 	handle, err := server.store.Begin(
 		runstore.Meta{TaskID: "shell:command", TaskTimeoutMS: &timeout},
@@ -848,7 +849,7 @@ func TestShutdownBudgetCoversTerminationAndWaitDelay(t *testing.T) {
 }
 
 func TestStatusZeroTailSuppressesLiveOutput(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	_, started, err := server.startShellCommand(
 		context.Background(),
 		nil,
@@ -879,7 +880,7 @@ func TestStatusZeroTailSuppressesLiveOutput(t *testing.T) {
 
 func TestAdmissionRejectsBeforeRejectedShellCommandStarts(t *testing.T) {
 	root := t.TempDir()
-	server := newShellTestServer(t, root)
+	server := newShellTestServer(t, root, policy.ShellEnabled)
 	server.manager = runmanager.New(server.stats.Invalidate, 1)
 	_, first, err := server.startShellCommand(
 		context.Background(),
@@ -962,7 +963,7 @@ func failedTerminalRun(t *testing.T) (*Server, string, string) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory write permissions")
 	}
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	command := shellSleepCommand()
 	_, started, err := server.startShellCommand(
 		context.Background(),
@@ -1034,7 +1035,7 @@ func shellMarkerCommand(marker string) string {
 func newForeignRun(t *testing.T) (*Server, string) {
 	t.Helper()
 	root := t.TempDir()
-	server := newShellTestServer(t, root)
+	server := newShellTestServer(t, root, policy.ShellEnabled)
 	store, err := runstore.NewForWorktree(root, root)
 	if err != nil {
 		t.Fatal(err)
@@ -1086,7 +1087,7 @@ func (c *appendDuringSearchContext) Err() error {
 
 //nolint:gocyclo // The assertions keep both reads and the deterministic append together.
 func TestSearchRunLogsDoesNotFollowAnAppendPastItsSnapshot(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	handle, err := server.store.Begin(runstore.Meta{TaskID: "test:search-live-append"})
 	if err != nil {
 		t.Fatal(err)

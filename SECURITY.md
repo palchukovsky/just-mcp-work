@@ -41,12 +41,10 @@ complete policy authoritative.
 
 The policy is fail-closed. A policy that omits a registered runner is rejected
 at startup and names the missing runners; a truncated or hand-edited policy
-cannot inherit a default. An absent `.just-mcp-work.json` disables every runner,
-so no task is discovered or run; the shell tools are unaffected and remain the
-escape hatch described below. `serve` warns the operator to run `init`. This
-includes a fresh workspace where `init` has never run: jmw exposes no tasks
-until the policy exists. Deleting the policy therefore cannot widen the task
-surface.
+cannot inherit a default. An absent `.just-mcp-work.json`, or one without its
+required `shell` member, makes `serve` refuse to start. Both refusals name the
+file and tell the operator to run `just-mcp-work init`. Deleting the policy
+therefore cannot widen the task surface.
 
 The reviewed declarations provide these modes:
 
@@ -214,10 +212,27 @@ default or `disabled`; its command review is tracked separately.
 ### Shell escape hatch
 
 The `define_shell_block`, `run_shell_command`, and `start_shell_command` tools
-form the shell escape hatch. `define_shell_block` shares the execution tools'
-permission group, and a block stores either shell text in `command` or an exact
-`argv`, which executes the named program directly, without a shell. Both kinds
-fix the working directory at definition.
+form the shell escape hatch when `.just-mcp-work.json` sets `"shell": "enabled"`.
+`init` chooses this mode independently of the runner selections. The member
+accepts only `"enabled"` or `"disabled"`; an empty string, `null`, a non-string,
+or any other value is refused at load.
+
+With `"shell": "disabled"`, the server does not register these three tools. A
+call to any of them receives a JSON-RPC invalid-params error:
+`<tool> is unavailable: the workspace policy sets "shell": "disabled"`.
+The server instructions, generated guide, and managed instruction blocks do
+not describe the shell tools. Claude Code settings and Codex managed approvals
+carry no shell rules.
+
+The mode is fixed when `serve` starts; see [Shell mode](docs/setup.md#shell-mode).
+For a policy without the member, rerun `init` with
+`--keep-recorded --shell enabled|disabled`; see
+[After an update](docs/setup.md#after-an-update) for the other flags to pass.
+
+When enabled, `define_shell_block` shares the execution tools' permission
+group, and a block stores either shell text in `command` or an exact `argv`,
+which executes the named program directly, without a shell. Both kinds fix the
+working directory at definition.
 
 What the operator sees differs between the two calls. At definition they see the
 whole stored block: the shell text, or the argv the block fixes. At run time a
@@ -227,12 +242,18 @@ requires to start with the argv the block fixed; the run a client asks for
 therefore always names the program it is about to execute, and the block's own
 elements cannot be replaced by the run that uses it.
 
-These tools remain available for genuinely ad-hoc commands outside the
+Enabled tools remain available for genuinely ad-hoc commands outside the
 discovered or withheld task surfaces. A task may be absent because its runner
 mode withheld it; agents must not recreate or run that task through any of these
 tools or another shell path. Runner selections do not implement a general shell
 authorization policy, so grant access to the shell tools only when arbitrary
 shell execution is acceptable.
+
+The switch removes only these three JMW tools, including their argv blocks.
+It does not restrict the client's native shell, child agents launched through
+the agent runner, or the process's OS permissions. JMW is not a sandbox: the
+switch adds no command policy language, binary allow-list, or argument parsing.
+Discovered tasks keep the same execution model.
 
 ### CMake
 

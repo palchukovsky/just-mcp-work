@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/palchukovsky/just-mcp-work/internal/policy"
 	"github.com/palchukovsky/just-mcp-work/internal/runstore"
 )
 
@@ -26,7 +27,7 @@ func TestDefineShellBlockAndRunByID(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "nested"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	server := newShellTestServer(t, root)
+	server := newShellTestServer(t, root, policy.ShellEnabled)
 	command := shellBlockMarkerCommand("recorded-block-marker")
 	block := defineShellBlockForTest(t, server, command, "nested/.")
 	if block.WorkingDirectory != "nested" {
@@ -50,7 +51,7 @@ func TestDefineShellBlockAndRunByID(t *testing.T) {
 
 func TestStartShellCommandByBlockID(t *testing.T) {
 	root := t.TempDir()
-	server := newShellTestServer(t, root)
+	server := newShellTestServer(t, root, policy.ShellEnabled)
 	command := shellOutputCommand()
 	block := defineShellBlockForTest(t, server, command, "")
 
@@ -86,7 +87,7 @@ func TestArgvShellBlockPassesArgumentsVerbatim(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "nested"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	server := newShellTestServer(t, root)
+	server := newShellTestServer(t, root, policy.ShellEnabled)
 	baseArgv := append(shellArgvHelperBase("echo"), "fixed")
 	block := defineArgvShellBlockForTest(t, server, baseArgv, "nested/.")
 	arguments := []string{
@@ -134,7 +135,7 @@ func TestArgvShellBlockPassesArgumentsVerbatim(t *testing.T) {
 }
 
 func TestStartArgvShellBlockPassesArguments(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	baseArgv := shellArgvHelperBase("stdout")
 	block := defineArgvShellBlockForTest(t, server, baseArgv, "")
 	result, receipt, err := server.startShellCommand(
@@ -167,7 +168,7 @@ func TestStartArgvShellBlockPassesArguments(t *testing.T) {
 }
 
 func TestDefineArgvShellBlockCopiesInput(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	argv := []string{"executable", "", "fixed"}
 	block := defineArgvShellBlockForTest(t, server, argv, "")
 	argv[0] = "mutated"
@@ -183,7 +184,7 @@ func TestDefineArgvShellBlockCopiesInput(t *testing.T) {
 
 func TestShellBlockCanRunTwiceByID(t *testing.T) {
 	root := t.TempDir()
-	server := newShellTestServer(t, root)
+	server := newShellTestServer(t, root, policy.ShellEnabled)
 	command := shellBlockAppendCommand("shell-block-runs")
 	block := defineShellBlockForTest(t, server, command, "")
 	runIDs := make([]string, 0, 2)
@@ -227,7 +228,7 @@ func TestShellBlockWriteScopeIsPerLaunch(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "allowed"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	server := newShellTestServer(t, root)
+	server := newShellTestServer(t, root, policy.ShellEnabled)
 	command := shellBlockAppendCommand(filepath.Join(root, "allowed", "runs"))
 	block := defineShellBlockForTest(t, server, command, "")
 
@@ -260,7 +261,7 @@ func TestShellBlockWriteScopeIsPerLaunch(t *testing.T) {
 
 func TestShellBlockSelectorsRejectBeforeRunStart(t *testing.T) {
 	root := t.TempDir()
-	server := newShellTestServer(t, root)
+	server := newShellTestServer(t, root, policy.ShellEnabled)
 	blockMarker := filepath.Join(root, "block-selector-marker")
 	directMarker := filepath.Join(root, "direct-selector-marker")
 	block := defineShellBlockForTest(
@@ -269,7 +270,7 @@ func TestShellBlockSelectorsRejectBeforeRunStart(t *testing.T) {
 		shellBlockMarkerCommand(blockMarker),
 		"",
 	)
-	staleServer := newShellTestServer(t, t.TempDir())
+	staleServer := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	stale := defineShellBlockForTest(t, staleServer, shellOutputCommand(), "")
 
 	testCases := []struct {
@@ -349,7 +350,7 @@ func TestShellBlockSelectorsRejectBeforeRunStart(t *testing.T) {
 // whose executable never appears in the request.
 func TestArgvBlockRunRejectsArgumentsThatDoNotRepeatTheBlockArgv(t *testing.T) {
 	root := t.TempDir()
-	server := newShellTestServer(t, root)
+	server := newShellTestServer(t, root, policy.ShellEnabled)
 	baseArgv := append(shellArgvHelperBase("echo"), "fixed")
 	block := defineArgvShellBlockForTest(t, server, baseArgv, "")
 	for _, testCase := range []struct {
@@ -417,7 +418,7 @@ func TestArgvBlockRunRejectsArgumentsThatDoNotRepeatTheBlockArgv(t *testing.T) {
 // an absent list as []: an empty arguments list carries no argument, so it must
 // not be refused as one combined with command.
 func TestShellCommandAcceptsAnEmptyArgumentsList(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	result, receipt, err := server.runShellCommand(
 		context.Background(),
 		nil,
@@ -432,7 +433,7 @@ func TestShellCommandAcceptsAnEmptyArgumentsList(t *testing.T) {
 // contract: a run that adds nothing needs no repetition, because the definition
 // call already showed that argv in full.
 func TestArgvBlockRunWithoutArgumentsRunsTheDefinedArgv(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	baseArgv := append(shellArgvHelperBase("echo"), "only-fixed")
 	block := defineArgvShellBlockForTest(t, server, baseArgv, "")
 	for _, arguments := range [][]string{nil, {}} {
@@ -463,7 +464,7 @@ func TestShellArgumentsRejectWithoutArgvBlockBeforeRunStart(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
-			server := newShellTestServer(t, root)
+			server := newShellTestServer(t, root, policy.ShellEnabled)
 			textBlock := defineShellBlockForTest(t, server, shellOutputCommand(), "")
 			marker := filepath.Join(root, "arguments-marker")
 			for _, testCase := range []struct {
@@ -544,7 +545,7 @@ func TestShellArgumentsRejectWithoutArgvBlockBeforeRunStart(t *testing.T) {
 // serialises an absent list as []: an empty argv names no executable, so it
 // must not be read as a second selector combined with command.
 func TestDefineShellBlockAcceptsCommandWithAnEmptyArgv(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	result, output, err := server.defineShellBlock(
 		context.Background(),
 		nil,
@@ -572,7 +573,7 @@ func TestDefineShellBlockAcceptsCommandWithAnEmptyArgv(t *testing.T) {
 }
 
 func TestDefineShellBlockRejectsInvalidInput(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	for _, testCase := range []struct {
 		name             string
 		command          string
@@ -639,7 +640,7 @@ func TestDefineShellBlockRejectsInvalidInput(t *testing.T) {
 }
 
 func TestShellBlockRegistryConcurrentDefinitionsAndLookups(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	known := defineShellBlockForTest(t, server, shellOutputCommand(), "")
 	const (
 		writers          = 64

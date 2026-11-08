@@ -29,7 +29,9 @@ TARGETS = [
 ]
 
 
-def run(command: list[str], *, env: dict[str, str] | None = None, cwd: Path = ROOT) -> None:
+def run(
+    command: list[str], *, env: dict[str, str] | None = None, cwd: Path = ROOT
+) -> None:
     subprocess.run(command, cwd=cwd, env=env, check=True)
 
 
@@ -41,8 +43,14 @@ def ensure_venv(_: argparse.Namespace) -> None:
 
 
 def gofmt_check(_: argparse.Namespace) -> None:
-    files = sorted(str(path.relative_to(ROOT)) for path in ROOT.rglob("*.go") if ".git" not in path.parts)
-    completed = subprocess.run(["gofmt", "-l", *files], cwd=ROOT, check=True, text=True, capture_output=True)
+    files = sorted(
+        str(path.relative_to(ROOT))
+        for path in ROOT.rglob("*.go")
+        if ".git" not in path.parts
+    )
+    completed = subprocess.run(
+        ["gofmt", "-l", *files], cwd=ROOT, check=True, text=True, capture_output=True
+    )
     if completed.stdout.strip():
         raise SystemExit("Go files need formatting:\n" + completed.stdout)
 
@@ -56,10 +64,24 @@ def build(args: argparse.Namespace) -> None:
         environment = os.environ.copy()
         environment.update({"CGO_ENABLED": "0", "GOOS": goos, "GOARCH": goarch})
         ldflags = (
-            "-s -w -X github.com/palchukovsky/just-mcp-work/internal/version.Version=" + version
-            + " -X github.com/palchukovsky/just-mcp-work/internal/version.Commit=" + commit
+            "-s -w -X github.com/palchukovsky/just-mcp-work/internal/version.Version="
+            + version
+            + " -X github.com/palchukovsky/just-mcp-work/internal/version.Commit="
+            + commit
         )
-        run(["go", "build", "-trimpath", "-ldflags", ldflags, "-o", str(output), "./cmd/just-mcp-work"], env=environment)
+        run(
+            [
+                "go",
+                "build",
+                "-trimpath",
+                "-ldflags",
+                ldflags,
+                "-o",
+                str(output),
+                "./cmd/just-mcp-work",
+            ],
+            env=environment,
+        )
 
 
 def package(_: argparse.Namespace) -> None:
@@ -96,37 +118,64 @@ def smoke(_: argparse.Namespace) -> None:
             encoding="utf-8",
         )
         (root / "wait.go").write_text(
-            "package main\n\nimport \"time\"\n\nfunc main() { time.Sleep(10 * time.Second) }\n",
+            'package main\n\nimport "time"\n\nfunc main() { time.Sleep(10 * time.Second) }\n',
             encoding="utf-8",
         )
-        # The workspace needs the runner policy that init writes: without it every
-        # runner stays disabled and the server reports no project at all. The
-        # binary is built once and used for both commands, because the managed
-        # MCP entries record the path of the executable that wrote them and serve
-        # verifies that record at startup. It is built outside the workspace so
-        # the smoke project keeps holding nothing but the justfile.
+        # The workspace needs the runner policy that init writes: without it serve
+        # refuses to start. The binary is built once and used for both commands,
+        # because the managed MCP entries record the path of the executable that wrote
+        # them and serve verifies that record at startup. It is built outside the
+        # workspace so the smoke project keeps holding nothing but the justfile.
         binary = Path(binary_home) / BINARY
         run(["go", "build", "-o", str(binary), "./cmd/just-mcp-work"])
         subprocess.run(
             [
-                str(binary), "init",
-                "--dir", str(root),
+                str(binary),
+                "init",
+                "--dir",
+                str(root),
                 "--beta-test=false",
-                "--agents", "claude",
-                "--claude-permissions", "no",
-                "--runner-mode", "just=all",
-                "--exclude-mode", "none",
+                "--agents",
+                "claude",
+                "--claude-permissions",
+                "no",
+                "--shell",
+                "enabled",
+                "--runner-mode",
+                "just=all",
+                "--exclude-mode",
+                "none",
             ],
-            cwd=ROOT, check=True, text=True, input="\n" * 8,
+            cwd=ROOT,
+            check=True,
+            text=True,
+            input="\n" * 8,
         )
         process = subprocess.Popen(
             [str(binary), "serve", "--root", str(root)],
-            cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
+            cwd=ROOT,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
         )
         try:
             responses: queue.Queue[str] = queue.Queue()
-            threading.Thread(target=drain_stdout, args=(process, responses), daemon=True).start()
-            request(process, responses, 1, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "dev"}})
+            threading.Thread(
+                target=drain_stdout, args=(process, responses), daemon=True
+            ).start()
+            request(
+                process,
+                responses,
+                1,
+                "initialize",
+                {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "smoke", "version": "dev"},
+                },
+            )
             send(process, {"jsonrpc": "2.0", "method": "notifications/initialized"})
             tools = request(process, responses, 2, "tools/list", {})
             tools_by_name = {tool["name"]: tool for tool in tools["result"]["tools"]}
@@ -148,7 +197,9 @@ def smoke(_: argparse.Namespace) -> None:
                 "version_status",
             }
             if missing := expected_tools - tools_by_name.keys():
-                raise RuntimeError(f"server did not expose the expected tools: {missing!r}")
+                raise RuntimeError(
+                    f"server did not expose the expected tools: {missing!r}"
+                )
             assert_input_schema(
                 tools_by_name["run_shell_command"],
                 properties={"command", "block_id", "working_directory"},
@@ -161,7 +212,15 @@ def smoke(_: argparse.Namespace) -> None:
             )
             assert_input_schema(
                 tools_by_name["search_run_logs"],
-                properties={"run_id", "query", "regex", "stream", "offset", "max_matches", "context_lines"},
+                properties={
+                    "run_id",
+                    "query",
+                    "regex",
+                    "stream",
+                    "offset",
+                    "max_matches",
+                    "context_lines",
+                },
                 required={"run_id"},
             )
             assert_input_schema(
@@ -204,18 +263,28 @@ def smoke(_: argparse.Namespace) -> None:
 
             projects = call_tool(process, responses, 3, "list_projects", {})
             project_path = projects["projects"][0]["rel_path"]
-            tasks = call_tool(process, responses, 4, "list_tasks", {"project_path": project_path})
+            tasks = call_tool(
+                process, responses, 4, "list_tasks", {"project_path": project_path}
+            )
             if not tasks["tasks"]:
-                raise RuntimeError(f"server returned no tasks: projects={projects!r} tasks={tasks!r}")
+                raise RuntimeError(
+                    f"server returned no tasks: projects={projects!r} tasks={tasks!r}"
+                )
             task_id = next(
-                task["task_id"] for task in tasks["tasks"] if task["task_id"] == "just:hello"
+                task["task_id"]
+                for task in tasks["tasks"]
+                if task["task_id"] == "just:hello"
             )
             selected = call_tool(
                 process,
                 responses,
                 5,
                 "list_tasks",
-                {"project_path": project_path, "names": ["hello", "absent"], "detail": "compact"},
+                {
+                    "project_path": project_path,
+                    "names": ["hello", "absent"],
+                    "detail": "compact",
+                },
             )
             if [task["task_id"] for task in selected["tasks"]] != [task_id]:
                 raise RuntimeError(f"exact task selection changed: {selected!r}")
@@ -228,7 +297,11 @@ def smoke(_: argparse.Namespace) -> None:
                 responses,
                 6,
                 "list_tasks",
-                {"project_path": project_path, "visibility": "public", "detail": "compact"},
+                {
+                    "project_path": project_path,
+                    "visibility": "public",
+                    "detail": "compact",
+                },
             )
             public_names = {task["name"] for task in public["tasks"]}
             if "hello" not in public_names or "_hidden" in public_names:
@@ -270,17 +343,28 @@ def smoke(_: argparse.Namespace) -> None:
             if not isinstance(matches, list) or len(matches) != 1:
                 raise RuntimeError(f"search did not find task output: {search!r}")
             match = matches[0]
-            if not isinstance(match, dict) or not isinstance(match.get("offset"), int) or not isinstance(match.get("text"), str):
+            if (
+                not isinstance(match, dict)
+                or not isinstance(match.get("offset"), int)
+                or not isinstance(match.get("text"), str)
+            ):
                 raise RuntimeError(f"search returned an invalid match: {search!r}")
             logs = call_tool(
                 process,
                 responses,
                 10,
                 "get_run_logs",
-                {"run_id": receipt["run_id"], "stream": "stdout", "offset": match["offset"], "limit": 64},
+                {
+                    "run_id": receipt["run_id"],
+                    "stream": "stdout",
+                    "offset": match["offset"],
+                    "limit": 64,
+                },
             )
             if not logs["data"].startswith(match["text"]):
-                raise RuntimeError(f"search offset did not page from the matched line: search={search!r} logs={logs!r}")
+                raise RuntimeError(
+                    f"search offset did not page from the matched line: search={search!r} logs={logs!r}"
+                )
 
             shell_marker = "just-mcp-work-shell-smoke"
             shell_receipt = call_tool(
@@ -317,7 +401,9 @@ def smoke(_: argparse.Namespace) -> None:
             )
             block_id = defined_block.get("block_id")
             if not isinstance(block_id, str) or not block_id:
-                raise RuntimeError(f"define_shell_block did not return a block ID: {defined_block!r}")
+                raise RuntimeError(
+                    f"define_shell_block did not return a block ID: {defined_block!r}"
+                )
             block_receipt = call_tool(
                 process,
                 responses,
@@ -340,7 +426,9 @@ def smoke(_: argparse.Namespace) -> None:
                 },
             )
             if block_logs["data"].strip() != block_marker:
-                raise RuntimeError(f"unexpected shell block output: {block_logs['data']!r}")
+                raise RuntimeError(
+                    f"unexpected shell block output: {block_logs['data']!r}"
+                )
             conflicting_selector = request(
                 process,
                 responses,
@@ -348,7 +436,10 @@ def smoke(_: argparse.Namespace) -> None:
                 "tools/call",
                 {
                     "name": "run_shell_command",
-                    "arguments": {"command": "echo " + block_marker, "block_id": block_id},
+                    "arguments": {
+                        "command": "echo " + block_marker,
+                        "block_id": block_id,
+                    },
                 },
             )
             assert_tool_error_message(
@@ -376,17 +467,25 @@ def smoke(_: argparse.Namespace) -> None:
             )
 
             long_task_id = next(
-                task["task_id"] for task in tasks["tasks"] if task["task_id"] == "just:long"
+                task["task_id"]
+                for task in tasks["tasks"]
+                if task["task_id"] == "just:long"
             )
             started = call_tool(
                 process,
                 responses,
                 18,
                 "start_task",
-                {"project_path": project_path, "task_id": long_task_id, "arguments": []},
+                {
+                    "project_path": project_path,
+                    "task_id": long_task_id,
+                    "arguments": [],
+                },
             )
             if started["status"] != "running" or not started.get("run_id"):
-                raise RuntimeError(f"long task was not started asynchronously: {started!r}")
+                raise RuntimeError(
+                    f"long task was not started asynchronously: {started!r}"
+                )
             run_id = started["run_id"]
             assert isinstance(run_id, str)
             status = call_tool(
@@ -396,7 +495,11 @@ def smoke(_: argparse.Namespace) -> None:
                 "get_run_status",
                 {"run_id": run_id, "tail_bytes": 0},
             )
-            if status["status"] != "running" or status.get("stdout_tail") or status.get("stderr_tail"):
+            if (
+                status["status"] != "running"
+                or status.get("stdout_tail")
+                or status.get("stderr_tail")
+            ):
                 raise RuntimeError(f"non-blocking zero-tail status changed: {status!r}")
             waiting = call_tool(
                 process,
@@ -434,7 +537,9 @@ def smoke(_: argparse.Namespace) -> None:
                 {"command": "echo " + shell_marker, "working_directory": "."},
             )
             if not shell_started.get("run_id"):
-                raise RuntimeError(f"start_shell_command did not return a run: {shell_started!r}")
+                raise RuntimeError(
+                    f"start_shell_command did not return a run: {shell_started!r}"
+                )
 
             version_status = call_tool(process, responses, 24, "version_status", {})
             assert_typed_fields(
@@ -451,19 +556,27 @@ def smoke(_: argparse.Namespace) -> None:
                 process.wait(timeout=10)
 
 
-def assert_input_schema(tool: dict[str, object], *, properties: set[str], required: set[str]) -> None:
+def assert_input_schema(
+    tool: dict[str, object], *, properties: set[str], required: set[str]
+) -> None:
     schema = tool.get("inputSchema")
     if not isinstance(schema, dict) or schema.get("type") != "object":
         raise RuntimeError(f"{tool['name']} has an invalid input schema: {schema!r}")
     actual_properties = schema.get("properties", {})
     if not isinstance(actual_properties, dict) or properties - actual_properties.keys():
-        raise RuntimeError(f"{tool['name']} input properties changed: {actual_properties!r}")
+        raise RuntimeError(
+            f"{tool['name']} input properties changed: {actual_properties!r}"
+        )
     actual_required = schema.get("required", [])
     if not isinstance(actual_required, list) or set(actual_required) != required:
-        raise RuntimeError(f"{tool['name']} required inputs changed: {actual_required!r}")
+        raise RuntimeError(
+            f"{tool['name']} required inputs changed: {actual_required!r}"
+        )
 
 
-def assert_typed_fields(name: str, payload: dict[str, object], fields: dict[str, type]) -> None:
+def assert_typed_fields(
+    name: str, payload: dict[str, object], fields: dict[str, type]
+) -> None:
     invalid = {
         field: payload.get(field)
         for field, expected_type in fields.items()
@@ -569,8 +682,17 @@ def run_binary(args: argparse.Namespace) -> None:
     run([str(binary), *args.command])
 
 
-def request(process: subprocess.Popen[str], responses: queue.Queue[str], request_id: int, method: str, params: dict[str, object]) -> dict[str, object]:
-    send(process, {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+def request(
+    process: subprocess.Popen[str],
+    responses: queue.Queue[str],
+    request_id: int,
+    method: str,
+    params: dict[str, object],
+) -> dict[str, object]:
+    send(
+        process,
+        {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
+    )
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         try:
@@ -609,7 +731,12 @@ def structured(response: dict[str, object]) -> dict[str, object]:
 
 def build_info() -> tuple[str, str]:
     version = os.environ.get("JMW_VERSION", "dev")
-    completed = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True, capture_output=True)
+    completed = subprocess.run(
+        ["git", "rev-parse", "--short", "HEAD"],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+    )
     return version, completed.stdout.strip() if completed.returncode == 0 else "none"
 
 
@@ -621,11 +748,17 @@ def next_version(kind: str) -> str:
         capture_output=True,
         check=True,
     )
-    latest = completed.stdout.splitlines()[0] if completed.stdout.splitlines() else "v0.0.0"
+    latest = (
+        completed.stdout.splitlines()[0] if completed.stdout.splitlines() else "v0.0.0"
+    )
     try:
-        major, minor, patch = (int(component) for component in latest.removeprefix("v").split("."))
+        major, minor, patch = (
+            int(component) for component in latest.removeprefix("v").split(".")
+        )
     except ValueError as error:
-        raise SystemExit(f"latest version tag is not vMAJOR.MINOR.PATCH: {latest}") from error
+        raise SystemExit(
+            f"latest version tag is not vMAJOR.MINOR.PATCH: {latest}"
+        ) from error
     if kind == "major":
         major, minor, patch = major + 1, 0, 0
     elif kind == "minor":
@@ -643,12 +776,16 @@ def output_path(goos: str, goarch: str, all_targets: bool) -> Path:
 
 
 def host_goos() -> str:
-    return {"Darwin": "darwin", "Linux": "linux", "Windows": "windows"}[platform.system()]
+    return {"Darwin": "darwin", "Linux": "linux", "Windows": "windows"}[
+        platform.system()
+    ]
 
 
 def host_goarch() -> str:
     machine = platform.machine().lower()
-    return {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}[machine]
+    return {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}[
+        machine
+    ]
 
 
 def sha256(path: Path) -> str:

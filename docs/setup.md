@@ -271,17 +271,47 @@ The selection is recorded in the managed manifest. Generated arguments always
 include `serve --root <dir>` and add `--ai codex|claude|antigravity|cursor` when
 that
 configuration's family is declared. The profile is caller-declared presentation
-and provenance; it does not change runner modes, task visibility, shell permission,
-or write access.
+and provenance; it does not change runner modes, task visibility, shell mode,
+shell permission, or write access.
 
 If changing the families would change a recorded Cursor, Grok, or Antigravity MCP
 entry outside the current `--agents` selection, `init` refuses before writing
 and names the client selection needed to update it. Rerun with that selection
 to keep the native configuration and its manifest consistent.
 
+## Shell mode
+
+`init` asks "Should JMW offer shell tools to your AI agents?" Pass
+`--shell enabled|disabled` to answer without a prompt. It records the mode as
+`"shell": "enabled"` or `"shell": "disabled"` in `.just-mcp-work.json` beside
+the runner selections. Enabled offers the three shell tools; disabled removes
+them from the server's tool list and generated instructions. See
+[SECURITY.md](../SECURITY.md#shell-escape-hatch) for the boundary.
+
+A later `init` offers the recorded mode as `current`; `--keep-recorded` keeps
+it. A policy written before this member has no current answer, so `init` asks
+the shell question. With `--keep-recorded`, every other recorded answer,
+including the shell permission, is still kept; only the shell question is
+asked when all the other answers are recorded.
+
+A mode change with a narrower `--agents` selection is refused if managed
+instruction files whose blocks differ between the modes, or recorded Claude
+settings, remain outside that selection under the other mode. Full instruction
+blocks differ; pointer blocks are the same in both modes and do not trigger
+this refusal. The refusal names the files and the selection needed; rerun with
+that `--agents` value.
+
+After `init`, restart the server: `serve` reads the mode only at startup.
+Hand-editing the member so it disagrees with the generated surfaces makes
+`serve` refuse and ask for `init` again.
+
 ## Shell tool permission
 
-`init` also asks whether the shell tools may run without a client confirmation.
+Only in enabled mode, `init` asks whether the shell tools may run without a
+client confirmation. Disabled mode skips this question, records no shell
+permission in `.just-mcp-work/managed.json`, and writes no shell rules to the
+managed client permissions.
+
 `ask` is the answer offered in a workspace that has none recorded; a later
 `init` offers the recorded one instead. The answer goes to
 `.claude/settings.json`, the managed block in `.codex/config.toml`, and
@@ -295,6 +325,12 @@ Changing this answer with a narrower `--agents` selection requires selecting
 `claude` for recorded Claude settings and `cursor` for recorded Cursor CLI
 permissions outside that selection. Machine instruction files do not block the
 change because their bytes do not depend on the shell permission.
+
+`--shell-permission` with disabled mode is refused before anything is written.
+With `--shell disabled` or a disabled shell answer, typed or kept by
+`--keep-recorded`, the error is
+`--shell-permission cannot be used with the disabled shell mode: that mode has
+no shell permission to set`.
 
 ## Beta-test mode
 
@@ -318,13 +354,29 @@ command of earlier releases is gone; `init --beta-test` replaces it.
 
 ## After an update
 
-An update does not require `init` on its own. At startup, `serve` checks every
-surface recorded in the workspace against what the installed binary would
-generate now, so a release that changes none of them starts without any
-further step. When a release does change one, `serve` refuses to start and
-names that file; the refusal, not the update, is what asks for `init`. A
-workspace initialized before the managed manifest existed has no record to
-check against, so run `init` there once to gain one. A machine instruction
-file is not a recorded surface, so `serve` never reads it; the manifest
-records the digest of the block instead, and a release that would write a
-different block is refused the same way.
+With a valid workspace policy, an update does not require `init` on its own.
+At startup, `serve` checks every surface recorded in the workspace against
+what the installed binary would generate now, so a release that changes none
+of them starts without any further step. When a release does change one,
+`serve` refuses to start and names that file; the refusal, not the update,
+is what asks for `init`. A workspace initialized before the managed manifest
+existed has no record to check against, so run `init` there once to gain one.
+A machine instruction file is not a recorded surface, so `serve` never reads
+it; the manifest records the digest of the block instead, and a release that
+would write a different block is refused the same way.
+
+A policy without the `shell` member is refused separately at startup. Run
+`just-mcp-work init --keep-recorded --shell enabled` to keep shell tools
+available, or use `--shell disabled` instead to switch them off.
+
+Add only the choices `--keep-recorded` does not keep, using the values the
+workspace uses now:
+
+- `--agents`: otherwise it selects `claude,codex,cursor,grok,antigravity`.
+- `--write-mcp-config`: otherwise it is true.
+- `--claude-permissions` when `claude` is selected; see
+  [Keeping recorded answers](#keeping-recorded-answers).
+- `--dir` when it names the workspace; otherwise it uses the current directory.
+
+Apart from the shell choice above, do not repeat flags that answer recorded
+questions; see [Keeping recorded answers](#keeping-recorded-answers).

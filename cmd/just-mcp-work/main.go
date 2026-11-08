@@ -261,7 +261,7 @@ func serve(args []string) (resultErr error) {
 	// Before resolution, failures use an already-parsed --root, else JMW_ROOT, else ".".
 	// Afterwards they use root, so an earlier refusal may differ from what a later start clears.
 	startupRoot = root
-	stateRoot, managedSurfaces, err := resolveWorkspaceState(
+	stateRoot, workspacePolicy, managedSurfaces, err := resolveWorkspaceState(
 		root,
 		options.RetiredRunnerMode,
 		logger,
@@ -280,7 +280,7 @@ func serve(args []string) (resultErr error) {
 	} else {
 		logger.Info("AI profile not declared")
 	}
-	registry, policyExcludes, err := resolveWorkspacePolicy(stateRoot, logger)
+	registry, policyExcludes, err := resolveWorkspacePolicy(stateRoot, workspacePolicy)
 	if err != nil {
 		return err
 	}
@@ -304,6 +304,7 @@ func serve(args []string) (resultErr error) {
 		registry,
 		store,
 		mcpserver.Config{
+			Shell:            workspacePolicy.Shell,
 			BetaTest:         managedSurfaces.BetaTest,
 			AgentGuidePath:   managedSurfaces.AgentGuidePath,
 			AIProfile:        options.AIProfile,
@@ -343,10 +344,10 @@ func resolveServeRoot(options serveOptions) (string, error) {
 }
 
 // resolveWorkspaceState returns the directory holding the runner policy and the
-// managed manifest for root, together with the surfaces verified there. init
-// anchors both at the workspace boundary it resolves rather than at its --dir,
-// so serve resolves the same boundary; a --root below that boundary would
-// otherwise find neither and start with every runner disabled.
+// managed manifest for root, together with the policy read there and the
+// surfaces verified there. init anchors both at the workspace boundary it
+// resolves rather than at its --dir, so serve resolves the same boundary; a
+// --root below that boundary would otherwise find no policy and refuse to start.
 //
 // The boundary never lies below root: without an anchoring .mcp.json above it,
 // resolution returns root itself, so a served subtree keeps its own state. The
@@ -355,17 +356,21 @@ func resolveServeRoot(options serveOptions) (string, error) {
 // The retired --runner-mode refusal is placed ahead of the verification on
 // purpose: it answers a mistake in the command the operator just typed, which is
 // more useful to them than a workspace-integrity error that command did not
-// cause. It also needs the resolved policy path for its message. Verification
-// stays ahead of the policy, so an edited managed block still stops the server
-// before its runner selection is read.
+// cause. It also needs the resolved policy path for its message. The policy is
+// read before verification, which regenerates the texts for agents with its
+// shell mode; its runner selection is resolved only after verification, so an
+// edited managed block still stops the server before any runner is built.
 func resolveWorkspaceState(
 	root string,
 	retiredRunnerMode bool,
 	logger *slog.Logger,
-) (string, agentinit.ManagedSurfaces, error) {
+) (string, policy.Policy, agentinit.ManagedSurfaces, error) {
 	stateRoot, err := agentinit.ResolveScope(root)
 	if err != nil {
-		return "", agentinit.ManagedSurfaces{}, fmt.Errorf("resolve workspace state root: %w", err)
+		return "",
+			policy.Policy{},
+			agentinit.ManagedSurfaces{},
+			fmt.Errorf("resolve workspace state root: %w", err)
 	}
 	// Logged unconditionally. This path is the answer to "which policy is this
 	// server running", and deciding whether to mention it by comparing the
@@ -373,17 +378,24 @@ func resolveWorkspaceState(
 	// ordinary start, where --root defaults to ".".
 	logger.Info("workspace state root resolved", "state_root", stateRoot)
 	if retiredRunnerMode {
-		return "", agentinit.ManagedSurfaces{}, fmt.Errorf(
+		return "", policy.Policy{}, agentinit.ManagedSurfaces{}, fmt.Errorf(
 			"--runner-mode is no longer accepted by serve; the runner policy now lives in %s; "+
 				"run just-mcp-work init to write it",
 			policy.Path(stateRoot),
 		)
 	}
-	surfaces, err := agentinit.VerifyManagedSurfaces(stateRoot)
+	workspacePolicy, err := loadWorkspacePolicy(stateRoot)
 	if err != nil {
-		return "", agentinit.ManagedSurfaces{}, fmt.Errorf("verify managed surfaces: %w", err)
+		return "", policy.Policy{}, agentinit.ManagedSurfaces{}, err
 	}
-	return stateRoot, surfaces, nil
+	surfaces, err := agentinit.VerifyManagedSurfaces(stateRoot, workspacePolicy.Shell)
+	if err != nil {
+		return "",
+			policy.Policy{},
+			agentinit.ManagedSurfaces{},
+			fmt.Errorf("verify managed surfaces: %w", err)
+	}
+	return stateRoot, workspacePolicy, surfaces, nil
 }
 
 // runnerCatalog is the shared production registration boundary used by serve
@@ -423,36 +435,40 @@ func discoveryExclusions(
 	return exclusions
 }
 
-// resolveWorkspacePolicy reads the workspace policy at root once and returns
-// the runners it enables together with the directory patterns project
-// discovery skips. A policy written before init recorded exclusions skips
-// none; an absent policy enables no runner and skips none.
-func resolveWorkspacePolicy(
-	root string,
-	logger *slog.Logger,
-) (*runner.Registry, []string, error) {
+// loadWorkspacePolicy reads the workspace policy at root. An absent policy, or
+// one without the "shell" member, is an error: the shell mode has no default.
+func loadWorkspacePolicy(root string) (policy.Policy, error) {
 	workspacePolicy, err := policy.Load(root)
 	if err != nil {
-		return nil, nil, fmt.Errorf("load runner policy: %w", err)
+		return policy.Policy{}, fmt.Errorf("load runner policy: %w", err)
 	}
+	if !workspacePolicy.Found {
+		return policy.Policy{}, fmt.Errorf(
+			`workspace policy %s is absent; run just-mcp-work init to write it, `+
+				`including its "shell" member`,
+			policy.Path(root),
+		)
+	}
+	if workspacePolicy.Shell == "" {
+		return policy.Policy{}, fmt.Errorf(
+			`workspace policy %s has no "shell" member (written by an older init); `+
+				`run just-mcp-work init to choose the shell mode`,
+			policy.Path(root),
+		)
+	}
+	return workspacePolicy, nil
+}
+
+// resolveWorkspacePolicy returns the runners the workspace policy loaded from
+// root enables and the directory patterns project discovery skips. A policy
+// written before init recorded exclusions skips none.
+func resolveWorkspacePolicy(
+	root string,
+	workspacePolicy policy.Policy,
+) (*runner.Registry, []string, error) {
 	catalog, err := runnerCatalog()
 	if err != nil {
 		return nil, nil, fmt.Errorf("create runner catalog: %w", err)
-	}
-	if !workspacePolicy.Found {
-		logger.Warn(
-			"runner policy is absent; no runner is enabled; run just-mcp-work init to write it",
-			"policy_path",
-			policy.Path(root),
-		)
-		registry, resolveErr := catalog.Resolve(catalog.DisabledSelections())
-		if resolveErr != nil {
-			return nil, nil, fmt.Errorf(
-				"resolve disabled runner modes: %w",
-				resolveErr,
-			)
-		}
-		return registry, nil, nil
 	}
 	_, err = catalog.CompleteSelections(workspacePolicy.Selections)
 	if err != nil {
@@ -504,6 +520,24 @@ func parseInitPermissions(
 		return "", "", fmt.Errorf("parse shell permission: %w", err)
 	}
 	return permissions, shellPermission, nil
+}
+
+// validateShellPermission refuses --shell-permission with the disabled shell mode
+// for both init flags and the shell question's typed or kept recorded answer.
+func validateShellPermission(
+	shell policy.Shell,
+	permission agentinit.ShellPermission,
+) error {
+	if permission == "" {
+		return nil
+	}
+	if shell == policy.ShellDisabled {
+		return errors.New(
+			"--shell-permission cannot be used with the disabled shell mode: " +
+				"that mode has no shell permission to set",
+		)
+	}
+	return nil
 }
 
 func validateInstructionsAgents(
@@ -579,12 +613,18 @@ func initCommandWithIO(
 		"managed tool permissions in .claude/settings.json, applied only when claude "+
 			"is a selected agent: ask, yes to apply them, or no to remove them",
 	)
+	shellFlag := flags.String(
+		"shell",
+		"",
+		"shell tools offered by the server: enabled or disabled; empty asks on the console",
+	)
 	shellPermission := flags.String(
 		"shell-permission",
 		"",
 		"shell tool handling in Claude permission lists, Codex approval modes "+
 			"and Cursor CLI's allow list: "+
-			"allow or ask; empty asks on the console",
+			"allow or ask, only with the enabled shell mode; omitted, it is asked only "+
+			"in enabled mode unless --keep-recorded keeps it; refused with disabled mode",
 	)
 	instructionsTargetFlag := flags.String(
 		"instructions-target",
@@ -631,7 +671,8 @@ func initCommandWithIO(
 			"Usage: just-mcp-work init [--dir <dir>] [--agents <names>] [--dry-run] "+
 				"[--keep-recorded] [--antigravity-server-name <name>] "+
 				"[--beta-test[=true|false]] "+
-				"[--claude-permissions ask|yes|no] [--shell-permission allow|ask] "+
+				"[--claude-permissions ask|yes|no] [--shell enabled|disabled] "+
+				"[--shell-permission allow|ask] "+
 				"[--instructions-target project|workspace|machine] "+
 				"[--ai "+initAIFlagValues()+"] "+
 				"[--instructions-pointer] "+
@@ -649,6 +690,14 @@ func initCommandWithIO(
 	}
 	if flags.NArg() != 0 {
 		return errors.New("init accepts no positional arguments")
+	}
+	var shell policy.Shell
+	if *shellFlag != "" {
+		var err error
+		shell, err = policy.ParseShell(*shellFlag)
+		if err != nil {
+			return fmt.Errorf("parse init flags: --shell: %w", err)
+		}
 	}
 	if flagWasSet(flags, "antigravity-server-name") && *antigravityServerName == "" {
 		return errors.New("--antigravity-server-name must not be empty")
@@ -713,6 +762,12 @@ func initCommandWithIO(
 	if err != nil {
 		return fmt.Errorf("read the recorded policy: %w", err)
 	}
+	if validateErr := validateShellPermission(
+		shell,
+		parsedShellPermission,
+	); validateErr != nil {
+		return fmt.Errorf("validate init flags: %w", validateErr)
+	}
 	exclusions, err := newExclusionPlan(
 		scope,
 		recorded,
@@ -734,6 +789,7 @@ func initCommandWithIO(
 		betaTestAnswered:   flagWasSet(flags, "beta-test"),
 		targetAnswered:     instructionsTarget != "",
 		aiFamiliesAnswered: *aiFamily != "",
+		shell:              shell,
 		shellPermission:    parsedShellPermission,
 		claudePermissions:  permissions,
 		writeMCPConfig:     *writeMCPConfig,
@@ -801,8 +857,13 @@ func initCommandWithIO(
 	if err != nil {
 		return fmt.Errorf("select skipped directories: %w", err)
 	}
-	if values, asked := answers[shellPermissionQuestionID]; asked {
-		parsedShellPermission = agentinit.ShellPermission(values[0])
+	if values, asked := answers[shellQuestionID]; asked {
+		shell = policy.Shell(values[0])
+	}
+	if shell == policy.ShellEnabled {
+		if values, asked := answers[shellPermissionQuestionID]; asked {
+			parsedShellPermission = agentinit.ShellPermission(values[0])
+		}
 	}
 	if values, asked := answers[claudePermissionsQuestionID]; asked {
 		permissions = agentinit.ClaudePermissionsNo
@@ -852,6 +913,7 @@ func initCommandWithIO(
 			AIFamilies:            families,
 			RunnerModes:           canonicalModes,
 			Exclude:               excluded,
+			Shell:                 shell,
 			ClaudePermissions:     permissions,
 			ShellPermission:       parsedShellPermission,
 		},

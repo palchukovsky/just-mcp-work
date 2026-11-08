@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/palchukovsky/just-mcp-work/internal/agentinit"
+	"github.com/palchukovsky/just-mcp-work/internal/policy"
 )
 
 func TestInitRejectsAntigravityIdentityBeforeQuestions(t *testing.T) {
@@ -99,7 +100,7 @@ func TestInitAntigravityServerNamePersistsRecordedChoices(t *testing.T) {
 	if !slices.Equal(config.Servers["jmw-workspace-explicit"].Args, want) {
 		t.Fatalf("scoped identity lost Antigravity profile: %s", after)
 	}
-	if _, err = agentinit.VerifyManagedSurfaces(root); err != nil {
+	if _, err = agentinit.VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 		t.Fatal(err)
 	}
 	err = initCommandWithIO(
@@ -199,7 +200,7 @@ func assertRepairedIdentity(
 	if err != nil || !bytes.Contains(config, []byte(`"`+name+`"`)) {
 		t.Fatalf("identity repair did not write the selected entry: %v, %s", err, config)
 	}
-	if _, err = agentinit.VerifyManagedSurfaces(root); err != nil {
+	if _, err = agentinit.VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/palchukovsky/just-mcp-work/internal/aiprofile"
+	"github.com/palchukovsky/just-mcp-work/internal/policy"
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 	gorunner "github.com/palchukovsky/just-mcp-work/internal/runner/go"
 	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
@@ -366,6 +367,7 @@ func newPermissionBoundaryServer(
 		registry,
 		store,
 		Config{
+			Shell:     policy.ShellEnabled,
 			AIProfile: profile,
 			Timeout:   5 * time.Second,
 			Retention: time.Hour,

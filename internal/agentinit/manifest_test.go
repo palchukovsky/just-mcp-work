@@ -31,6 +31,7 @@ func wantManagedManifestRecovery(root string) string {
 func TestApplyWritesManifestForEveryManagedSurfaceAndIsIdempotent(t *testing.T) {
 	dir := t.TempDir()
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -130,6 +131,7 @@ func TestApplyWritesManifestForEveryManagedSurfaceAndIsIdempotent(t *testing.T) 
 func TestApplyDryRunPlansManifestWithoutWriting(t *testing.T) {
 	dir := t.TempDir()
 	result, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -167,6 +169,7 @@ func TestApplyNarrowedSelectionReplacesManifestSurfaceSet(t *testing.T) {
 	dir := t.TempDir()
 	allAgents := []string{"claude", "codex", "cursor", "copilot", "windsurf"}
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -179,6 +182,7 @@ func TestApplyNarrowedSelectionReplacesManifestSurfaceSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	narrowOptions := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -220,7 +224,7 @@ func TestApplyNarrowedSelectionReplacesManifestSurfaceSet(t *testing.T) {
 		{path: cursorPermissions, kind: manifestKindCursorPermissions},
 	}
 	assertManifestSurfaces(t, manifest.Surfaces, want)
-	if _, verifyErr := VerifyManagedSurfaces(dir); verifyErr != nil {
+	if _, verifyErr := VerifyManagedSurfaces(dir, policy.ShellEnabled); verifyErr != nil {
 		t.Fatalf("VerifyManagedSurfaces() error = %v, want nil", verifyErr)
 	}
 
@@ -276,7 +280,7 @@ func TestApplyReselectedAgentCleansCarriedInstructionSurface(t *testing.T) {
 	}
 	manifest, _ := readManagedManifest(t, root)
 	manifestSurfaceByPath(t, manifest.Surfaces, "AGENTS.md")
-	if _, err := VerifyManagedSurfaces(root); err != nil {
+	if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 		t.Fatalf("carried codex surface is not verified: %v", err)
 	}
 
@@ -323,6 +327,7 @@ func TestApplyRefusesChangedInstructionModesWithNarrowedAgentsBeforeWriting(
 			dir := t.TempDir()
 			modes := testRunnerModes(t)
 			if _, err := Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				ShellPermission:    ShellPermissionAsk,
 				Dir:                dir,
@@ -348,6 +353,7 @@ func TestApplyRefusesChangedInstructionModesWithNarrowedAgentsBeforeWriting(
 			}
 
 			_, err := Apply(Options{
+				Shell:               policy.ShellEnabled,
 				InstructionsTarget:  InstructionsTargetWorkspace,
 				ShellPermission:     ShellPermissionAsk,
 				Dir:                 dir,
@@ -373,6 +379,495 @@ func TestApplyRefusesChangedInstructionModesWithNarrowedAgentsBeforeWriting(
 	}
 }
 
+// TestApplyRefusesShellModeChangeWithNarrowedAgentsBeforeWriting covers the shell
+// mode, which the manifest does not record: a carried instruction block that is
+// exactly the other mode's block shows the change, and a narrowed init that
+// cannot rewrite it refuses before writing anything.
+func TestApplyRefusesShellModeChangeWithNarrowedAgentsBeforeWriting(t *testing.T) {
+	for _, testCase := range []struct {
+		name                string
+		changedMode         string
+		from                policy.Shell
+		to                  policy.Shell
+		betaTest            bool
+		pointerInstructions bool
+	}{
+		{
+			name:        "enabled to disabled",
+			from:        policy.ShellEnabled,
+			to:          policy.ShellDisabled,
+			changedMode: "shell mode",
+		},
+		{
+			name:        "disabled to enabled",
+			from:        policy.ShellDisabled,
+			to:          policy.ShellEnabled,
+			changedMode: "shell mode",
+		},
+		{
+			name:        "beta and shell",
+			from:        policy.ShellEnabled,
+			to:          policy.ShellDisabled,
+			betaTest:    true,
+			changedMode: "beta-test and shell modes",
+		},
+		{
+			name:                "every mode",
+			from:                policy.ShellEnabled,
+			to:                  policy.ShellDisabled,
+			betaTest:            true,
+			pointerInstructions: true,
+			changedMode:         "beta-test, instruction-block, and shell modes",
+		},
+		{name: "unchanged", from: policy.ShellDisabled, to: policy.ShellDisabled},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			dir := t.TempDir()
+			modes := testRunnerModes(t)
+			options := Options{
+				Shell:              testCase.from,
+				InstructionsTarget: InstructionsTargetWorkspace,
+				ShellPermission:    testShellPermission(testCase.from),
+				Dir:                dir,
+				Agents:             []string{"codex", "cursor"},
+				AIFamilies:         testAIFamilies(),
+				RunnerModes:        modes,
+			}
+			if _, err := Apply(options); err != nil {
+				t.Fatal(err)
+			}
+			paths := []string{
+				filepath.Join(dir, "AGENTS.md"),
+				filepath.Join(dir, ".cursor/rules/just-mcp-work.mdc"),
+				resolvedTestPath(t, filepath.Join(dir, manifestFile)),
+				policy.Path(dir),
+			}
+			before := make(map[string][]byte, len(paths))
+			for _, path := range paths {
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				before[path] = data
+			}
+
+			options.Shell = testCase.to
+			options.ShellPermission = testShellPermission(testCase.to)
+			options.Agents = []string{"codex"}
+			options.BetaTest = testCase.betaTest
+			options.PointerInstructions = testCase.pointerInstructions
+			_, err := Apply(options)
+			if testCase.changedMode == "" {
+				if err != nil {
+					t.Fatalf("Apply() with an unchanged shell mode error = %v, want nil", err)
+				}
+				return
+			}
+			wantError := "cannot change " + testCase.changedMode +
+				" with --agents codex: managed agent-instruction files outside the selection: " +
+				".cursor/rules/just-mcp-work.mdc; re-run with --agents codex,cursor"
+			if err == nil || err.Error() != wantError {
+				t.Fatalf("Apply() error = %v, want %q", err, wantError)
+			}
+			for path, want := range before {
+				got, readErr := os.ReadFile(path)
+				if readErr != nil || !bytes.Equal(got, want) {
+					t.Fatalf("refused shell mode change rewrote %s: %v", path, readErr)
+				}
+			}
+		})
+	}
+}
+
+func TestApplyChangesShellModeWithEveryCarriedAgentSelected(t *testing.T) {
+	dir := t.TempDir()
+	options := Options{
+		Shell:              policy.ShellEnabled,
+		InstructionsTarget: InstructionsTargetWorkspace,
+		ShellPermission:    ShellPermissionAsk,
+		Dir:                dir,
+		Agents:             []string{"codex", "cursor"},
+		AIFamilies:         testAIFamilies(),
+		RunnerModes:        testRunnerModes(t),
+	}
+	if _, err := Apply(options); err != nil {
+		t.Fatal(err)
+	}
+
+	options.Shell = policy.ShellDisabled
+	options.ShellPermission = ""
+	if _, err := Apply(options); err != nil {
+		t.Fatalf("Apply() with every carried agent selected: %v", err)
+	}
+	enabledBlock := mustCanonicalBlock(t, false, false, policy.ShellEnabled)
+	disabledBlock := mustCanonicalBlock(t, false, false, policy.ShellDisabled)
+	for _, relative := range []string{"AGENTS.md", ".cursor/rules/just-mcp-work.mdc"} {
+		got := string(readTestFile(t, filepath.Join(dir, filepath.FromSlash(relative))))
+		if strings.Count(got, disabledBlock) != 1 || strings.Contains(got, enabledBlock) {
+			t.Fatalf("%s was not rewritten for the disabled shell mode:\n%s", relative, got)
+		}
+	}
+	manifest, _ := readManagedManifest(t, dir)
+	wantDigest := mustInstructionBlockDigest(t, false, false, policy.ShellDisabled)
+	for _, surface := range manifest.Surfaces {
+		if surface.Kind == manifestKindAgentInstructions && surface.SHA256 != wantDigest {
+			t.Fatalf(
+				"manifest digest for %s = %s, want %s",
+				surface.Path,
+				surface.SHA256,
+				wantDigest,
+			)
+		}
+	}
+	if _, err := VerifyManagedSurfaces(dir, policy.ShellDisabled); err != nil {
+		t.Fatalf("VerifyManagedSurfaces() after the shell mode change: %v", err)
+	}
+}
+
+func TestApplyMachineShellModeChangeNamesRecordedAgentsOutsideSelection(t *testing.T) {
+	root := t.TempDir()
+	home := setTestHome(t)
+	if _, err := Apply(instructionTargetTestOptions(
+		t,
+		root,
+		InstructionsTargetMachine,
+		[]string{"claude", "codex"},
+	)); err != nil {
+		t.Fatal(err)
+	}
+	claudePath := resolvedTestPath(t, filepath.Join(home, ".claude", "CLAUDE.md"))
+	claudeBefore := readTestFile(t, claudePath)
+
+	narrowed := instructionTargetTestOptions(t, root, InstructionsTargetMachine, []string{"codex"})
+	narrowed.Shell = policy.ShellDisabled
+	narrowed.ShellPermission = ""
+	_, err := Apply(narrowed)
+	wantError := "cannot change shell mode with --agents codex: managed agent-instruction " +
+		"files outside the selection: " + claudePath + "; re-run with --agents claude,codex"
+	if err == nil || err.Error() != wantError {
+		t.Fatalf("machine shell-mode error = %v, want %q", err, wantError)
+	}
+	if got := readTestFile(t, claudePath); !bytes.Equal(got, claudeBefore) {
+		t.Fatalf("refused machine shell mode change rewrote %s:\n%s", claudePath, got)
+	}
+
+	every := instructionTargetTestOptions(
+		t,
+		root,
+		InstructionsTargetMachine,
+		[]string{"claude", "codex"},
+	)
+	every.Shell = policy.ShellDisabled
+	every.ShellPermission = ""
+	if _, err = Apply(every); err != nil {
+		t.Fatalf("machine Apply() with every carried agent selected: %v", err)
+	}
+	disabledBlock := mustCanonicalBlock(t, false, false, policy.ShellDisabled)
+	if got := string(readTestFile(t, claudePath)); strings.Count(got, disabledBlock) != 1 {
+		t.Fatalf("machine instructions were not rewritten for the disabled shell mode:\n%s", got)
+	}
+	manifest, _ := readManagedManifest(t, root)
+	wantDigest := mustInstructionBlockDigest(t, false, false, policy.ShellDisabled)
+	if manifest.AgentInstructions == nil || manifest.AgentInstructions.SHA256 != wantDigest {
+		t.Fatalf(
+			"machine instruction digest = %#v, want %s",
+			manifest.AgentInstructions,
+			wantDigest,
+		)
+	}
+
+	if _, err = Apply(narrowed); err != nil {
+		t.Fatalf("narrowed machine Apply() with an unchanged shell mode: %v", err)
+	}
+}
+
+// TestApplyRefusesShellModeChangeWithCarriedClaudeSettingsBeforeWriting covers
+// the Claude settings carried outside --agents: when they hold exactly what the
+// other shell mode generates, a narrowed init cannot rewrite them and refuses
+// before writing anything. Pointer-form instruction blocks are identical in both
+// shell modes, so the agent-instruction refusal stays silent and the settings
+// carry the mode change alone, with a consistent manifest.
+func TestApplyRefusesShellModeChangeWithCarriedClaudeSettingsBeforeWriting(t *testing.T) {
+	for _, testCase := range []struct {
+		name           string
+		from           policy.Shell
+		fromPermission ShellPermission
+		to             policy.Shell
+		toPermission   ShellPermission
+		refused        bool
+	}{
+		{
+			name:           "enabled ask to disabled",
+			from:           policy.ShellEnabled,
+			fromPermission: ShellPermissionAsk,
+			to:             policy.ShellDisabled,
+			refused:        true,
+		},
+		{
+			name:           "enabled allow to disabled",
+			from:           policy.ShellEnabled,
+			fromPermission: ShellPermissionAllow,
+			to:             policy.ShellDisabled,
+			refused:        true,
+		},
+		{
+			name:         "disabled to enabled ask",
+			from:         policy.ShellDisabled,
+			to:           policy.ShellEnabled,
+			toPermission: ShellPermissionAsk,
+			refused:      true,
+		},
+		{
+			name:         "disabled to enabled allow",
+			from:         policy.ShellDisabled,
+			to:           policy.ShellEnabled,
+			toPermission: ShellPermissionAllow,
+			refused:      true,
+		},
+		{
+			name:           "unchanged enabled",
+			from:           policy.ShellEnabled,
+			fromPermission: ShellPermissionAllow,
+			to:             policy.ShellEnabled,
+			toPermission:   ShellPermissionAllow,
+		},
+		{name: "unchanged disabled", from: policy.ShellDisabled, to: policy.ShellDisabled},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			dir := t.TempDir()
+			modes := testRunnerModes(t)
+			if _, err := Apply(Options{
+				Shell:               testCase.from,
+				InstructionsTarget:  InstructionsTargetWorkspace,
+				PointerInstructions: true,
+				ShellPermission:     testCase.fromPermission,
+				Dir:                 dir,
+				Agents:              []string{"claude", "codex"},
+				WriteMCPConfig:      true,
+				AIFamilies:          testAIFamilies(),
+				RunnerModes:         modes,
+				ClaudePermissions:   ClaudePermissionsYes,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			paths := []string{
+				filepath.Join(dir, "CLAUDE.md"),
+				filepath.Join(dir, "AGENTS.md"),
+				filepath.Join(dir, claudeSettings),
+				filepath.Join(dir, codexConfig),
+				resolvedTestPath(t, filepath.Join(dir, manifestFile)),
+				policy.Path(dir),
+			}
+			before := make(map[string][]byte, len(paths))
+			for _, path := range paths {
+				before[path] = readTestFile(t, path)
+			}
+
+			narrowed := Options{
+				Shell:               testCase.to,
+				InstructionsTarget:  InstructionsTargetWorkspace,
+				PointerInstructions: true,
+				ShellPermission:     testCase.toPermission,
+				Dir:                 dir,
+				Agents:              []string{"codex"},
+				WriteMCPConfig:      true,
+				AIFamilies:          testAIFamilies(),
+				RunnerModes:         modes,
+			}
+			_, err := Apply(narrowed)
+			if !testCase.refused {
+				if err != nil {
+					t.Fatalf("narrowed Apply() with an unchanged shell mode error = %v, want nil", err)
+				}
+				return
+			}
+			wantError := "cannot change shell mode with --agents codex: managed permission " +
+				"files outside the selection: " + claudeSettings +
+				"; re-run with --agents claude,codex"
+			if err == nil || err.Error() != wantError {
+				t.Fatalf("narrowed Apply() error = %v, want %q", err, wantError)
+			}
+			for path, want := range before {
+				if got := readTestFile(t, path); !bytes.Equal(got, want) {
+					t.Fatalf("refused shell mode change rewrote %s:\n%s", path, got)
+				}
+			}
+
+			every := narrowed
+			every.Agents = []string{"claude", "codex"}
+			every.ClaudePermissions = ClaudePermissionsYes
+			if _, err = Apply(every); err != nil {
+				t.Fatalf("Apply() with claude selected error = %v, want nil", err)
+			}
+			want, err := ClaudeManagedTools(testCase.to, testCase.toPermission)
+			if err != nil {
+				t.Fatal(err)
+			}
+			allow, ask := readClaudePermissions(t, claudeSettingsPath(t, dir))
+			if !slices.Equal(allow, want.Allow) || !slices.Equal(ask, want.Ask) {
+				t.Fatalf(
+					"Claude settings after the mode change: allow = %#v, ask = %#v; want %#v",
+					allow,
+					ask,
+					want,
+				)
+			}
+		})
+	}
+}
+
+// TestVerifyManagedSurfacesRegeneratesWithTheShellMode keeps verification on
+// the mode serve read from the policy: a workspace generated in one mode is
+// refused under the other, which is how a hand-edited policy shell is caught.
+func TestVerifyManagedSurfacesRegeneratesWithTheShellMode(t *testing.T) {
+	for _, shell := range testShellModes() {
+		t.Run(string(shell), func(t *testing.T) {
+			root := t.TempDir()
+			if _, err := Apply(Options{
+				Shell:              shell,
+				InstructionsTarget: InstructionsTargetWorkspace,
+				ShellPermission:    testShellPermission(shell),
+				Dir:                root,
+				Agents:             []string{"codex", "cursor"},
+				AIFamilies:         testAIFamilies(),
+				RunnerModes:        testRunnerModes(t),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := VerifyManagedSurfaces(root, shell); err != nil {
+				t.Fatalf("VerifyManagedSurfaces(%s) after an init in that mode: %v", shell, err)
+			}
+			other := policy.ShellDisabled
+			if shell == policy.ShellDisabled {
+				other = policy.ShellEnabled
+			}
+			_, err := VerifyManagedSurfaces(root, other)
+			if err == nil ||
+				!strings.Contains(err.Error(), "generated configuration changed") ||
+				!strings.Contains(err.Error(), wantManagedManifestRecovery(root)) {
+				t.Fatalf(
+					"VerifyManagedSurfaces(%s) error = %v, want a rerun-init refusal",
+					other,
+					err,
+				)
+			}
+			if _, err = VerifyManagedSurfaces(root, ""); err == nil ||
+				!strings.Contains(err.Error(), "validate shell mode") {
+				t.Fatalf("VerifyManagedSurfaces(\"\") error = %v, want a shell-mode refusal", err)
+			}
+		})
+	}
+}
+
+// TestVerifyManagedSurfacesRegeneratesPermissionSurfacesWithTheShellMode keeps
+// one permission surface in the manifest at a time and drops the recorded ask,
+// which an omitted shell permission means anyway, so the mode the surface was
+// generated under is all that verification can catch: each is accepted under its
+// own mode and refused under the other.
+func TestVerifyManagedSurfacesRegeneratesPermissionSurfacesWithTheShellMode(t *testing.T) {
+	for _, shell := range testShellModes() {
+		for _, kind := range []string{manifestKindClaudeSettings, manifestKindCodexConfig} {
+			t.Run(string(shell)+"/"+kind, func(t *testing.T) {
+				root := t.TempDir()
+				if _, err := Apply(Options{
+					Shell:              shell,
+					InstructionsTarget: InstructionsTargetWorkspace,
+					ShellPermission:    testShellPermission(shell),
+					Dir:                root,
+					Agents:             []string{"claude", "codex"},
+					WriteMCPConfig:     true,
+					AIFamilies:         testAIFamilies(),
+					RunnerModes:        testRunnerModes(t),
+					ClaudePermissions:  ClaudePermissionsYes,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				manifest, _ := readManagedManifest(t, root)
+				var kept []manifestSurface
+				for _, surface := range manifest.Surfaces {
+					if surface.Kind == kind {
+						kept = append(kept, surface)
+					}
+				}
+				if len(kept) != 1 {
+					t.Fatalf("manifest surfaces of kind %s = %#v, want one", kind, kept)
+				}
+				manifest.Surfaces = kept
+				manifest.AgentInstructions = nil
+				manifest.ShellPermission = ""
+				writeJSONFile(t, filepath.Join(root, manifestFile), manifest)
+
+				if _, err := VerifyManagedSurfaces(root, shell); err != nil {
+					t.Fatalf("VerifyManagedSurfaces(%s) error = %v, want nil", shell, err)
+				}
+				other := policy.ShellDisabled
+				if shell == policy.ShellDisabled {
+					other = policy.ShellEnabled
+				}
+				wantPath := resolvedTestPath(t, filepath.Join(root, filepath.FromSlash(kept[0].Path)))
+				_, err := VerifyManagedSurfaces(root, other)
+				if err == nil ||
+					!strings.Contains(
+						err.Error(),
+						"generated configuration changed since it was written for "+wantPath,
+					) ||
+					!strings.Contains(err.Error(), wantManagedManifestRecovery(root)) {
+					t.Fatalf(
+						"VerifyManagedSurfaces(%s) error = %v, want a rerun-init refusal for %s",
+						other,
+						err,
+						wantPath,
+					)
+				}
+			})
+		}
+	}
+}
+
+// TestVerifyManagedSurfacesRefusesShellPermissionUnderDisabledShell refuses a
+// manifest that records a shell permission while the policy is disabled: only
+// the enabled mode writes one, so the workspace was generated for the other mode.
+func TestVerifyManagedSurfacesRefusesShellPermissionUnderDisabledShell(t *testing.T) {
+	for _, permission := range []ShellPermission{ShellPermissionAsk, ShellPermissionAllow} {
+		t.Run(string(permission), func(t *testing.T) {
+			root := t.TempDir()
+			if _, err := Apply(Options{
+				Shell:              policy.ShellDisabled,
+				InstructionsTarget: InstructionsTargetWorkspace,
+				Dir:                root,
+				Agents:             []string{"claude", "codex"},
+				WriteMCPConfig:     true,
+				AIFamilies:         testAIFamilies(),
+				RunnerModes:        testRunnerModes(t),
+				ClaudePermissions:  ClaudePermissionsYes,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := VerifyManagedSurfaces(root, policy.ShellDisabled); err != nil {
+				t.Fatalf("VerifyManagedSurfaces() before the edit error = %v, want nil", err)
+			}
+			manifest, _ := readManagedManifest(t, root)
+			manifest.ShellPermission = string(permission)
+			writeJSONFile(t, filepath.Join(root, manifestFile), manifest)
+
+			_, err := VerifyManagedSurfaces(root, policy.ShellDisabled)
+			manifestPath := filepath.Join(root, manifestFile)
+			if err == nil ||
+				!strings.Contains(
+					err.Error(),
+					"generated configuration changed since it was written for "+manifestPath,
+				) ||
+				!strings.Contains(err.Error(), wantManagedManifestRecovery(root)) {
+				t.Fatalf(
+					"VerifyManagedSurfaces() error = %v, want a rerun-init refusal for %s",
+					err,
+					manifestPath,
+				)
+			}
+		})
+	}
+}
+
 func TestApplyDoesNotResolveCarriedClaudeSettingsForDeselectedAgent(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("creating symlinks requires privileges on Windows")
@@ -383,6 +878,7 @@ func TestApplyDoesNotResolveCarriedClaudeSettingsForDeselectedAgent(t *testing.T
 	}
 	modes := testRunnerModes(t)
 	if _, err = Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -402,6 +898,7 @@ func TestApplyDoesNotResolveCarriedClaudeSettingsForDeselectedAgent(t *testing.T
 	}
 
 	result, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -441,6 +938,7 @@ func TestApplyRejectsShellPermissionChangeWithExcludedRecordedSurface(t *testing
 			dir := t.TempDir()
 			modes := testRunnerModes(t)
 			if _, err := Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				ShellPermission:    ShellPermissionAllow,
 				Dir:                dir,
@@ -461,6 +959,7 @@ func TestApplyRejectsShellPermissionChangeWithExcludedRecordedSurface(t *testing
 			}
 
 			_, err = Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				ShellPermission:    testCase.target,
 				Dir:                dir,
@@ -514,6 +1013,7 @@ func TestApplyRefusesAManifestItCannotDecode(t *testing.T) {
 	dir := t.TempDir()
 	modes := testRunnerModes(t)
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAllow,
 		Dir:                dir,
@@ -546,6 +1046,7 @@ func TestApplyRefusesAManifestItCannotDecode(t *testing.T) {
 	}
 
 	_, err = Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -573,6 +1074,7 @@ func TestApplyRejectsShellPermissionChangeAfterNarrowCarryForward(t *testing.T) 
 	modes := testRunnerModes(t)
 	confirmed := false
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAllow,
 		Dir:                dir,
@@ -602,6 +1104,7 @@ func TestApplyRejectsShellPermissionChangeAfterNarrowCarryForward(t *testing.T) 
 	}
 
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAllow,
 		Dir:                dir,
@@ -625,6 +1128,7 @@ func TestApplyRejectsShellPermissionChangeAfterNarrowCarryForward(t *testing.T) 
 	}
 
 	_, err = Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -658,6 +1162,7 @@ func TestApplyShellPermissionGuardTreatsMissingRecordedValueAsAsk(t *testing.T) 
 	dir := t.TempDir()
 	modes := testRunnerModes(t)
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -673,6 +1178,7 @@ func TestApplyShellPermissionGuardTreatsMissingRecordedValueAsAsk(t *testing.T) 
 	writeJSONFile(t, filepath.Join(dir, manifestFile), manifest)
 
 	_, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAllow,
 		Dir:                dir,
@@ -690,6 +1196,7 @@ func TestApplyChangesShellPermissionWhileRemovingCodexConfig(t *testing.T) {
 	dir := t.TempDir()
 	modes := testRunnerModes(t)
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAllow,
 		Dir:                dir,
@@ -702,6 +1209,7 @@ func TestApplyChangesShellPermissionWhileRemovingCodexConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -735,6 +1243,7 @@ func TestApplyCarriesShellPermissionAcrossSurfaceFreeRun(t *testing.T) {
 	dir := t.TempDir()
 	modes := testRunnerModes(t)
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAllow,
 		Dir:                dir,
@@ -752,6 +1261,7 @@ func TestApplyCarriesShellPermissionAcrossSurfaceFreeRun(t *testing.T) {
 	}
 
 	surfaceFreeOptions := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		Dir:                dir,
 		Agents:             []string{"codex"},
@@ -798,6 +1308,7 @@ func TestApplyCarriesShellPermissionAcrossSurfaceFreeRun(t *testing.T) {
 	}
 
 	_, err = Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -826,6 +1337,7 @@ func TestApplyWriteMCPConfigFalseOmitsConfigSurfaces(t *testing.T) {
 	dir := t.TempDir()
 	modes := testRunnerModes(t)
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir, Agents: []string{"codex"}, WriteMCPConfig: true, RunnerModes: modes,
@@ -834,6 +1346,7 @@ func TestApplyWriteMCPConfigFalseOmitsConfigSurfaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		Dir:                dir, Agents: []string{"codex"}, WriteMCPConfig: false, RunnerModes: modes,
 		AIFamilies: testAIFamilies(),
@@ -861,6 +1374,7 @@ func TestApplyWriteMCPConfigFalseOmitsConfigSurfaces(t *testing.T) {
 func TestManifestHashesIgnoreForeignJSONContent(t *testing.T) {
 	dir := t.TempDir()
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,
@@ -928,6 +1442,7 @@ func TestManifestHashNormalizesCRLFManagedBlock(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := Apply(Options{
+			Shell:              policy.ShellEnabled,
 			InstructionsTarget: InstructionsTargetWorkspace,
 			ShellPermission:    ShellPermissionAsk,
 			Dir:                dir, Agents: []string{"codex"}, RunnerModes: testRunnerModes(t),
@@ -962,6 +1477,7 @@ func TestManifestOmitsRemovedOrDeclinedClaudePermissions(t *testing.T) {
 			dir := t.TempDir()
 			modes := testRunnerModes(t)
 			if _, err := Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				ShellPermission:    ShellPermissionAsk,
 				Dir:                dir, Agents: []string{"claude"}, RunnerModes: modes,
@@ -971,6 +1487,7 @@ func TestManifestOmitsRemovedOrDeclinedClaudePermissions(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, err := Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				ShellPermission:    ShellPermissionAsk,
 				Dir:                dir, Agents: []string{"claude"}, RunnerModes: modes,
@@ -1004,6 +1521,7 @@ func TestManifestReleaseIsContextOnly(t *testing.T) {
 
 	dir := t.TempDir()
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir, Agents: []string{"codex"}, RunnerModes: testRunnerModes(t),
@@ -1165,6 +1683,7 @@ func writeJSONFile(t *testing.T, path string, value any) {
 func TestManifestPrecedesPolicyInResultOrder(t *testing.T) {
 	dir := t.TempDir()
 	result, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir, Agents: []string{"codex"}, RunnerModes: testRunnerModes(t),
@@ -1196,6 +1715,7 @@ func TestApplyUsesResolvedManagedManifestPath(t *testing.T) {
 	}
 
 	options := Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir, Agents: []string{"codex"}, RunnerModes: testRunnerModes(t),
@@ -1223,7 +1743,8 @@ func TestApplyUsesResolvedManagedManifestPath(t *testing.T) {
 		t.Fatalf("Apply() paths = %#v, want resolved guide %s", result.Paths, resolvedGuide)
 	}
 	guide, readErr := os.ReadFile(resolvedGuide)
-	if readErr != nil || string(guide) != promptText+"\n" {
+	wantGuide := mustShellModeText(t, promptText, policy.ShellEnabled) + "\n"
+	if readErr != nil || string(guide) != wantGuide {
 		t.Fatalf("resolved guide = %q, %v, want promptText plus newline", guide, readErr)
 	}
 
@@ -1292,6 +1813,7 @@ func TestReadRecordedBetaTestRejectsUnsupportedSchemaAsUnrecognized(t *testing.T
 func TestReadRecordedBetaTestReturnsHealthyBetaMode(t *testing.T) {
 	root := t.TempDir()
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                root,
@@ -1445,7 +1967,7 @@ func TestReadRecordedAIFamiliesDoesNotRecognizeTheSingleFamilyManifest(t *testin
 			err,
 		)
 	}
-	_, err = VerifyManagedSurfaces(root)
+	_, err = VerifyManagedSurfaces(root, policy.ShellEnabled)
 	if err == nil || !strings.Contains(err.Error(), "is unusable: no AI families are recorded") ||
 		!strings.Contains(err.Error(), wantManagedManifestRecovery(root)) {
 		t.Fatalf("VerifyManagedSurfaces() error = %v, want unusable manifest and recovery", err)
@@ -1530,6 +2052,7 @@ func TestReadRecordedAIFamiliesSeparatesUnrecognizedListsFromUnusableManifests(t
 func TestApplyRefusesAnEmptyAIFamilySelection(t *testing.T) {
 	root := t.TempDir()
 	_, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                root,
@@ -1577,6 +2100,7 @@ func TestApplyRecordsEachAIFamilyInTheConfigurationItsClientReads(t *testing.T) 
 		t.Run(testCase.name, func(t *testing.T) {
 			root := t.TempDir()
 			if _, err := Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				ShellPermission:    ShellPermissionAsk,
 				Dir:                root,
@@ -1617,7 +2141,7 @@ func TestApplyRecordsEachAIFamilyInTheConfigurationItsClientReads(t *testing.T) 
 					wantRecorded,
 				)
 			}
-			if _, err = VerifyManagedSurfaces(root); err != nil {
+			if _, err = VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 				t.Fatalf("VerifyManagedSurfaces() error = %v, want nil", err)
 			}
 		})
@@ -1630,7 +2154,7 @@ func TestVerifyManagedSurfacesRejectsUnknownAIFamily(t *testing.T) {
 	manifest.AIFamilies = aiprofile.Selection{"gemini"}
 	writeJSONFile(t, filepath.Join(root, manifestFile), manifest)
 
-	_, err := VerifyManagedSurfaces(root)
+	_, err := VerifyManagedSurfaces(root, policy.ShellEnabled)
 	if err == nil || !strings.Contains(err.Error(), `unsupported AI family "gemini"`) ||
 		!strings.Contains(err.Error(), wantManagedManifestRecovery(root)) {
 		t.Fatalf(
@@ -1647,6 +2171,7 @@ func TestVerifyManagedSurfacesRejectsUnknownAIFamily(t *testing.T) {
 func TestVerifyManagedSurfacesAcceptsAndRejectsBetaBlock(t *testing.T) {
 	root := t.TempDir()
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                root,
@@ -1657,7 +2182,7 @@ func TestVerifyManagedSurfacesAcceptsAndRejectsBetaBlock(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	managedSurfaces, err := VerifyManagedSurfaces(root)
+	managedSurfaces, err := VerifyManagedSurfaces(root, policy.ShellEnabled)
 	if err != nil {
 		t.Fatalf("VerifyManagedSurfaces() error = %v, want nil", err)
 	}
@@ -1679,7 +2204,7 @@ func TestVerifyManagedSurfacesAcceptsAndRejectsBetaBlock(t *testing.T) {
 	if err := os.WriteFile(path, []byte(edited), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := VerifyManagedSurfaces(root); err == nil ||
+	if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err == nil ||
 		!strings.Contains(err.Error(), "was edited") {
 		t.Fatalf("VerifyManagedSurfaces() error = %v, want edited beta block error", err)
 	}
@@ -1688,6 +2213,7 @@ func TestVerifyManagedSurfacesAcceptsAndRejectsBetaBlock(t *testing.T) {
 func TestVerifyManagedSurfacesAcceptsPointerBlockAndRejectsFlippedMode(t *testing.T) {
 	root := t.TempDir()
 	if _, err := Apply(Options{
+		Shell:               policy.ShellEnabled,
 		ShellPermission:     ShellPermissionAsk,
 		Dir:                 root,
 		Agents:              []string{"codex"},
@@ -1704,7 +2230,7 @@ func TestVerifyManagedSurfacesAcceptsPointerBlockAndRejectsFlippedMode(t *testin
 		!bytes.Contains(manifestBytes, []byte(`"instructions_pointer": true`)) {
 		t.Fatalf("pointer manifest did not record its mode:\n%s", manifestBytes)
 	}
-	if _, err := VerifyManagedSurfaces(root); err != nil {
+	if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 		t.Fatalf("VerifyManagedSurfaces() rejected pointer workspace: %v", err)
 	}
 	path := filepath.Join(root, "AGENTS.md")
@@ -1712,14 +2238,14 @@ func TestVerifyManagedSurfacesAcceptsPointerBlockAndRejectsFlippedMode(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), canonicalBlock(true, true)) ||
+	if !strings.Contains(string(data), mustCanonicalBlock(t, true, true, policy.ShellEnabled)) ||
 		strings.Contains(string(data), betaTestManagedBlockText) {
 		t.Fatalf("pointer workspace instruction block is not canonical:\n%s", data)
 	}
 
 	manifest.InstructionsPointer = false
 	writeJSONFile(t, filepath.Join(root, manifestFile), manifest)
-	if _, err := VerifyManagedSurfaces(root); err == nil ||
+	if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err == nil ||
 		!strings.Contains(err.Error(), "generated configuration changed since it was written") {
 		t.Fatalf("VerifyManagedSurfaces() error = %v, want flipped-mode refusal", err)
 	}
@@ -1728,6 +2254,7 @@ func TestVerifyManagedSurfacesAcceptsPointerBlockAndRejectsFlippedMode(t *testin
 func TestVerifyManagedSurfacesRejectsRemovedBetaTestFromPointerManifest(t *testing.T) {
 	root := t.TempDir()
 	if _, err := Apply(Options{
+		Shell:               policy.ShellEnabled,
 		ShellPermission:     ShellPermissionAsk,
 		Dir:                 root,
 		Agents:              []string{"codex"},
@@ -1751,7 +2278,7 @@ func TestVerifyManagedSurfacesRejectsRemovedBetaTestFromPointerManifest(t *testi
 		t.Fatalf("tampered pointer manifest still contains beta_test:\n%s", manifestBytes)
 	}
 
-	if _, err := VerifyManagedSurfaces(root); err == nil ||
+	if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err == nil ||
 		!strings.Contains(err.Error(), "generated configuration changed since it was written") {
 		t.Fatalf("VerifyManagedSurfaces() error = %v, want removed-beta refusal", err)
 	}
@@ -1775,6 +2302,7 @@ func TestVerifyManagedSurfacesRejectsSwitchedCanonicalBlocks(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
 			if _, err := Apply(Options{
+				Shell:              policy.ShellEnabled,
 				InstructionsTarget: InstructionsTargetWorkspace,
 				ShellPermission:    ShellPermissionAsk,
 				Dir:                root,
@@ -1785,7 +2313,7 @@ func TestVerifyManagedSurfacesRejectsSwitchedCanonicalBlocks(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			managedSurfaces, err := VerifyManagedSurfaces(root)
+			managedSurfaces, err := VerifyManagedSurfaces(root, policy.ShellEnabled)
 			if err != nil {
 				t.Fatalf("VerifyManagedSurfaces() error = %v, want nil", err)
 			}
@@ -1797,10 +2325,11 @@ func TestVerifyManagedSurfacesRejectsSwitchedCanonicalBlocks(t *testing.T) {
 				)
 			}
 			path := filepath.Join(root, "AGENTS.md")
-			if err := os.WriteFile(path, []byte(canonicalBlock(!test.betaTest, false)), 0o600); err != nil {
+			block := mustCanonicalBlock(t, !test.betaTest, false, policy.ShellEnabled)
+			if err := os.WriteFile(path, []byte(block), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := VerifyManagedSurfaces(root); err == nil ||
+			if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err == nil ||
 				!strings.Contains(err.Error(), "was edited") {
 				t.Fatalf("VerifyManagedSurfaces() error = %v, want edited block error", err)
 			}
@@ -1811,7 +2340,7 @@ func TestVerifyManagedSurfacesRejectsSwitchedCanonicalBlocks(t *testing.T) {
 func TestVerifyManagedSurfacesAcceptsFreshWorkspaceAndNoManifest(t *testing.T) {
 	t.Run("fresh workspace", func(t *testing.T) {
 		root := applyVerificationWorkspace(t)
-		managedSurfaces, err := VerifyManagedSurfaces(root)
+		managedSurfaces, err := VerifyManagedSurfaces(root, policy.ShellEnabled)
 		if err != nil {
 			t.Fatalf("VerifyManagedSurfaces() error = %v, want nil", err)
 		}
@@ -1824,12 +2353,12 @@ func TestVerifyManagedSurfacesAcceptsFreshWorkspaceAndNoManifest(t *testing.T) {
 		root := t.TempDir()
 		if err := os.WriteFile(
 			filepath.Join(root, "AGENTS.md"),
-			[]byte("# Local\n\n"+canonicalBlock(false, false)),
+			[]byte("# Local\n\n"+mustCanonicalBlock(t, false, false, policy.ShellEnabled)),
 			0o600,
 		); err != nil {
 			t.Fatal(err)
 		}
-		managedSurfaces, err := VerifyManagedSurfaces(root)
+		managedSurfaces, err := VerifyManagedSurfaces(root, policy.ShellEnabled)
 		if err != nil {
 			t.Fatalf("VerifyManagedSurfaces() error = %v, want nil", err)
 		}
@@ -1851,7 +2380,7 @@ func TestVerifyManagedSurfacesTreatsManifestWithoutBetaTestAsPlain(t *testing.T)
 	}
 	writeJSONFile(t, filepath.Join(root, manifestFile), legacyDocument)
 
-	managedSurfaces, err := VerifyManagedSurfaces(root)
+	managedSurfaces, err := VerifyManagedSurfaces(root, policy.ShellEnabled)
 	if err != nil {
 		t.Fatalf("VerifyManagedSurfaces() error = %v, want nil", err)
 	}
@@ -1867,7 +2396,7 @@ func TestVerifyManagedSurfacesTreatsAbsentInstructionsPointerAsFull(t *testing.T
 		bytes.Contains(manifestBytes, []byte("\"instructions_pointer\"")) {
 		t.Fatalf("full workspace unexpectedly recorded pointer mode:\n%s", manifestBytes)
 	}
-	if _, err := VerifyManagedSurfaces(root); err != nil {
+	if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 		t.Fatalf("VerifyManagedSurfaces() rejected absent pointer field as non-full: %v", err)
 	}
 }
@@ -1881,6 +2410,7 @@ func TestVerifyManagedSurfacesUsesRecordedShellPermission(t *testing.T) {
 			t.Run(surface+"/"+string(shellPermission), func(t *testing.T) {
 				root := t.TempDir()
 				options := Options{
+					Shell:              policy.ShellEnabled,
 					InstructionsTarget: InstructionsTargetWorkspace,
 					ShellPermission:    shellPermission,
 					Dir:                root,
@@ -1904,7 +2434,7 @@ func TestVerifyManagedSurfacesUsesRecordedShellPermission(t *testing.T) {
 						shellPermission,
 					)
 				}
-				if _, err := VerifyManagedSurfaces(root); err != nil {
+				if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 					t.Fatalf("VerifyManagedSurfaces() error = %v, want nil", err)
 				}
 			})
@@ -1925,7 +2455,7 @@ func TestVerifyManagedSurfacesTreatsManifestWithoutShellPermissionAsAsk(t *testi
 	}
 	writeJSONFile(t, filepath.Join(root, manifestFile), legacyDocument)
 
-	if _, err := VerifyManagedSurfaces(root); err != nil {
+	if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 		t.Fatalf("VerifyManagedSurfaces() legacy ask error = %v, want nil", err)
 	}
 }
@@ -1939,6 +2469,7 @@ func TestVerifyManagedSurfacesRejectsShellPermissionDisagreement(t *testing.T) {
 			t.Run(surface+"/"+string(shellPermission), func(t *testing.T) {
 				root := t.TempDir()
 				options := Options{
+					Shell:              policy.ShellEnabled,
 					InstructionsTarget: InstructionsTargetWorkspace,
 					ShellPermission:    shellPermission,
 					Dir:                root,
@@ -1964,7 +2495,7 @@ func TestVerifyManagedSurfacesRejectsShellPermissionDisagreement(t *testing.T) {
 				}
 				writeJSONFile(t, filepath.Join(root, manifestFile), manifest)
 
-				_, err := VerifyManagedSurfaces(root)
+				_, err := VerifyManagedSurfaces(root, policy.ShellEnabled)
 				wantPath := resolvedTestPath(t, filepath.Join(root, wantRelativePath))
 				if err == nil ||
 					!strings.Contains(
@@ -1989,7 +2520,7 @@ func TestVerifyManagedSurfacesRejectsUnknownShellPermission(t *testing.T) {
 	manifest.ShellPermission = "sometimes"
 	writeJSONFile(t, filepath.Join(root, manifestFile), manifest)
 
-	_, err := VerifyManagedSurfaces(root)
+	_, err := VerifyManagedSurfaces(root, policy.ShellEnabled)
 	if err == nil ||
 		!strings.Contains(err.Error(), "unsupported shell permission") ||
 		!strings.Contains(err.Error(), wantManagedManifestRecovery(root)) {
@@ -2018,7 +2549,7 @@ func TestVerifyManagedSurfacesAcceptsManifestWithoutAgentGuide(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	managedSurfaces, err := VerifyManagedSurfaces(root)
+	managedSurfaces, err := VerifyManagedSurfaces(root, policy.ShellEnabled)
 	if err != nil {
 		t.Fatalf("VerifyManagedSurfaces() rejected pre-guide manifest: %v", err)
 	}
@@ -2037,7 +2568,7 @@ func TestVerifyManagedSurfacesRequiresAgentGuideAtCanonicalPath(t *testing.T) {
 		manifest.Surfaces[index].Path = ".just-mcp-work/other-guide.md"
 		if err := os.WriteFile(
 			filepath.Join(root, filepath.FromSlash(manifest.Surfaces[index].Path)),
-			[]byte(promptText+"\n"),
+			[]byte(mustShellModeText(t, promptText, policy.ShellEnabled)+"\n"),
 			0o600,
 		); err != nil {
 			t.Fatal(err)
@@ -2046,7 +2577,7 @@ func TestVerifyManagedSurfacesRequiresAgentGuideAtCanonicalPath(t *testing.T) {
 	}
 	writeJSONFile(t, filepath.Join(root, manifestFile), manifest)
 
-	managedSurfaces, err := VerifyManagedSurfaces(root)
+	managedSurfaces, err := VerifyManagedSurfaces(root, policy.ShellEnabled)
 	if err != nil {
 		t.Fatalf("VerifyManagedSurfaces() error = %v, want nil", err)
 	}
@@ -2058,6 +2589,7 @@ func TestVerifyManagedSurfacesRequiresAgentGuideAtCanonicalPath(t *testing.T) {
 func TestVerifyManagedSurfacesRejectsRecordedBetaModeWithPlainBlock(t *testing.T) {
 	root := t.TempDir()
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                root,
@@ -2072,7 +2604,7 @@ func TestVerifyManagedSurfacesRejectsRecordedBetaModeWithPlainBlock(t *testing.T
 	if !manifest.BetaTest {
 		t.Fatal("manifest beta test = false, want true")
 	}
-	plainBlock := []byte(canonicalBlock(false, false))
+	plainBlock := []byte(mustCanonicalBlock(t, false, false, policy.ShellEnabled))
 	path := filepath.Join(root, "AGENTS.md")
 	if err := os.WriteFile(path, plainBlock, 0o600); err != nil {
 		t.Fatal(err)
@@ -2089,7 +2621,7 @@ func TestVerifyManagedSurfacesRejectsRecordedBetaModeWithPlainBlock(t *testing.T
 	}
 	writeJSONFile(t, filepath.Join(root, manifestFile), manifest)
 
-	_, err := VerifyManagedSurfaces(root)
+	_, err := VerifyManagedSurfaces(root, policy.ShellEnabled)
 	wantPath := resolvedTestPath(t, path)
 	if err == nil ||
 		!strings.Contains(err.Error(), "generated configuration changed since it was written") ||
@@ -2145,7 +2677,8 @@ func TestVerifyManagedSurfacesRejectsUntrustedManifestPaths(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			root := applyVerificationWorkspace(t)
 			outside := filepath.Join(t.TempDir(), "outside.md")
-			if err := os.WriteFile(outside, []byte(canonicalBlock(false, false)), 0o600); err != nil {
+			block := mustCanonicalBlock(t, false, false, policy.ShellEnabled)
+			if err := os.WriteFile(outside, []byte(block), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			manifest, _ := readManagedManifest(t, root)
@@ -2154,7 +2687,7 @@ func TestVerifyManagedSurfacesRejectsUntrustedManifestPaths(t *testing.T) {
 			manifest.Surfaces = []manifestSurface{surface}
 			writeJSONFile(t, filepath.Join(root, manifestFile), manifest)
 
-			_, err := VerifyManagedSurfaces(root)
+			_, err := VerifyManagedSurfaces(root, policy.ShellEnabled)
 			manifestPath := filepath.Join(root, manifestFile)
 			wantRecovery := wantManagedManifestRecovery(root)
 			if err == nil ||
@@ -2189,10 +2722,11 @@ func TestVerifyManagedSurfacesRejectsEditedMissingAndDeletedContent(t *testing.T
 				if err != nil {
 					t.Fatal(err)
 				}
+				block := mustShellModeText(t, managedBlockText, policy.ShellEnabled)
 				edited := strings.Replace(
 					string(data),
-					managedBlockText,
-					managedBlockText+"\nlocal edit inside managed block",
+					block,
+					block+"\nlocal edit inside managed block",
 					1,
 				)
 				// #nosec G703 -- path is created in this test's temporary directory.
@@ -2340,7 +2874,7 @@ func TestVerifyManagedSurfacesRejectsEditedMissingAndDeletedContent(t *testing.T
 		t.Run(test.name, func(t *testing.T) {
 			root := applyVerificationWorkspace(t)
 			test.change(t, root)
-			_, err := VerifyManagedSurfaces(root)
+			_, err := VerifyManagedSurfaces(root, policy.ShellEnabled)
 			wantPath := resolvedTestPath(
 				t,
 				filepath.Join(root, filepath.FromSlash(test.relativePath)),
@@ -2380,11 +2914,12 @@ func TestVerifyManagedSurfacesAcceptsManagedBlockWithoutFinalNewline(t *testing.
 	if writeErr := os.WriteFile(path, withoutFinalNewline, 0o600); writeErr != nil {
 		t.Fatal(writeErr)
 	}
-	if _, verifyErr := VerifyManagedSurfaces(root); verifyErr != nil {
+	if _, verifyErr := VerifyManagedSurfaces(root, policy.ShellEnabled); verifyErr != nil {
 		t.Fatalf("VerifyManagedSurfaces() error = %v, want nil", verifyErr)
 	}
 
 	result, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                root,
@@ -2455,7 +2990,7 @@ func TestVerifyManagedSurfacesRejectsChangesInsideOwnedJSONEntries(t *testing.T)
 				filepath.Join(root, filepath.FromSlash(test.relativePath)),
 			)
 			test.change(t, root, path)
-			_, err := VerifyManagedSurfaces(root)
+			_, err := VerifyManagedSurfaces(root, policy.ShellEnabled)
 			if err == nil ||
 				!strings.Contains(err.Error(), "managed configuration in "+path+" was edited") ||
 				!strings.Contains(err.Error(), "keep your own entries separate") {
@@ -2496,7 +3031,8 @@ func TestVerifyManagedSurfacesReportsMalformedManagedConfiguration(t *testing.T)
 				if err != nil {
 					t.Fatal(err)
 				}
-				data = append(data, []byte(canonicalBlock(false, false))...)
+				block := mustCanonicalBlock(t, false, false, policy.ShellEnabled)
+				data = append(data, []byte(block)...)
 				// #nosec G703 -- path is a fixed config path under the test's temporary root.
 				if err := os.WriteFile(path, data, 0o600); err != nil {
 					t.Fatal(err)
@@ -2513,7 +3049,7 @@ func TestVerifyManagedSurfacesReportsMalformedManagedConfiguration(t *testing.T)
 				filepath.Join(root, filepath.FromSlash(test.relativePath)),
 			)
 			test.change(t, path)
-			_, err := VerifyManagedSurfaces(root)
+			_, err := VerifyManagedSurfaces(root, policy.ShellEnabled)
 			wantRecovery := wantManagedManifestRecovery(root)
 			if err == nil ||
 				!strings.Contains(err.Error(), "managed configuration in "+path+" is malformed") ||
@@ -2536,7 +3072,7 @@ func TestVerifyManagedSurfacesRejectsChangedGeneratedConfigurationOnce(t *testin
 	manifest.Surfaces[0].SHA256 = strings.Repeat("0", 64)
 	writeJSONFile(t, filepath.Join(root, manifestFile), manifest)
 
-	_, err := VerifyManagedSurfaces(root)
+	_, err := VerifyManagedSurfaces(root, policy.ShellEnabled)
 	wantPath := resolvedTestPath(
 		t,
 		filepath.Join(root, filepath.FromSlash(manifest.Surfaces[0].Path)),
@@ -2574,7 +3110,7 @@ func TestVerifyManagedSurfacesAcceptsCRLFWorkspace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := VerifyManagedSurfaces(root); err != nil {
+	if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 		t.Fatalf("VerifyManagedSurfaces() CRLF error = %v, want nil", err)
 	}
 }
@@ -2604,7 +3140,7 @@ func TestVerifyManagedSurfacesRejectsUnreadableAndTooNewManifest(t *testing.T) {
 			if err := os.WriteFile(path, test.manifest, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			_, err := VerifyManagedSurfaces(root)
+			_, err := VerifyManagedSurfaces(root, policy.ShellEnabled)
 			wantRecovery := wantManagedManifestRecovery(root)
 			if err == nil ||
 				!strings.Contains(err.Error(), path) ||
@@ -2625,7 +3161,7 @@ func TestVerifyManagedSurfacesTreatsReleaseAsContextOnly(t *testing.T) {
 	manifest, _ := readManagedManifest(t, root)
 	manifest.Release = "a different release"
 	writeJSONFile(t, filepath.Join(root, manifestFile), manifest)
-	if _, err := VerifyManagedSurfaces(root); err != nil {
+	if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 		t.Fatalf("VerifyManagedSurfaces() compared releases: %v", err)
 	}
 }
@@ -2646,7 +3182,7 @@ func TestVerifyManagedSurfacesAcceptsUpgradeWithUnchangedInstructions(t *testing
 	if upgraded := version.Current().Display(); recorded.Release == upgraded {
 		t.Fatalf("release stayed %q, so the upgrade is invisible to the check", upgraded)
 	}
-	if _, err := VerifyManagedSurfaces(root); err != nil {
+	if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 		t.Fatalf("VerifyManagedSurfaces() demanded init after a silent upgrade: %v", err)
 	}
 }
@@ -2664,23 +3200,29 @@ func TestPlanManifestRecordsInstructionBlockDigest(t *testing.T) {
 	}
 
 	manifest, _ := readManagedManifest(t, root)
+	digest := func(betaTest bool, pointerInstructions bool) string {
+		return mustInstructionBlockDigest(t, betaTest, pointerInstructions, policy.ShellEnabled)
+	}
 	if manifest.AgentInstructions == nil ||
-		manifest.AgentInstructions.SHA256 != instructionBlockDigest(false, false) {
+		manifest.AgentInstructions.SHA256 != digest(false, false) {
 		t.Fatalf(
 			"agent_instructions = %#v, want the plain block digest",
 			manifest.AgentInstructions,
 		)
 	}
-	if instructionBlockDigest(true, false) == instructionBlockDigest(false, false) {
+	if digest(true, false) == digest(false, false) {
 		t.Fatal("beta guidance is outside the hashed block, so the digest cannot see it")
 	}
 	// A machine target records no instruction surface, so this digest is also the
 	// only thing that would catch the block mode changing under it.
-	if instructionBlockDigest(false, true) == instructionBlockDigest(false, false) {
+	if digest(false, true) == digest(false, false) {
 		t.Fatal("the instruction-block mode is outside the hashed block")
 	}
-	if instructionBlockDigest(true, true) == instructionBlockDigest(false, true) {
+	if digest(true, true) == digest(false, true) {
 		t.Fatal("beta guidance is outside the hashed pointer block")
+	}
+	if mustInstructionBlockDigest(t, false, false, policy.ShellDisabled) == digest(false, false) {
+		t.Fatal("the shell mode is outside the hashed block")
 	}
 	// The digest exists because a machine target records no instruction surface.
 	for _, surface := range manifest.Surfaces {
@@ -2691,28 +3233,35 @@ func TestPlanManifestRecordsInstructionBlockDigest(t *testing.T) {
 }
 
 func TestVerifyManagedSurfacesChecksMachineInstructionBlock(t *testing.T) {
-	root := t.TempDir()
-	setTestHome(t)
-	if _, err := Apply(instructionTargetTestOptions(
-		t,
-		root,
-		InstructionsTargetMachine,
-		[]string{"claude", "codex"},
-	)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := VerifyManagedSurfaces(root); err != nil {
-		t.Fatalf("VerifyManagedSurfaces() on an unchanged machine workspace: %v", err)
-	}
+	for _, shell := range testShellModes() {
+		t.Run(string(shell), func(t *testing.T) {
+			root := t.TempDir()
+			setTestHome(t)
+			options := instructionTargetTestOptions(
+				t,
+				root,
+				InstructionsTargetMachine,
+				[]string{"claude", "codex"},
+			)
+			options.Shell = shell
+			options.ShellPermission = testShellPermission(shell)
+			if _, err := Apply(options); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := VerifyManagedSurfaces(root, shell); err != nil {
+				t.Fatalf("VerifyManagedSurfaces() on an unchanged machine workspace: %v", err)
+			}
 
-	manifest, _ := readManagedManifest(t, root)
-	manifest.AgentInstructions.SHA256 = strings.Repeat("0", 64)
-	writeJSONFile(t, filepath.Join(root, manifestFile), manifest)
-	_, err := VerifyManagedSurfaces(root)
-	if err == nil ||
-		!strings.Contains(err.Error(), "generated agent instructions changed") ||
-		!strings.Contains(err.Error(), wantManagedManifestRecovery(root)) {
-		t.Fatalf("VerifyManagedSurfaces() error = %v, want an instruction-block refusal", err)
+			manifest, _ := readManagedManifest(t, root)
+			manifest.AgentInstructions.SHA256 = strings.Repeat("0", 64)
+			writeJSONFile(t, filepath.Join(root, manifestFile), manifest)
+			_, err := VerifyManagedSurfaces(root, shell)
+			if err == nil ||
+				!strings.Contains(err.Error(), "generated agent instructions changed") ||
+				!strings.Contains(err.Error(), wantManagedManifestRecovery(root)) {
+				t.Fatalf("VerifyManagedSurfaces() error = %v, want an instruction-block refusal", err)
+			}
+		})
 	}
 }
 
@@ -2731,7 +3280,7 @@ func TestVerifyManagedSurfacesSkipsAbsentInstructionBlockDigest(t *testing.T) {
 	manifest, _ := readManagedManifest(t, root)
 	manifest.AgentInstructions.SHA256 = ""
 	writeJSONFile(t, filepath.Join(root, manifestFile), manifest)
-	if _, err := VerifyManagedSurfaces(root); err != nil {
+	if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 		t.Fatalf("VerifyManagedSurfaces() rejected a manifest written before the digest: %v", err)
 	}
 }
@@ -2744,7 +3293,7 @@ func TestVerifyManagedSurfacesIgnoresDigestWhenSurfaceCoversTheBlock(t *testing.
 	// The recorded instruction surfaces are hashed from the same block, so the
 	// surface loop is the one that reports a change; a second refusal here would
 	// say the same thing twice.
-	if _, err := VerifyManagedSurfaces(root); err != nil {
+	if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 		t.Fatalf("VerifyManagedSurfaces() refused a block a surface already covers: %v", err)
 	}
 }
@@ -2759,7 +3308,7 @@ func TestVerifyManagedSurfacesDoesNotSearchParent(t *testing.T) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := VerifyManagedSurfaces(root); err != nil {
+	if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 		t.Fatalf("VerifyManagedSurfaces() searched above root: %v", err)
 	}
 }
@@ -2792,7 +3341,7 @@ func TestVerifyManagedSurfacesUsesOnlyProvidedRoot(t *testing.T) {
 	t.Cleanup(func() { os.Args = previousArgs })
 	t.Setenv("JMW_ROOT", ambientRoot)
 
-	if _, err := VerifyManagedSurfaces(root); err != nil {
+	if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 		t.Fatalf("VerifyManagedSurfaces() used process state instead of root: %v", err)
 	}
 }
@@ -2982,6 +3531,7 @@ func applyVerificationWorkspace(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	if _, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                root,

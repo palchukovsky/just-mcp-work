@@ -366,31 +366,6 @@ func TestCatalogSelectionsFailClosed(t *testing.T) {
 	}
 }
 
-func TestCatalogDisabledSelectionsAreCompleteAndOrdered(t *testing.T) {
-	catalog, err := runner.NewCatalog(
-		runnertest.StaticRegistration("first", fakeRunner{name: "first"}, runner.UnreviewedPermissions("Test", "Runs test tasks.")),
-		runnertest.StaticRegistration("second", fakeRunner{name: "second"}, runner.UnreviewedPermissions("Test", "Runs test tasks.")),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := catalog.DisabledSelections()
-	want := []runner.Selection{
-		{Name: "first", Mode: runner.ModeDisabled},
-		{Name: "second", Mode: runner.ModeDisabled},
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("disabled selections = %#v, want %#v", got, want)
-	}
-	registry, err := catalog.Resolve(got)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(registry.All()) != 0 {
-		t.Fatalf("disabled selections resolved runners: %#v", registry.All())
-	}
-}
-
 func TestCatalogCanonicalSelectionsAreCompleteAndOrdered(t *testing.T) {
 	catalog, err := runner.NewCatalog(
 		runnertest.StaticRegistration("first", fakeRunner{name: "first"}, runner.UnreviewedPermissions("Test", "Runs test tasks.")),

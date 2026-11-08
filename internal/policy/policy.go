@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 // Please see https://github.com/palchukovsky/just-mcp-work for details.
 
-// Package policy persists workspace runner selections and the directories
-// project discovery skips.
+// Package policy persists workspace runner selections, the shell mode, and the
+// directories project discovery skips.
 package policy
 
 import (
@@ -28,14 +28,39 @@ const (
 	policyFileMode = 0o644
 )
 
+// Shell selects whether JMW offers its shell tools.
+type Shell string
+
+const (
+	// ShellEnabled lists and serves run_shell_command, start_shell_command and define_shell_block.
+	ShellEnabled Shell = "enabled"
+	// ShellDisabled withholds run_shell_command, start_shell_command and define_shell_block:
+	// they are not listed and a call to them is refused.
+	ShellDisabled Shell = "disabled"
+)
+
+// ParseShell accepts exactly the supported shell modes.
+func ParseShell(value string) (Shell, error) {
+	switch Shell(value) {
+	case ShellEnabled, ShellDisabled:
+		return Shell(value), nil
+	default:
+		return "", fmt.Errorf("unsupported shell mode %q; choose one of enabled, disabled", value)
+	}
+}
+
 // Policy is a structurally parsed workspace runner policy.
 //
-// Load does not validate runner names or modes against a catalog. Callers must route Found false
-// to an all-disabled selection. A found policy must pass through
+// Load does not validate runner names or modes against a catalog. Found false means
+// the policy file is absent. A found policy must pass through
 // runner.Catalog.CompleteSelections before its selections are resolved.
 type Policy struct {
 	// Selections preserves the exact order recorded in the policy file.
 	Selections []runner.Selection
+	// Shell is empty only as an absence marker for a document with no shell
+	// member, written by an older init. The empty value is never a mode, must
+	// never be read as enabled or disabled, and is refused by serve.
+	Shell Shell
 	// Exclude holds the directories project discovery skips beyond the ones it
 	// always skips. It is empty when the policy records none, and when the
 	// policy was written before init asked about them.
@@ -70,6 +95,7 @@ type policyDocument struct {
 	Version *int             `json:"version"`
 	Runners *[]fileSelection `json:"runners"`
 	Exclude *fileExclusions  `json:"exclude,omitempty"`
+	Shell   *Shell           `json:"shell"`
 }
 
 type fileSelection struct {
@@ -173,8 +199,16 @@ func Parse(data []byte) (Policy, error) {
 	if err != nil {
 		return Policy{}, err
 	}
+	var shell Shell
+	if document.Shell != nil {
+		shell, err = ParseShell(string(*document.Shell))
+		if err != nil {
+			return Policy{}, err
+		}
+	}
 	return Policy{
 		Found:           true,
+		Shell:           shell,
 		Selections:      selections,
 		Exclude:         exclude,
 		ExcludeRecorded: document.Exclude != nil,
@@ -182,14 +216,25 @@ func Parse(data []byte) (Policy, error) {
 }
 
 // Save atomically writes catalog-validated selections in their existing catalog order,
-// together with the discovery exclusions.
-func Save(root string, selections runner.ValidatedSelections, exclude Exclusions) error {
-	return save(root, selections, exclude, os.Rename)
+// together with the discovery exclusions and shell member. It refuses modes that
+// ParseShell refuses, including the empty value.
+func Save(
+	root string,
+	selections runner.ValidatedSelections,
+	exclude Exclusions,
+	shell Shell,
+) error {
+	return save(root, selections, exclude, shell, os.Rename)
 }
 
-// Encode returns the exact policy bytes Save writes without accessing the filesystem.
-// It refuses exclusions that Parse would refuse, so no written policy fails to load.
-func Encode(selections runner.ValidatedSelections, exclude Exclusions) ([]byte, error) {
+// Encode returns the exact policy bytes Save writes, including the shell member,
+// without accessing the filesystem. It refuses exclusions Parse would refuse and
+// modes ParseShell would refuse, including the empty value, so no written policy fails to load.
+func Encode(
+	selections runner.ValidatedSelections,
+	exclude Exclusions,
+	shell Shell,
+) ([]byte, error) {
 	validated, err := selections.Selections()
 	if err != nil {
 		return nil, fmt.Errorf("obtain validated selections: %w", err)
@@ -206,7 +251,10 @@ func Encode(selections runner.ValidatedSelections, exclude Exclusions) ([]byte, 
 	if _, err = structuralExclusions(document); err != nil {
 		return nil, fmt.Errorf("validate exclusions: %w", err)
 	}
-	data, err := encodeDocument(validated, document)
+	if _, err = ParseShell(string(shell)); err != nil {
+		return nil, err
+	}
+	data, err := encodeDocument(validated, document, shell)
 	if err != nil {
 		return nil, fmt.Errorf("encode JSON: %w", err)
 	}
@@ -217,6 +265,7 @@ func save(
 	root string,
 	selections runner.ValidatedSelections,
 	exclude Exclusions,
+	shell Shell,
 	publish func(string, string) error,
 ) error {
 	path := Path(root)
@@ -227,7 +276,7 @@ func save(
 	if err != nil {
 		return fmt.Errorf("save policy %s: %w", path, err)
 	}
-	data, err := Encode(selections, exclude)
+	data, err := Encode(selections, exclude, shell)
 	if err != nil {
 		return fmt.Errorf("save policy %s: %w", path, err)
 	}
@@ -383,6 +432,14 @@ func validateRootMember(decoder *json.Decoder, member string) error {
 			return fmt.Errorf("exclude must be an object")
 		}
 		return validateObjectMembers(value, member, "recommended", "custom")
+	case "shell":
+		var value any
+		if err := decoder.Decode(&value); err != nil {
+			return fmt.Errorf("decode JSON member %q: %w", member, err)
+		}
+		if _, ok := value.(string); !ok {
+			return errors.New("shell must be a string")
+		}
 	default:
 		return fmt.Errorf("unknown JSON member %q", member)
 	}
@@ -491,14 +548,18 @@ func structuralPatterns(patterns *[]string, where string) ([]string, error) {
 	return slices.Clone(*patterns), nil
 }
 
-func encodeDocument(selections []runner.Selection, exclude *fileExclusions) ([]byte, error) {
+func encodeDocument(
+	selections []runner.Selection,
+	exclude *fileExclusions,
+	shell Shell,
+) ([]byte, error) {
 	runners := make([]fileSelection, 0, len(selections))
 	for _, selection := range selections {
 		runners = append(runners, fileSelection{Name: selection.Name, Mode: selection.Mode})
 	}
 	version := currentVersion
 	data, err := json.MarshalIndent(
-		policyDocument{Version: &version, Runners: &runners, Exclude: exclude},
+		policyDocument{Version: &version, Runners: &runners, Exclude: exclude, Shell: &shell},
 		"",
 		"  ",
 	)

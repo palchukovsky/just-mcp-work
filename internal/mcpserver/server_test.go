@@ -17,7 +17,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -27,10 +26,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/palchukovsky/just-mcp-work/internal/agentinit"
 	"github.com/palchukovsky/just-mcp-work/internal/aiprofile"
 	"github.com/palchukovsky/just-mcp-work/internal/executor"
+	"github.com/palchukovsky/just-mcp-work/internal/policy"
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 	agentrunner "github.com/palchukovsky/just-mcp-work/internal/runner/agent"
 	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
@@ -88,7 +89,7 @@ func TestRunShellCommandDescriptionNamesItsAlternatives(t *testing.T) {
 // tools/list ships each output schema, so an unreachable pair of fields is a
 // context cost paid by every client on every session.
 func TestStructuredStdoutFieldsReachOnlyRunShellCommand(t *testing.T) {
-	for _, tool := range registeredTools(t) {
+	for _, tool := range registeredTools(t, policy.ShellEnabled) {
 		wantStructuredStdout, sharesTheReceipt := map[string]bool{
 			"run_shell_command":   true,
 			"start_shell_command": false,
@@ -124,7 +125,7 @@ func TestStructuredStdoutFieldsReachOnlyRunShellCommand(t *testing.T) {
 }
 
 func TestShellToolInputSchemasDescribeArgvFields(t *testing.T) {
-	for _, tool := range registeredTools(t) {
+	for _, tool := range registeredTools(t, policy.ShellEnabled) {
 		expected := map[string][]string{
 			"define_shell_block": {
 				`"argv"`,
@@ -158,7 +159,7 @@ func TestShellToolInputSchemasDescribeArgvFields(t *testing.T) {
 
 //nolint:gocyclo // One session keeps the define, run, and exact-log assertions together.
 func TestArgvShellBlockRunsThroughMCPClient(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	withMCPClientSession(t, server, func(session *mcp.ClientSession) {
 		defined, err := session.CallTool(
 			context.Background(),
@@ -282,7 +283,7 @@ func TestTaskDescriptionsRetainTheirSafetyContract(t *testing.T) {
 }
 
 func TestRegisteredToolContextBudget(t *testing.T) {
-	tools := registeredTools(t)
+	tools := registeredTools(t, policy.ShellEnabled)
 	if len(tools) != 15 {
 		t.Fatalf("registered tools = %d, want 15", len(tools))
 	}
@@ -312,6 +313,121 @@ func TestRegisteredToolContextBudget(t *testing.T) {
 	}
 }
 
+// wantShellTools names the tools a disabled shell must neither list nor run,
+// spelled out here so the tests do not take the set from the code under test.
+func wantShellTools() []string {
+	return []string{"define_shell_block", "run_shell_command", "start_shell_command"}
+}
+
+func TestNewRequiresAKnownShellMode(t *testing.T) {
+	root := t.TempDir()
+	runners, err := runnertest.NewRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspaceRegistry, err := workspace.NewRegistry(root, runners, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := runstore.NewForWorktree(root, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, shell := range []policy.Shell{"", "sometimes"} {
+		_, err := New(workspaceRegistry, runners, store, Config{Shell: shell})
+		if err == nil || !strings.Contains(err.Error(), "Config.Shell") {
+			t.Errorf("New with shell %q error = %v, want a refusal naming Config.Shell", shell, err)
+		}
+	}
+}
+
+// TestDisabledShellListsEveryOtherToolUnchanged compares the disabled listing
+// with the enabled one, so every tool but the shell tools stays as offered.
+func TestDisabledShellListsEveryOtherToolUnchanged(t *testing.T) {
+	shellTools := wantShellTools()
+	enabled := registeredTools(t, policy.ShellEnabled)
+	var want []*mcp.Tool
+	for _, tool := range enabled {
+		if !slices.Contains(shellTools, tool.Name) {
+			want = append(want, tool)
+		}
+	}
+	if removed := len(enabled) - len(want); removed != len(shellTools) {
+		t.Fatalf("enabled listing has %d of the shell tools %q, want all", removed, shellTools)
+	}
+	wantJSON, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotJSON, err := json.Marshal(registeredTools(t, policy.ShellDisabled))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotJSON) != string(wantJSON) {
+		t.Fatalf(
+			"disabled listing:\n%s\nwant the enabled listing without the shell tools:\n%s",
+			gotJSON,
+			wantJSON,
+		)
+	}
+}
+
+func TestDisabledShellRefusesOnlyTheShellTools(t *testing.T) {
+	ctx := context.Background()
+	server := newShellTestServer(t, t.TempDir(), policy.ShellDisabled)
+	withMCPClientSession(t, server, func(session *mcp.ClientSession) {
+		callError := func(name string) *jsonrpc.Error {
+			t.Helper()
+			_, err := session.CallTool(
+				ctx,
+				&mcp.CallToolParams{Name: name, Arguments: map[string]any{}},
+			)
+			var rpcErr *jsonrpc.Error
+			if !errors.As(err, &rpcErr) {
+				t.Fatalf("%s call error = %v (%T), want a JSON-RPC error", name, err, err)
+			}
+			return rpcErr
+		}
+		for _, name := range wantShellTools() {
+			want := fmt.Sprintf(
+				`%s is unavailable: the workspace policy sets "shell": "disabled"`,
+				name,
+			)
+			if rpcErr := callError(name); rpcErr.Code != jsonrpc.CodeInvalidParams ||
+				rpcErr.Message != want {
+				t.Errorf(
+					"%s call error = %d %q, want %d %q",
+					name,
+					rpcErr.Code,
+					rpcErr.Message,
+					jsonrpc.CodeInvalidParams,
+					want,
+				)
+			}
+		}
+		const unknown = "no_such_tool"
+		wantUnknown := fmt.Sprintf("unknown tool %q", unknown)
+		if rpcErr := callError(unknown); rpcErr.Code != jsonrpc.CodeInvalidParams ||
+			rpcErr.Message != wantUnknown {
+			t.Errorf(
+				"%s call error = %d %q, want the SDK's %d %q",
+				unknown,
+				rpcErr.Code,
+				rpcErr.Message,
+				jsonrpc.CodeInvalidParams,
+				wantUnknown,
+			)
+		}
+		result, err := session.CallTool(
+			ctx,
+			&mcp.CallToolParams{Name: "list_projects", Arguments: map[string]any{}},
+		)
+		if err != nil || result.IsError {
+			t.Fatalf("list_projects with a disabled shell = %+v, %v, want a result", result, err)
+		}
+	})
+}
+
 func TestRunToolSchemasExposeWriteScope(t *testing.T) {
 	want := map[string]bool{
 		"run_task":            false,
@@ -319,7 +435,7 @@ func TestRunToolSchemasExposeWriteScope(t *testing.T) {
 		"run_shell_command":   false,
 		"start_shell_command": false,
 	}
-	for _, tool := range registeredTools(t) {
+	for _, tool := range registeredTools(t, policy.ShellEnabled) {
 		if _, ok := want[tool.Name]; !ok {
 			continue
 		}
@@ -369,7 +485,7 @@ func TestProjectPathSchemaStatesItsFormat(t *testing.T) {
 func projectPathSchemaDescriptions(t *testing.T) map[string]string {
 	t.Helper()
 	descriptions := make(map[string]string)
-	for _, tool := range registeredTools(t) {
+	for _, tool := range registeredTools(t, policy.ShellEnabled) {
 		encoded, err := json.Marshal(tool.InputSchema)
 		if err != nil {
 			t.Fatalf("marshal %s input schema: %v", tool.Name, err)
@@ -394,16 +510,17 @@ func projectPathSchemaDescriptions(t *testing.T) map[string]string {
 func registeredToolDescriptions(t *testing.T) map[string]string {
 	t.Helper()
 	descriptions := make(map[string]string)
-	for _, tool := range registeredTools(t) {
+	for _, tool := range registeredTools(t, policy.ShellEnabled) {
 		descriptions[tool.Name] = tool.Description
 	}
 	return descriptions
 }
 
-func registeredTools(t *testing.T) []*mcp.Tool {
+func registeredTools(t *testing.T, shell policy.Shell) []*mcp.Tool {
 	t.Helper()
 	var tools []*mcp.Tool
-	withMCPClientSession(t, newShellTestServer(t, t.TempDir()), func(session *mcp.ClientSession) {
+	server := newShellTestServer(t, t.TempDir(), shell)
+	withMCPClientSession(t, server, func(session *mcp.ClientSession) {
 		listed, err := session.ListTools(context.Background(), nil)
 		if err != nil {
 			t.Fatal(err)
@@ -416,7 +533,10 @@ func registeredTools(t *testing.T) []*mcp.Tool {
 func withMCPClientSession(t *testing.T, server *Server, test func(*mcp.ClientSession)) {
 	t.Helper()
 	ctx := context.Background()
-	mcpServer := server.newMCPServer()
+	mcpServer, err := server.newMCPServer()
+	if err != nil {
+		t.Fatal(err)
+	}
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	serverSession, err := mcpServer.Connect(ctx, serverTransport, nil)
 	if err != nil {
@@ -461,6 +581,7 @@ func TestListTasksExplainsAnEmptyRunner(t *testing.T) {
 		t.Fatal(err)
 	}
 	server, err := New(workspaceRegistry, runners, store, Config{
+		Shell:  policy.ShellEnabled,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
@@ -509,6 +630,7 @@ func TestDirectHandlerFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	server, err := New(workspaceRegistry, runners, store, Config{
+		Shell:     policy.ShellEnabled,
 		Timeout:   5 * time.Second,
 		Retention: time.Hour,
 		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -632,6 +754,7 @@ func TestListProjectsFilterDefaultsDoNotLimitTaskLookup(t *testing.T) {
 		t.Fatal(err)
 	}
 	server, err := New(workspaceRegistry, runners, store, Config{
+		Shell:     policy.ShellEnabled,
 		Timeout:   5 * time.Second,
 		Retention: time.Hour,
 		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -680,7 +803,7 @@ func TestListProjectsFilterDefaultsDoNotLimitTaskLookup(t *testing.T) {
 
 //nolint:gocyclo // The cases assert one byte-paging sequence and its invalid boundaries.
 func TestGetRunLogsPreservesUTF8ByteOffsets(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	handle, err := server.store.Begin(runstore.Meta{TaskID: "test:utf8-log"})
 	if err != nil {
 		t.Fatal(err)
@@ -780,6 +903,7 @@ func TestMCPServerHelperProcess(t *testing.T) {
 			os.Exit(1)
 		}
 		server, err := New(workspaceRegistry, runners, store, Config{
+			Shell:          policy.ShellEnabled,
 			BetaTest:       os.Getenv("JMW_TEST_BETA") == "true",
 			AgentGuidePath: os.Getenv("JMW_TEST_AGENT_GUIDE_PATH"),
 			Grace:          20 * time.Millisecond,
@@ -868,12 +992,50 @@ func TestMCPServerInstructionsFollowBetaTestMode(t *testing.T) {
 	}
 }
 
+// TestMCPServerInstructionsFollowTheShellMode keeps the initialize instructions
+// on the workspace's shell mode: a disabled server names none of the shell
+// tools it withholds, and an enabled one serves the same text as before.
+func TestMCPServerInstructionsFollowTheShellMode(t *testing.T) {
+	for _, shell := range []policy.Shell{policy.ShellEnabled, policy.ShellDisabled} {
+		for _, guidePath := range []string{
+			"",
+			filepath.Join(t.TempDir(), ".just-mcp-work", "guide.txt"),
+		} {
+			t.Run(fmt.Sprintf("%s/short=%t", shell, guidePath != ""), func(t *testing.T) {
+				server := newShellTestServer(t, t.TempDir(), shell)
+				server.config.AgentGuidePath = guidePath
+				want, err := agentinit.Prompt(aiprofile.Profile{}, false, guidePath, shell)
+				if err != nil {
+					t.Fatal(err)
+				}
+				withMCPClientSession(t, server, func(session *mcp.ClientSession) {
+					instructions := session.InitializeResult().Instructions
+					if instructions != want {
+						t.Fatalf("instructions = %q, want %q", instructions, want)
+					}
+					if shell == policy.ShellEnabled {
+						if !strings.Contains(instructions, "run_shell_command") {
+							t.Fatalf("enabled instructions omit the shell tools: %s", instructions)
+						}
+						return
+					}
+					for _, tool := range wantShellTools() {
+						if strings.Contains(instructions, tool) {
+							t.Fatalf("disabled instructions name %s: %s", tool, instructions)
+						}
+					}
+				})
+			})
+		}
+	}
+}
+
 func TestRunShellCommandFromNonProjectDirectory(t *testing.T) {
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, "nested"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	server := newShellTestServer(t, root)
+	server := newShellTestServer(t, root, policy.ShellEnabled)
 	command := shellOutputCommand()
 	_, receipt, err := server.runShellCommand(
 		context.Background(),
@@ -920,7 +1082,7 @@ func TestRunShellCommandWriteScopeEnforcesBoundaryAndPublishesRoots(t *testing.T
 	outside := filepath.Join(root, "outside")
 	command := "printf inside > " + strconv.Quote(inside) +
 		"; printf outside > " + strconv.Quote(outside)
-	server := newShellTestServer(t, root)
+	server := newShellTestServer(t, root, policy.ShellEnabled)
 
 	result, receipt, err := server.runShellCommand(
 		context.Background(),
@@ -959,7 +1121,7 @@ func TestRunShellCommandWriteScopeEnforcesBoundaryAndPublishesRoots(t *testing.T
 }
 
 func TestRunWithoutWriteScopeKeepsReceiptAndMetadataSilent(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	_, receipt, err := server.runShellCommand(
 		context.Background(),
 		nil,
@@ -1058,7 +1220,7 @@ func TestExplicitEmptyWriteScopeRejectsBeforeRunStart(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
-			server := newShellTestServer(t, root)
+			server := newShellTestServer(t, root, policy.ShellEnabled)
 			result, receipt, err := test.call(server, test.payload)
 			if err != nil || result == nil || !result.IsError || receipt.Error == nil ||
 				!strings.Contains(receipt.Error.Message, "list must not be empty") {
@@ -1127,7 +1289,7 @@ func TestEscapingWriteScopeRejectsBeforeRunStart(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
 			marker := filepath.Join(root, "started")
-			server := newShellTestServer(t, root)
+			server := newShellTestServer(t, root, policy.ShellEnabled)
 			result, receipt, err := test.call(server, marker)
 			if err != nil || result == nil || !result.IsError || receipt.Error == nil ||
 				!strings.Contains(receipt.Error.Message, "escapes the worktree root") {
@@ -1163,7 +1325,7 @@ func TestScopedRunRejectsSymlinkedTempRoot(t *testing.T) {
 		t.Skipf("create temporary-directory symlink: %v", err)
 	}
 	setTestTempDir(t, temporaryLink)
-	server := newShellTestServer(t, root)
+	server := newShellTestServer(t, root, policy.ShellEnabled)
 	marker := filepath.Join(allowed, "started")
 	wantLink := strconv.Quote(temporaryLink)
 
@@ -1191,7 +1353,7 @@ func TestScopedRunRejectsTempRootContainingDeclaredPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	setTestTempDir(t, temporaryRoot)
-	server := newShellTestServer(t, root)
+	server := newShellTestServer(t, root, policy.ShellEnabled)
 	marker := filepath.Join(allowed, "started")
 	resolvedTemporaryRoot, err := filepath.EvalSymlinks(temporaryRoot)
 	if err != nil {
@@ -1281,6 +1443,7 @@ func TestAgentWriteScopeComesFromRunner(t *testing.T) {
 		t.Fatal(err)
 	}
 	server, err := New(workspaceRegistry, runners, store, Config{
+		Shell:     policy.ShellEnabled,
 		Timeout:   5 * time.Second,
 		Retention: time.Hour,
 		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -1387,7 +1550,7 @@ func TestScopedTaskRunRejectsCommandThatCannotBeWrapped(t *testing.T) {
 
 func TestRunShellCommandDefaultsToWorkspaceRoot(t *testing.T) {
 	root := t.TempDir()
-	server := newShellTestServer(t, root)
+	server := newShellTestServer(t, root, policy.ShellEnabled)
 	_, receipt, err := server.runShellCommand(
 		context.Background(),
 		nil,
@@ -1422,7 +1585,7 @@ func TestRunPersistsCanonicalLinkedWorktreeIdentity(t *testing.T) {
 			t.Fatal(writeErr)
 		}
 	}
-	server := newShellTestServer(t, worktreeDir)
+	server := newShellTestServer(t, worktreeDir, policy.ShellEnabled)
 	_, receipt, err := server.runShellCommand(
 		context.Background(),
 		nil,
@@ -1480,7 +1643,7 @@ func TestPersistedRunAPIsRequireMatchingWorktreeIdentity(t *testing.T) {
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			root := t.TempDir()
-			server := newShellTestServer(t, root)
+			server := newShellTestServer(t, root, policy.ShellEnabled)
 			handle, err := server.store.Begin(runstore.Meta{TaskID: "just:identity"})
 			if err != nil {
 				t.Fatal(err)
@@ -1598,7 +1761,7 @@ func TestPersistedRunAPIsRequireMatchingWorktreeIdentity(t *testing.T) {
 //nolint:gocyclo // The mixed ledger setup and output assertions form one scenario.
 func TestListRunsSkipsMissingAndForeignWorktreeIdentities(t *testing.T) {
 	root := t.TempDir()
-	server := newShellTestServer(t, root)
+	server := newShellTestServer(t, root, policy.ShellEnabled)
 	valid, err := server.store.Begin(runstore.Meta{TaskID: "just:valid"})
 	if err != nil {
 		t.Fatal(err)
@@ -1665,7 +1828,7 @@ func TestListRunsSkipsMissingAndForeignWorktreeIdentities(t *testing.T) {
 
 func TestListRunsReportsUnreadableMetadataSkips(t *testing.T) {
 	root := t.TempDir()
-	server := newShellTestServer(t, root)
+	server := newShellTestServer(t, root, policy.ShellEnabled)
 	valid, err := server.store.Begin(runstore.Meta{TaskID: "just:valid"})
 	if err != nil {
 		t.Fatal(err)
@@ -1700,7 +1863,7 @@ func TestListRunsReportsUnreadableMetadataSkips(t *testing.T) {
 //nolint:gocyclo // The mixed ledger setup and output assertions form one scenario.
 func TestListRunsReportsTrailingSkipsWhenLimitIsFilled(t *testing.T) {
 	root := t.TempDir()
-	server := newShellTestServer(t, root)
+	server := newShellTestServer(t, root, policy.ShellEnabled)
 	for range 2 {
 		handle, err := server.store.Begin(runstore.Meta{TaskID: "just:foreign"})
 		if err != nil {
@@ -1754,7 +1917,7 @@ func TestListRunsReportsTrailingSkipsWhenLimitIsFilled(t *testing.T) {
 }
 
 func TestReceiptForHandleUsesImmutableWorktreeIdentity(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	handle, err := server.store.Begin(runstore.Meta{TaskID: "just:receipt-identity"})
 	if err != nil {
 		t.Fatal(err)
@@ -1775,7 +1938,7 @@ func TestReceiptForHandleUsesImmutableWorktreeIdentity(t *testing.T) {
 }
 
 func TestRejectedReceiptForHandleUsesMutableAIProfile(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	originalProfile := aiprofile.Profile{}
 	handle, err := server.store.Begin(runstore.Meta{
 		TaskID:    "just:receipt-profile",
@@ -1810,7 +1973,7 @@ func TestRejectedReceiptForHandleUsesMutableAIProfile(t *testing.T) {
 }
 
 func TestAIProfileJSONShapeInReceiptAndPersistedMetadata(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	profile := mustTestAIProfile(t, "codex")
 	handle, err := server.store.Begin(runstore.Meta{
 		TaskID:    "just:profile-json",
@@ -1880,7 +2043,7 @@ func TestAIProfileJSONShapeInReceiptAndPersistedMetadata(t *testing.T) {
 // server started without --ai presents no profile at all: neither the MCP
 // receipt nor meta.json carries an ai_profile key.
 func TestUndeclaredAIProfileIsAbsentFromReceiptAndPersistedMetadata(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	handle, err := server.store.Begin(runstore.Meta{TaskID: "just:undeclared-profile-json"})
 	if err != nil {
 		t.Fatal(err)
@@ -1942,7 +2105,7 @@ func TestRunShellCommandCanonicalizesWorkingDirectoryBeforeRecordingHistory(t *t
 	if err := os.Mkdir(filepath.Join(root, "nested"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	server := newShellTestServer(t, root)
+	server := newShellTestServer(t, root, policy.ShellEnabled)
 	_, receipt, err := server.runShellCommand(
 		context.Background(),
 		nil,
@@ -1958,7 +2121,7 @@ func TestRunShellCommandCanonicalizesWorkingDirectoryBeforeRecordingHistory(t *t
 }
 
 func TestStartShellCommandReportsLedgerCreationFailureAsMCPError(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	if err := os.RemoveAll(server.store.LogRoot()); err != nil {
 		t.Fatal(err)
 	}
@@ -1974,7 +2137,7 @@ func TestStartShellCommandReportsLedgerCreationFailureAsMCPError(t *testing.T) {
 
 func TestRunShellCommandCancellationIsOwnedByExecutor(t *testing.T) {
 	root := t.TempDir()
-	server := newShellTestServer(t, root)
+	server := newShellTestServer(t, root, policy.ShellEnabled)
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		time.Sleep(50 * time.Millisecond)
@@ -1993,7 +2156,7 @@ func TestRunShellCommandCancellationIsOwnedByExecutor(t *testing.T) {
 //nolint:gocyclo // This test deliberately verifies the whole recovery sequence.
 func TestRunShellCommandPromotionCanBeRecoveredAndStopped(t *testing.T) {
 	root := t.TempDir()
-	server := newShellTestServer(t, root)
+	server := newShellTestServer(t, root, policy.ShellEnabled)
 	maxWait := int64(10)
 	_, receipt, err := server.runShellCommand(
 		context.Background(),
@@ -2092,7 +2255,7 @@ func requireExitCodeAbsent(t *testing.T, name string, receipt any) {
 
 //nolint:gocyclo // This test keeps pagination and input-contract assertions together.
 func TestListRunsPaginatesAndExplainsStatusValues(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	for range 3 {
 		handle, err := server.store.Begin(runstore.Meta{ProjectPath: ".", TaskID: "just:page"})
 		if err != nil {
@@ -2131,7 +2294,7 @@ func TestListRunsPaginatesAndExplainsStatusValues(t *testing.T) {
 
 func TestRunShellCommandPreCancelledDoesNotStartProcess(t *testing.T) {
 	root := t.TempDir()
-	server := newShellTestServer(t, root)
+	server := newShellTestServer(t, root, policy.ShellEnabled)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, receipt, err := server.runShellCommand(
@@ -2156,7 +2319,7 @@ func TestRunShellCommandPreCancelledDoesNotStartProcess(t *testing.T) {
 
 func TestRunShellCommandRejectionReportsWorktreeRoot(t *testing.T) {
 	root := t.TempDir()
-	server := newShellTestServer(t, root)
+	server := newShellTestServer(t, root, policy.ShellEnabled)
 	_, receipt, err := server.runShellCommand(
 		context.Background(),
 		nil,
@@ -2181,7 +2344,7 @@ func TestRunShellCommandRejectionReportsWorktreeRoot(t *testing.T) {
 // published schema, which requires worktree_root; in-process handler calls skip
 // that check, so only a client session proves the rejection reaches the caller.
 func TestEarlyRejectionsReachMCPClientWithWorktreeRoot(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir())
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	cases := []struct {
 		tool    string
 		args    map[string]any
@@ -2238,7 +2401,8 @@ func TestNewRejectsSubMillisecondTaskTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = New(workspaceRegistry, runners, store, Config{Timeout: 500 * time.Microsecond}); err == nil {
+	config := Config{Shell: policy.ShellEnabled, Timeout: 500 * time.Microsecond}
+	if _, err = New(workspaceRegistry, runners, store, config); err == nil {
 		t.Fatal("sub-millisecond task timeout must be rejected")
 	}
 }
@@ -2253,7 +2417,7 @@ func setTestTempDir(t *testing.T, dir string) {
 	t.Setenv("TEMP", dir)
 }
 
-func newShellTestServer(t *testing.T, root string) *Server {
+func newShellTestServer(t *testing.T, root string, shell policy.Shell) *Server {
 	t.Helper()
 	runners, err := runnertest.NewRegistry()
 	if err != nil {
@@ -2268,6 +2432,7 @@ func newShellTestServer(t *testing.T, root string) *Server {
 		t.Fatal(err)
 	}
 	server, err := New(workspaceRegistry, runners, store, Config{
+		Shell:     shell,
 		Timeout:   5 * time.Second,
 		Retention: time.Hour,
 		Grace:     20 * time.Millisecond,
@@ -2297,6 +2462,7 @@ func newRunnerTestServer(t *testing.T, root string, candidate runner.Runner) *Se
 		t.Fatal(err)
 	}
 	server, err := New(workspaceRegistry, runners, store, Config{
+		Shell:     policy.ShellEnabled,
 		Timeout:   5 * time.Second,
 		Retention: time.Hour,
 		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -2322,7 +2488,7 @@ func TestNewRejectsRunStoreFromAnotherRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := New(workspaceRegistry, runners, store, Config{}); err == nil ||
+	if _, err := New(workspaceRegistry, runners, store, Config{Shell: policy.ShellEnabled}); err == nil ||
 		!strings.Contains(err.Error(), "does not match run store root") {
 		t.Fatalf("New error = %v, want root mismatch", err)
 	}
@@ -2342,7 +2508,7 @@ func TestNewRejectsRunStoreFromAnotherWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := New(workspaceRegistry, runners, store, Config{}); err == nil ||
+	if _, err := New(workspaceRegistry, runners, store, Config{Shell: policy.ShellEnabled}); err == nil ||
 		!strings.Contains(err.Error(), "does not match run store worktree root") {
 		t.Fatalf("New error = %v, want worktree-root mismatch", err)
 	}
@@ -2417,6 +2583,7 @@ func TestUpdateNoticeKeepsPrimaryToolResultAndStatusIsFresh(t *testing.T) {
 	})
 	updates.CheckNow(context.Background())
 	server, err := New(workspaceRegistry, runners, store, Config{
+		Shell:     policy.ShellEnabled,
 		Timeout:   time.Second,
 		Retention: time.Hour,
 		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -2477,7 +2644,12 @@ func TestGitHubFailureDoesNotBreakRegularTool(t *testing.T) {
 		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	updates.CheckNow(context.Background())
-	server, err := New(workspaceRegistry, runners, store, Config{Updates: updates})
+	server, err := New(
+		workspaceRegistry,
+		runners,
+		store,
+		Config{Shell: policy.ShellEnabled, Updates: updates},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2569,6 +2741,7 @@ func TestListTasksRunnerFilterKeepsNonRunnerIssues(t *testing.T) {
 		t.Fatal(err)
 	}
 	server, err := New(workspaceRegistry, runners, store, Config{
+		Shell:  policy.ShellEnabled,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
@@ -2742,6 +2915,7 @@ func TestListProjectsAnnotatesLinkedWorktreeOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	server, err := New(workspaceRegistry, runners, store, Config{
+		Shell:     policy.ShellEnabled,
 		Timeout:   5 * time.Second,
 		Retention: time.Hour,
 		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -2784,23 +2958,31 @@ func testRegistration(candidate runner.Runner) runner.Registration {
 }
 
 // TestClaudePermissionsCoverEveryRegisteredTool guards the managed Claude
-// permission lists against a tool added to the server but not to the lists.
+// permission lists against a tool added to the server but not to the lists, and
+// against a rule for a tool the server does not register: in each shell mode
+// the rules cover exactly the tools a live server of that mode registers.
 func TestClaudePermissionsCoverEveryRegisteredTool(t *testing.T) {
-	source, err := os.ReadFile("server.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	registered := regexp.MustCompile(`mcp\.Tool\{\s*Name:\s*"([a-z_]+)"`).
-		FindAllStringSubmatch(string(source), -1)
-	if len(registered) == 0 {
-		t.Fatal("no registered tools were found in server.go")
-	}
-	for _, shellPermission := range []agentinit.ShellPermission{
-		agentinit.ShellPermissionAsk,
-		agentinit.ShellPermissionAllow,
+	for _, testCase := range []struct {
+		shell      policy.Shell
+		permission agentinit.ShellPermission
+	}{
+		{shell: policy.ShellEnabled, permission: agentinit.ShellPermissionAsk},
+		{shell: policy.ShellEnabled, permission: agentinit.ShellPermissionAllow},
+		{shell: policy.ShellDisabled},
 	} {
-		t.Run(string(shellPermission), func(t *testing.T) {
-			permissions, err := agentinit.ClaudeManagedTools(shellPermission)
+		subtest := string(testCase.shell)
+		if testCase.permission != "" {
+			subtest += "/" + string(testCase.permission)
+		}
+		t.Run(subtest, func(t *testing.T) {
+			var registered []string
+			for _, tool := range registeredTools(t, testCase.shell) {
+				registered = append(registered, tool.Name)
+			}
+			if len(registered) == 0 {
+				t.Fatal("the server registered no tools")
+			}
+			permissions, err := agentinit.ClaudeManagedTools(testCase.shell, testCase.permission)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2808,15 +2990,15 @@ func TestClaudePermissionsCoverEveryRegisteredTool(t *testing.T) {
 			for _, rule := range slices.Concat(permissions.Allow, permissions.Ask) {
 				managed[strings.TrimPrefix(rule, agentinit.ClaudeToolPrefix)]++
 			}
-			for _, match := range registered {
-				if count := managed[match[1]]; count != 1 {
+			for _, name := range registered {
+				if count := managed[name]; count != 1 {
 					t.Errorf(
 						"tool %q has %d managed Claude permission entries, want 1",
-						match[1],
+						name,
 						count,
 					)
 				}
-				delete(managed, match[1])
+				delete(managed, name)
 			}
 			for tool := range managed {
 				t.Errorf("managed Claude permission entry %q has no registered tool", tool)

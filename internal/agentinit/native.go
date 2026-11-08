@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/palchukovsky/just-mcp-work/internal/aiprofile"
+	"github.com/palchukovsky/just-mcp-work/internal/policy"
 )
 
 const cursorPermissions = ".cursor/cli.json"
@@ -25,8 +26,10 @@ func cursorPermissionFile() permissionFile {
 	}
 }
 
-func cursorPermissionLists(shell ShellPermission) ([]permissionList, error) {
-	managed, err := ClaudeManagedTools(shell)
+// cursorPermissionLists derives Cursor's allow list from the managed Claude
+// permissions, so the disabled shell mode allows no shell tool here either.
+func cursorPermissionLists(shell policy.Shell, permission ShellPermission) ([]permissionList, error) {
+	managed, err := ClaudeManagedTools(shell, permission)
 	if err != nil {
 		return nil, err
 	}
@@ -37,8 +40,8 @@ func cursorPermissionLists(shell ShellPermission) ([]permissionList, error) {
 	return []permissionList{{key: "allow", tools: tools}}, nil
 }
 
-func generatedCursorPermissions(shell ShellPermission) (manifestSurface, error) {
-	lists, err := cursorPermissionLists(shell)
+func generatedCursorPermissions(shell policy.Shell, permission ShellPermission) (manifestSurface, error) {
+	lists, err := cursorPermissionLists(shell, permission)
 	if err != nil {
 		return manifestSurface{}, err
 	}
@@ -79,7 +82,7 @@ func planCursorPermissions(scope string, options Options) (*plannedEdit, *manife
 	var surface *manifestSurface
 	remove := false
 	if options.WriteMCPConfig {
-		lists, listErr := cursorPermissionLists(options.ShellPermission)
+		lists, listErr := cursorPermissionLists(options.Shell, options.ShellPermission)
 		if listErr != nil {
 			return nil, nil, listErr
 		}

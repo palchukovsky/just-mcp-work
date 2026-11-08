@@ -38,6 +38,7 @@ func TestInitRunnerModesRoundTripThroughWorkspacePolicy(t *testing.T) {
 			"--agents", "codex",
 			"--ai", "codex",
 			"--shell-permission", "ask",
+			"--shell", "enabled",
 			"--runner-mode", "just=all",
 			"--runner-mode", "agent=safe",
 			"--runner-mode", "cmake=all",
@@ -98,8 +99,7 @@ func TestInitRunnerModesRoundTripThroughWorkspacePolicy(t *testing.T) {
 			}
 		})
 	}
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	registry, _, err := resolveWorkspacePolicy(root, logger)
+	registry, _, _, err := loadAndResolveWorkspacePolicy(root)
 	if err != nil {
 		t.Fatalf("resolve workspace runner policy: %v", err)
 	}
@@ -164,6 +164,7 @@ func initWorkspaceBelowScope(t *testing.T) (scope string, project string) {
 			"--agents", "codex",
 			"--ai", "codex",
 			"--shell-permission", "ask",
+			"--shell", "enabled",
 			"--runner-mode", "just=all",
 			"--runner-mode", "agent=safe",
 			"--runner-mode", "cmake=all",
@@ -188,7 +189,7 @@ func TestResolveWorkspaceStateFindsPolicyAndManifestInitWroteAboveRoot(t *testin
 	scope, project := initWorkspaceBelowScope(t)
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	stateRoot, surfaces, err := resolveWorkspaceState(project, false, logger)
+	stateRoot, loaded, surfaces, err := resolveWorkspaceState(project, false, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,19 +199,15 @@ func TestResolveWorkspaceStateFindsPolicyAndManifestInitWroteAboveRoot(t *testin
 	if surfaces.AgentGuidePath == "" {
 		t.Fatal("managed manifest at the state root recorded no agent guide")
 	}
-	loaded, err := policy.Load(stateRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !loaded.Found {
-		t.Fatalf("runner policy %s was not found", policy.Path(stateRoot))
+	if !loaded.Found || loaded.Shell != policy.ShellEnabled {
+		t.Fatalf("runner policy %s read as %#v", policy.Path(stateRoot), loaded)
 	}
 	// Neither file exists below the scope, and the manifest's absence is silently
 	// accepted, so reading them at the served root would restore the defect.
 	if _, statErr := os.Stat(policy.Path(project)); !os.IsNotExist(statErr) {
 		t.Fatalf("stat %s = %v, want no policy below the scope", policy.Path(project), statErr)
 	}
-	below, err := agentinit.VerifyManagedSurfaces(project)
+	below, err := agentinit.VerifyManagedSurfaces(project, policy.ShellEnabled)
 	if err != nil || below != (agentinit.ManagedSurfaces{}) {
 		t.Fatalf("managed surfaces below the scope = %+v, %v, want an empty result", below, err)
 	}
@@ -220,11 +217,11 @@ func TestResolvedStateRootKeepsRunnersEnabledBelowWorkspaceScope(t *testing.T) {
 	_, project := initWorkspaceBelowScope(t)
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	stateRoot, _, err := resolveWorkspaceState(project, false, logger)
+	stateRoot, loaded, _, err := resolveWorkspaceState(project, false, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
-	registry, _, err := resolveWorkspacePolicy(stateRoot, logger)
+	registry, _, err := resolveWorkspacePolicy(stateRoot, loaded)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,23 +231,26 @@ func TestResolvedStateRootKeepsRunnersEnabledBelowWorkspaceScope(t *testing.T) {
 	if _, found := registry.Get("docker"); found {
 		t.Fatal("Docker runner disabled by the workspace policy was constructed")
 	}
-	// The registry must stay a strict read of the one root it is given: an upward
-	// search inside it would be an unrequested fallback rather than this fix.
-	below, _, err := resolveWorkspacePolicy(project, logger)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, found := below.Get("go"); found {
-		t.Fatal("resolveWorkspacePolicy searched above the root it was given")
+	// The policy read must stay a strict read of the one root it is given: an upward
+	// search inside it would be an unrequested fallback rather than this fix. No
+	// policy lies below the scope, so a strict read refuses it as absent.
+	_, err = loadWorkspacePolicy(project)
+	if err == nil || !strings.Contains(err.Error(), policy.Path(project)+" is absent") {
+		t.Fatalf(
+			"loadWorkspacePolicy(%q) error = %v, want the absent policy below the scope",
+			project,
+			err,
+		)
 	}
 }
 
 func TestServeReadsWorkspaceStateAtTheScopeInitWroteIt(t *testing.T) {
 	scope, project := initWorkspaceBelowScope(t)
 
-	// Reaching an unparsable policy at the scope proves serve verified the
-	// manifest there too: an unverified manifest below would have been accepted
-	// silently and never named.
+	// Reaching an unparsable policy at the scope proves serve reads its state
+	// there. The policy is read before the manifest is verified, so this refusal
+	// says nothing about where verification runs; resolveWorkspaceState's own test
+	// above pins that.
 	if err := os.WriteFile(policy.Path(scope), []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}

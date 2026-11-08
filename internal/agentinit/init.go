@@ -16,6 +16,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"text/template"
 
 	"github.com/BurntSushi/toml"
 	"github.com/palchukovsky/just-mcp-work/internal/aiprofile"
@@ -47,18 +48,32 @@ const (
 // Prompt returns the JMW usage guidance served as the MCP server's instructions.
 // A declared profile is stated first; with no declared profile the guidance
 // starts directly. A verified agent guide path lets the server use the compact
-// form. When betaTest is true, it appends the beta feedback contract.
-func Prompt(profile aiprofile.Profile, betaTest bool, agentGuidePath string) string {
-	prompt := promptText
+// form. When betaTest is true, it appends the beta feedback contract. The
+// guidance describes the shell tools only when shell is policy.ShellEnabled; an
+// empty or unknown shell mode is an error.
+func Prompt(
+	profile aiprofile.Profile,
+	betaTest bool,
+	agentGuidePath string,
+	shell policy.Shell,
+) (string, error) {
+	source := promptText
 	if agentGuidePath != "" {
-		prompt = fmt.Sprintf(shortPromptText, agentGuidePath)
+		source = shortPromptText
+	}
+	prompt, err := shellModeText(source, shell)
+	if err != nil {
+		return "", err
+	}
+	if agentGuidePath != "" {
+		prompt = fmt.Sprintf(prompt, agentGuidePath)
 	}
 	if betaTest {
 		// This wrapper is presentation only; the managed-block text is the single contract.
 		prompt += "\n\nBETA TEST FEEDBACK\n" + betaTestManagedBlockText
 	}
 	if !profile.Declared() {
-		return prompt
+		return prompt, nil
 	}
 	return fmt.Sprintf(
 		profilePromptText,
@@ -66,7 +81,30 @@ func Prompt(profile aiprofile.Profile, betaTest bool, agentGuidePath string) str
 		profile.ID,
 		profile.Version,
 		profile.Transport,
-	) + "\n\n" + prompt
+	) + "\n\n" + prompt, nil
+}
+
+// shellModeText renders one of the generated texts below for a shell mode. A
+// text marks each part that belongs to the shell tools as {{if .Shell}}...{{end}},
+// and gives the wording a shared sentence takes without them after {{else}}.
+// policy.ShellEnabled therefore yields the text exactly as written around the
+// markers, and policy.ShellDisabled the same text without its shell parts. An
+// empty or unknown mode is refused: the shell mode has no default.
+func shellModeText(text string, shell policy.Shell) (string, error) {
+	mode, err := policy.ParseShell(string(shell))
+	if err != nil {
+		return "", fmt.Errorf("validate shell mode: %w", err)
+	}
+	parsed, err := template.New("generated text").Parse(text)
+	if err != nil {
+		return "", fmt.Errorf("parse generated text: %w", err)
+	}
+	data := struct{ Shell bool }{Shell: mode == policy.ShellEnabled}
+	var rendered strings.Builder
+	if executeErr := parsed.Execute(&rendered, data); executeErr != nil {
+		return "", fmt.Errorf("render generated text: %w", executeErr)
+	}
+	return rendered.String(), nil
 }
 
 const profilePromptText = `AI PROFILE
@@ -75,13 +113,16 @@ profile_id: %s
 profile_version: %s
 transport: %s`
 
+// shortPromptText, promptText, and managedBlockText are shellModeText sources:
+// their {{if .Shell}} parts describe the shell tools and are dropped when the
+// workspace policy disables them.
 const shortPromptText = `JMW is this workspace's task runner; it saves context budget.
 
 For build, test, lint, format, and check/verify, use list_tasks with a project_path from list_projects, then run_task or start_task. Trust a green receipt; do not fetch logs of a successful run. On failure, read stdout_tail/stderr_tail first, then a byte range if needed. Status: running with a run_id is normal: follow with wait_run or get_run_status; never launch the task twice.
 
-Run a command directly only when the full output you need is too large for a tail. A task may be absent because the operator withheld it through a runner mode; never recreate or run it through run_shell_command, start_shell_command, or another shell path. Pass the same rule to sub-agents and other executors.
+Run a command directly only when the full output you need is too large for a tail. A task may be absent because the operator withheld it through a runner mode; never recreate or run it through {{if .Shell}}run_shell_command, start_shell_command, or another{{else}}a{{end}} shell path. Pass the same rule to sub-agents and other executors.
 
-Reference: list_tasks filters, pagination, tail_bytes semantics, receipt fields, and shell-tool details are in "%s"; read it when working with tasks.`
+Reference: list_tasks filters, pagination, tail_bytes semantics, {{if .Shell}}receipt fields, and shell-tool details{{else}}and receipt fields{{end}} are in "%s"; read it when working with tasks.`
 
 const promptText = `This workspace exposes its runnable project tasks through just-mcp-work (JMW).
 
@@ -93,9 +134,11 @@ USE JMW WHEN
 - You only need to know whether something worked - build, test, lint, format,
   check/verify gates. The receipt carries status and exit code; it may add
   short output tails on failure or a nonzero tail request.
-- You need trailing output: set tail_bytes (1..65536) on run_task or
+{{if .Shell}}- You need trailing output: set tail_bytes (1..65536) on run_task or
   run_shell_command; search_run_logs for bounded matches in a large log, and
-  get_run_logs for an arbitrary byte range.
+  get_run_logs for an arbitrary byte range.{{else}}- You need trailing output: set tail_bytes (1..65536) on run_task;
+  search_run_logs for bounded matches in a large log, and get_run_logs for an
+  arbitrary byte range.{{end}}
 - The command is long or should not block: start_task returns a run_id at once,
   wait_run and get_run_status follow it, stop_run ends it.
 - You delegate. Give sub-agents, workflow stages, and other executors the same
@@ -114,7 +157,7 @@ SPEND AS FEW TOKENS AS THE WORK ALLOWS
 - On failure, start with stdout_tail and stderr_tail. When they do not explain
   the failure, search with search_run_logs before paging get_run_logs.
 - Use tail_bytes: 0 to clear both tails. Omitted tail_bytes means 4096 bytes on
-  status tools, but leaves run_task and run_shell_command receipts unchanged.
+  status tools, but leaves run_task{{if .Shell}} and run_shell_command{{end}} receipts unchanged.
 - A receipt with status: running and a run_id is normal, not a failure: follow it
   with wait_run or get_run_status, and never launch the same task twice.
 
@@ -139,9 +182,10 @@ Discovery
   unchanged inputs; when truncated is true, continue with next_cursor and
   unchanged inputs. truncated and next_cursor explicitly report continuation.
 
-Task and shell execution
-- task_timeout_ms on run_task, start_task, run_shell_command, and
-  start_shell_command overrides the execution timeout for that run only.
+Task{{if .Shell}} and shell{{end}} execution
+{{if .Shell}}- task_timeout_ms on run_task, start_task, run_shell_command, and
+  start_shell_command overrides the execution timeout for that run only.{{else}}- task_timeout_ms on run_task and start_task overrides the execution timeout
+  for that run only.{{end}}
   Omitted or null inherits --timeout / JMW_TIMEOUT (15 minutes by default);
   0 disables it; positive integers are milliseconds. Negative values and
   durations exceeding 9223372036854 ms are rejected before creating a run.
@@ -156,11 +200,12 @@ Task and shell execution
   get_run_status, never launch the task again. Receipt fields include status,
   exit_code (absent until the run has finished), message, run_id, duration_ms,
   promoted, and optional output tails.
-- run_shell_command and start_shell_command are only for genuinely ad-hoc
+{{if .Shell}}- run_shell_command and start_shell_command are only for genuinely ad-hoc
   commands outside discovered or withheld tasks. A task may be absent because the
   operator withheld it through a runner mode. Never recreate or run such a task
-  through a shell path.
-- define_shell_block registers either shell text in command or an executable and
+  through a shell path.{{else}}- A task may be absent because the operator withheld it through a runner
+  mode. Never recreate or run such a task through a shell path.{{end}}
+{{if .Shell}}- define_shell_block registers either shell text in command or an executable and
   fixed arguments in argv under a block_id. argv blocks bypass the shell. Exactly
   one of command and block_id selects what run_shell_command or
   start_shell_command runs; working_directory must not accompany block_id.
@@ -170,19 +215,25 @@ Task and shell execution
   splitting, expansion, or other shell handling; a Windows batch target - a .bat
   or .cmd file, cmd.exe, msiexec - parses the command line by its own rules.
 - working_directory is workspace-relative and defaults to the workspace root.
-
+{{end}}
 Run data
-- write_scope on run_task, start_task, run_shell_command, and
+{{if .Shell}}- write_scope on run_task, start_task, run_shell_command, and
   start_shell_command restricts a run's writes to listed paths relative to
   worktree_root; omitted leaves it unrestricted, empty errors; JMW adds the
   temp directory and, for agent tasks, the agent state directory, returns
   effective list as write_scope in receipt; macOS only, elsewhere scoped
-  runs are refused.
-- tail_bytes is bytes from each stream's end. On run_task and run_shell_command,
+  runs are refused.{{else}}- write_scope on run_task and start_task restricts a run's writes to listed
+  paths relative to worktree_root; omitted leaves it unrestricted, empty errors;
+  JMW adds the temp directory and, for agent tasks, the agent state directory,
+  returns effective list as write_scope in receipt; macOS only, elsewhere scoped
+  runs are refused.{{end}}
+{{if .Shell}}- tail_bytes is bytes from each stream's end. On run_task and run_shell_command,
   omit it to leave a completed receipt unchanged; 0 disables tails; 1..65536
   requests that tail. get_run_status, wait_run, and stop_run default to 4096;
-  0 disables their tails.
-- run_shell_command stdout_format: json parses stdout up to 65536 bytes into
+  0 disables their tails.{{else}}- tail_bytes is bytes from each stream's end. On run_task, omit it to leave a
+  completed receipt unchanged; 0 disables tails; 1..65536 requests that tail.
+  get_run_status, wait_run, and stop_run default to 4096; 0 disables their tails.{{end}}
+{{if .Shell}}- run_shell_command stdout_format: json parses stdout up to 65536 bytes into
   stdout_json after a run that reached the end of its output, status ok or
   nonzero. Parse, size, or log-read failures set stdout_json_error; a run that
   ended cancelled, timeout, or spawn_error is not parsed and stdout_json_error
@@ -191,7 +242,7 @@ Run data
   stdout_json when a JSON integer outside 2^53 would reach you with different
   digits, and stdout_json_error names that number's path; use get_run_logs for
   the exact digits.
-- Completed synchronous receipts and completed status views set
+{{end}}- Completed synchronous receipts and completed status views set
   stdout_truncated or stderr_truncated when the corresponding in-memory tail
   exceeded its limit.
 - get_run reads persisted metadata. search_run_logs returns bounded matches whose
@@ -212,13 +263,14 @@ server itself carries the full usage rules.`
 
 // managedBlockText is the instruction block written into the agent files. It
 // carries the same contract as promptText in a form an agent can read before
-// the server is attached, so the two must not drift apart. It extends
-// pointerBlockText rather than repeating it, so both forms have one source.
+// the server is attached, so the two must not drift apart, in either shell
+// mode. It extends pointerBlockText rather than repeating it, so both forms have
+// one source.
 const managedBlockText = pointerBlockText + ` Core rule: JMW is there to save
 tokens. Run a task through it (list_tasks -> run_task/start_task) whenever a
 receipt or short tail is enough for a build, test, lint, format, or check/verify
 gate, and trust its receipt instead of re-reading the log of a successful run.
-Request a short output slice in the same call with tail_bytes on run_task or
+{{if .Shell}}Request a short output slice in the same call with tail_bytes on run_task or
 run_shell_command; when the tail does not explain a failure, search with
 search_run_logs before paging get_run_logs. Run a command directly only when the
 full output you need is too large for a tail. Pass the same rule on to
@@ -226,7 +278,12 @@ sub-agents and other executors. A task may be absent because the operator
 withheld it through a runner mode; never
 recreate or run such a task through run_shell_command, start_shell_command, or
 another shell path. Shell tools remain available for genuinely ad-hoc commands
-outside the discovered or withheld task surfaces.`
+outside the discovered or withheld task surfaces.{{else}}Request a short output slice in the same call with tail_bytes on run_task; when
+the tail does not explain a failure, search with search_run_logs before paging
+get_run_logs. Run a command directly only when the full output you need is too
+large for a tail. Pass the same rule on to sub-agents and other executors. A
+task may be absent because the operator withheld it through a runner mode;
+never recreate or run such a task through a shell path.{{end}}`
 
 const betaTestPointerBlockText = `This workspace beta-tests just-mcp-work (JMW) itself.`
 
@@ -356,9 +413,21 @@ type ClaudeToolPermissions struct {
 	Ask   []string
 }
 
-// ClaudeManagedTools returns the managed Claude permission entries. The tool
-// names must stay in sync with the tools the MCP server registers.
-func ClaudeManagedTools(shell ShellPermission) (ClaudeToolPermissions, error) {
+// ClaudeManagedTools returns the managed Claude permission entries for a shell
+// mode. The enabled mode places the shell tools by permission: ask puts them in
+// Ask, allow puts them in Allow beside the task tools. The disabled mode offers
+// no shell tools, so it returns the task tools alone and takes no permission.
+// An empty or unknown mode, an enabled mode without allow or ask, and a
+// disabled mode with any permission are refused. The tool names must stay in
+// sync with the tools the MCP server registers.
+func ClaudeManagedTools(
+	shell policy.Shell,
+	permission ShellPermission,
+) (ClaudeToolPermissions, error) {
+	mode, err := policy.ParseShell(string(shell))
+	if err != nil {
+		return ClaudeToolPermissions{}, fmt.Errorf("validate shell mode: %w", err)
+	}
 	managed := ClaudeToolPermissions{
 		Allow: claudeToolRules(
 			"run_task",
@@ -375,12 +444,21 @@ func ClaudeManagedTools(shell ShellPermission) (ClaudeToolPermissions, error) {
 			"version_status",
 		),
 	}
+	if mode == policy.ShellDisabled {
+		if permission != "" {
+			return ClaudeToolPermissions{}, fmt.Errorf(
+				"unsupported ShellPermission %q: the disabled shell mode has no shell permission",
+				permission,
+			)
+		}
+		return managed, nil
+	}
 	shellRules := claudeToolRules(
 		"define_shell_block",
 		"run_shell_command",
 		"start_shell_command",
 	)
-	switch shell {
+	switch permission {
 	case ShellPermissionAsk:
 		managed.Ask = shellRules
 	case ShellPermissionAllow:
@@ -388,7 +466,7 @@ func ClaudeManagedTools(shell ShellPermission) (ClaudeToolPermissions, error) {
 	default:
 		return ClaudeToolPermissions{}, fmt.Errorf(
 			"unsupported ShellPermission %q: use allow or ask",
-			shell,
+			permission,
 		)
 	}
 	return managed, nil
@@ -432,19 +510,23 @@ type Options struct {
 	// Exclude holds the directories project discovery skips, persisted in the
 	// workspace policy file beside RunnerModes. Its zero value records none.
 	Exclude policy.Exclusions
+	// Shell selects the shell mode persisted in the workspace policy. It is required.
+	Shell policy.Shell
 	// ClaudePermissions selects how the Claude permission lists are treated. The
 	// zero value asks through Confirm.
 	ClaudePermissions ClaudePermissions
 	// ShellPermission selects whether the shell tools need client approval. The
 	// zero value is resolved through AskShellPermission when a permission surface is planned.
+	// Only the enabled shell mode has one: with ShellDisabled it must stay empty.
 	ShellPermission ShellPermission
 	// AskShellPermission resolves a pending shell permission choice. It receives the
-	// offered value and whether it is current, and is called only when ShellPermission
-	// is unset and a permission surface is planned. A nil AskShellPermission is an
-	// error in that case.
+	// offered value and whether it is current, and is called only in the enabled shell
+	// mode when ShellPermission is unset and a permission surface is planned. A nil
+	// AskShellPermission is an error in that case.
 	AskShellPermission func(offer ShellPermission, current bool) (ShellPermission, error)
 	// Confirm approves a pending Claude permission change. It receives the target
-	// shell permission, path, and planned diff, and is called only in the ask mode.
+	// shell permission (empty in the disabled shell mode), path, and planned diff, and
+	// is called only in the ask mode.
 	// A nil Confirm declines the managed permissions and leaves only the cleanup plan.
 	Confirm func(shellPermission ShellPermission, path string, diff string) (bool, error)
 }
@@ -486,19 +568,10 @@ type plannedEdit struct {
 // surface owned by JMW. All paths and contents are planned before the first
 // write, so a malformed later target cannot leave an earlier one updated.
 func Apply(options Options) (Result, error) {
-	instructionsTarget, err := ParseInstructionsTarget(string(options.InstructionsTarget))
+	options, err := validateOptions(options)
 	if err != nil {
-		return Result{}, fmt.Errorf("validate Options.InstructionsTarget: %w", err)
+		return Result{}, err
 	}
-	options.InstructionsTarget = instructionsTarget
-	if _, selectionsErr := options.RunnerModes.Selections(); selectionsErr != nil {
-		return Result{}, fmt.Errorf("validate runner selections: %w", selectionsErr)
-	}
-	families, err := options.AIFamilies.Canonical()
-	if err != nil {
-		return Result{}, fmt.Errorf("validate AI families: %w", err)
-	}
-	options.AIFamilies = families
 	scope, preserveMCPAnchor, err := resolveScope(options.Dir)
 	if err != nil {
 		return Result{}, err
@@ -513,7 +586,7 @@ func Apply(options Options) (Result, error) {
 		return Result{}, shellPermissionErr
 	}
 	options.ShellPermission = resolvedShellPermission
-	policyEdit, err := planPolicy(scope, options.RunnerModes, options.Exclude)
+	policyEdit, err := planPolicy(scope, options.RunnerModes, options.Exclude, options.Shell)
 	if err != nil {
 		return Result{}, err
 	}
@@ -555,6 +628,7 @@ func Apply(options Options) (Result, error) {
 		instructionDestinations,
 		options.BetaTest,
 		options.PointerInstructions,
+		options.Shell,
 		options.ShellPermission,
 		options.AIFamilies,
 		selected,
@@ -565,8 +639,8 @@ func Apply(options Options) (Result, error) {
 		return Result{}, err
 	}
 	edits = append(edits, manifestEdits...)
-	// Publish policy last. If another write fails, an absent policy keeps every runner
-	// disabled and an existing policy keeps its previous modes, so init cannot widen access.
+	// Publish policy last. If another write fails, an absent policy keeps serve from
+	// starting and an existing policy keeps its previous modes, so init cannot widen access.
 	edits = appendEdit(edits, policyEdit)
 	if err := validatePlannedEditPaths(edits); err != nil {
 		return Result{}, err
@@ -581,6 +655,35 @@ func Apply(options Options) (Result, error) {
 		return Result{}, err
 	}
 	return result, nil
+}
+
+func validateOptions(options Options) (Options, error) {
+	shell, err := policy.ParseShell(string(options.Shell))
+	if err != nil {
+		return Options{}, fmt.Errorf("validate Options.Shell: %w", err)
+	}
+	options.Shell = shell
+	if shell == policy.ShellDisabled && options.ShellPermission != "" {
+		return Options{}, fmt.Errorf(
+			"validate Options.ShellPermission: the disabled shell mode has no shell permission, "+
+				"got %q",
+			options.ShellPermission,
+		)
+	}
+	instructionsTarget, err := ParseInstructionsTarget(string(options.InstructionsTarget))
+	if err != nil {
+		return Options{}, fmt.Errorf("validate Options.InstructionsTarget: %w", err)
+	}
+	options.InstructionsTarget = instructionsTarget
+	if _, selectionsErr := options.RunnerModes.Selections(); selectionsErr != nil {
+		return Options{}, fmt.Errorf("validate runner selections: %w", selectionsErr)
+	}
+	families, err := options.AIFamilies.Canonical()
+	if err != nil {
+		return Options{}, fmt.Errorf("validate AI families: %w", err)
+	}
+	options.AIFamilies = families
+	return options, nil
 }
 
 // SelectedAgentSet validates agent targets and an optional Antigravity identity.
@@ -608,6 +711,11 @@ func resolveShellPermission(
 	agents []string,
 	options Options,
 ) (ShellPermission, error) {
+	// The disabled shell mode offers no shell tools, so it has no permission to
+	// resolve; Apply has already refused one given with it.
+	if options.Shell == policy.ShellDisabled {
+		return "", nil
+	}
 	if !PlansShellPermission(agents, options.ClaudePermissions, options.WriteMCPConfig) {
 		return options.ShellPermission, nil
 	}
@@ -734,7 +842,7 @@ func planWorkspaceConfiguration(
 		edits = appendEdit(edits, claudeEdit)
 		surfaces = appendManifestSurface(surfaces, claudeSurface)
 	}
-	guideEdit, guideSurface, err := planAgentGuide(scope)
+	guideEdit, guideSurface, err := planAgentGuide(scope, options.Shell)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -796,6 +904,7 @@ func planAgentInstructions(
 				named,
 				options.BetaTest,
 				options.PointerInstructions,
+				options.Shell,
 			)
 			if planErr != nil {
 				return nil, nil, nil, planErr
@@ -871,6 +980,7 @@ func planMachineAgentInstruction(
 	named namedTarget,
 	betaTest bool,
 	pointerInstructions bool,
+	shell policy.Shell,
 ) (*plannedEdit, error) {
 	lexicalPath := filepath.Clean(
 		filepath.Join(home, filepath.FromSlash(named.machinePath)),
@@ -949,7 +1059,7 @@ func planMachineAgentInstruction(
 			)
 		}
 	}
-	after, err := managedContent(before, "", betaTest, pointerInstructions)
+	after, err := managedContent(before, "", betaTest, pointerInstructions, shell)
 	if err != nil {
 		return nil, fmt.Errorf("machine agent instruction %s: %w", resolvedPath, err)
 	}
@@ -960,7 +1070,7 @@ func planMachineAgentInstruction(
 	return edit, nil
 }
 
-func planAgentGuide(scope string) (*plannedEdit, manifestSurface, error) {
+func planAgentGuide(scope string, shell policy.Shell) (*plannedEdit, manifestSurface, error) {
 	path, err := findScopedConfig(
 		scope,
 		scopedConfig{relative: guideFile, name: "agent guide", lower: "agent guide"},
@@ -972,7 +1082,11 @@ func planAgentGuide(scope string) (*plannedEdit, manifestSurface, error) {
 	if err != nil {
 		return nil, manifestSurface{}, err
 	}
-	after := []byte(withLineBreak(promptText+"\n", documentLineBreak(before)))
+	guide, err := shellModeText(promptText, shell)
+	if err != nil {
+		return nil, manifestSurface{}, err
+	}
+	after := []byte(withLineBreak(guide+"\n", documentLineBreak(before)))
 	surface := newManifestSurface(guideFile, manifestKindAgentGuide, after)
 	return newEdit(guideFile, path, before, after, 0o644, beforeExists, false), surface, nil
 }
@@ -1039,6 +1153,7 @@ func planCodexConfig(scope string, options Options) (*plannedEdit, *manifestSurf
 		after, mergeErr := mergeCodexConfig(
 			before,
 			scope,
+			options.Shell,
 			options.ShellPermission,
 			options.AIFamilies.ProfileFor(aiprofile.FamilyCodex),
 		)
@@ -1089,7 +1204,7 @@ func planClaudeSettings(scope string, options Options) (*plannedEdit, *manifestS
 		}
 		return newEdit(claudeSettings, path, before, cleaned, 0o600, beforeExists, remove), nil, nil
 	}
-	after, err := mergeClaudeSettings(before, options.ShellPermission)
+	after, err := mergeClaudeSettings(before, options.Shell, options.ShellPermission)
 	if err != nil {
 		return nil, nil, fmt.Errorf("merge %s: %w", path, err)
 	}
@@ -1123,6 +1238,7 @@ func planPolicy(
 	scope string,
 	selections runner.ValidatedSelections,
 	exclude policy.Exclusions,
+	shell policy.Shell,
 ) (*plannedEdit, error) {
 	path := policy.Path(scope)
 	resolvedScope, err := resolveWorkspaceScope(scope)
@@ -1133,7 +1249,7 @@ func planPolicy(
 	if err != nil {
 		return nil, fmt.Errorf("plan workspace policy %s: %w", path, err)
 	}
-	after, err := policyContents(selections, exclude)
+	after, err := policyContents(selections, exclude, shell)
 	if err != nil {
 		return nil, err
 	}
@@ -1141,7 +1257,7 @@ func planPolicy(
 	edit.collisionPath = filepath.Join(resolvedScope, filepath.Base(path))
 	if edit.changed {
 		edit.apply = func() error {
-			if err := policy.Save(scope, selections, exclude); err != nil {
+			if err := policy.Save(scope, selections, exclude, shell); err != nil {
 				return fmt.Errorf("save workspace policy: %w", err)
 			}
 			return nil
@@ -1153,8 +1269,9 @@ func planPolicy(
 func policyContents(
 	selections runner.ValidatedSelections,
 	exclude policy.Exclusions,
+	shell policy.Shell,
 ) ([]byte, error) {
-	data, err := policy.Encode(selections, exclude)
+	data, err := policy.Encode(selections, exclude, shell)
 	if err != nil {
 		return nil, fmt.Errorf("render workspace policy: %w", err)
 	}
@@ -1439,10 +1556,11 @@ func ClaudeSettingsPath(scope string) (string, error) {
 }
 
 // CurrentShellPermission reports the shell permission currently expressed by
-// the workspace Claude settings. The two legacy shell rules must appear in
-// exactly one list and agree. define_shell_block may be absent from pre-upgrade
-// settings, but when present it must agree with them; partial, split, or
-// contradictory placements are unrecorded.
+// the workspace Claude settings, read against the shell rules of the enabled
+// shell mode, the only ones an init writes. The two legacy shell rules must
+// appear in exactly one list and agree. define_shell_block may be absent from
+// pre-upgrade settings, but when present it must agree with them; partial,
+// split, or contradictory placements are unrecorded.
 func CurrentShellPermission(scope string) (ShellPermission, bool, error) {
 	path, err := ClaudeSettingsPath(scope)
 	if err != nil {
@@ -1459,7 +1577,7 @@ func CurrentShellPermission(scope string) (ShellPermission, bool, error) {
 	if !found {
 		return ShellPermissionAsk, false, nil
 	}
-	managed, err := ClaudeManagedTools(ShellPermissionAsk)
+	managed, err := ClaudeManagedTools(policy.ShellEnabled, ShellPermissionAsk)
 	if err != nil {
 		return "", false, fmt.Errorf("derive managed shell rules: %w", err)
 	}
@@ -1819,10 +1937,14 @@ func agentTarget(agent string) (target, bool) {
 	return target{}, false
 }
 
-func canonicalBlock(betaTest bool, pointerInstructions bool) string {
-	text := managedBlockText
+func canonicalBlock(betaTest bool, pointerInstructions bool, shell policy.Shell) (string, error) {
+	source := managedBlockText
 	if pointerInstructions {
-		text = pointerBlockText
+		source = pointerBlockText
+	}
+	text, err := shellModeText(source, shell)
+	if err != nil {
+		return "", err
 	}
 	block := beginMarker + "\n" + text
 	if betaTest {
@@ -1832,7 +1954,7 @@ func canonicalBlock(betaTest bool, pointerInstructions bool) string {
 		}
 		block += "\n\n" + betaText
 	}
-	return block + "\n" + endMarker + "\n"
+	return block + "\n" + endMarker + "\n", nil
 }
 
 func agentInstructionContent(before []byte, named namedTarget, options Options) ([]byte, error) {
@@ -1843,7 +1965,13 @@ func agentInstructionContent(before []byte, named namedTarget, options Options) 
 			return nil, err
 		}
 	}
-	return managedContent(before, named.target.header, options.BetaTest, options.PointerInstructions)
+	return managedContent(
+		before,
+		named.target.header,
+		options.BetaTest,
+		options.PointerInstructions,
+		options.Shell,
+	)
 }
 
 func cursorRuleMetadata(before []byte) ([]byte, error) {
@@ -1894,6 +2022,7 @@ func managedContent(
 	header string,
 	betaTest bool,
 	pointerInstructions bool,
+	shell policy.Shell,
 ) ([]byte, error) {
 	text := string(before)
 	// The instruction file keeps the line ending it is written with, so the
@@ -1903,7 +2032,11 @@ func managedContent(
 	if err != nil {
 		return nil, err
 	}
-	block := withLineBreak(canonicalBlock(betaTest, pointerInstructions), lineBreak)
+	canonical, err := canonicalBlock(betaTest, pointerInstructions, shell)
+	if err != nil {
+		return nil, err
+	}
+	block := withLineBreak(canonical, lineBreak)
 	if found {
 		prefix := normalizeTrailingLineBreak(text[:start], lineBreak)
 		return []byte(prefix + block + text[end:]), nil
@@ -2123,9 +2256,15 @@ func claudePermissionFile() permissionFile {
 }
 
 // mergeClaudeSettings replaces this server's entries in all permission lists
-// with the current allow and ask entries, preserving foreign text.
-func mergeClaudeSettings(before []byte, shell ShellPermission) ([]byte, error) {
-	refill, err := claudeRefillLists(shell)
+// with the current allow and ask entries, preserving foreign text. In the
+// disabled shell mode the refill carries no shell rule, so the sweep removes
+// the ones an earlier enabled init wrote.
+func mergeClaudeSettings(
+	before []byte,
+	shell policy.Shell,
+	permission ShellPermission,
+) ([]byte, error) {
+	refill, err := claudeRefillLists(shell, permission)
 	if err != nil {
 		return nil, err
 	}
@@ -2305,8 +2444,11 @@ func claudePermissionListKeys() [2]string {
 
 // claudeRefillLists reports only the permission lists populated by the current
 // choice. An omitted list remains eligible for the sweep and is never created.
-func claudeRefillLists(shell ShellPermission) ([]permissionList, error) {
-	managed, err := ClaudeManagedTools(shell)
+func claudeRefillLists(
+	shell policy.Shell,
+	permission ShellPermission,
+) ([]permissionList, error) {
+	managed, err := ClaudeManagedTools(shell, permission)
 	if err != nil {
 		return nil, err
 	}
@@ -2466,10 +2608,11 @@ func isManagedClaudeTool(entry string) bool {
 func mergeCodexConfig(
 	before []byte,
 	root string,
+	shell policy.Shell,
 	shellPermission ShellPermission,
 	profile aiprofile.Profile,
 ) ([]byte, error) {
-	approvalLines, err := codexApprovalLines(shellPermission)
+	approvalLines, err := codexApprovalLines(shell, shellPermission)
 	if err != nil {
 		return nil, err
 	}
@@ -2556,8 +2699,13 @@ func managedToolNames(rules []string) []string {
 	return tools
 }
 
-func codexApprovalLines(shellPermission ShellPermission) ([]string, error) {
-	managedTools, err := ClaudeManagedTools(shellPermission)
+// codexApprovalLines derives the Codex approval modes from the managed Claude
+// permissions, so the disabled shell mode carries no line for a shell tool.
+func codexApprovalLines(
+	shell policy.Shell,
+	shellPermission ShellPermission,
+) ([]string, error) {
+	managedTools, err := ClaudeManagedTools(shell, shellPermission)
 	if err != nil {
 		return nil, err
 	}

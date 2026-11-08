@@ -23,6 +23,7 @@ const (
 	betaTestQuestionID           = "beta-test"
 	instructionsTargetQuestionID = "instructions-target"
 	aiFamiliesQuestionID         = "ai-families"
+	shellQuestionID              = "shell"
 	shellPermissionQuestionID    = "shell-permission"
 	claudePermissionsQuestionID  = "claude-permissions"
 	runnerQuestionIDPrefix       = "runner:"
@@ -94,6 +95,8 @@ type initQuestionPlan struct {
 	agentsFlag        string
 	shellPermission   agentinit.ShellPermission
 	claudePermissions agentinit.ClaudePermissions
+	// shell is the shell mode --shell gave; empty asks the shell question.
+	shell policy.Shell
 	// agents are the agents Apply writes for, as agentinit.SelectedAgents
 	// resolves them, so every question matches what Apply will plan.
 	agents             []string
@@ -109,7 +112,7 @@ type initQuestionPlan struct {
 // questions returns the questions to ask and the notices no question carries,
 // which the caller prints before asking.
 func (plan initQuestionPlan) questions() ([]questionnaire.Question, []string, error) {
-	questions := make([]questionnaire.Question, 0, len(plan.catalog.PermissionRequests())+7)
+	questions := make([]questionnaire.Question, 0, len(plan.catalog.PermissionRequests())+8)
 	if !plan.betaTestAnswered {
 		question, err := betaTestQuestion(plan.scope)
 		if err != nil {
@@ -141,19 +144,17 @@ func (plan initQuestionPlan) questions() ([]questionnaire.Question, []string, er
 	exclusionQuestions, exclusionNotices := plan.exclusions.questions()
 	questions = append(questions, exclusionQuestions...)
 	notices = append(notices, exclusionNotices...)
-	if plan.asksShellPermission() {
-		offer, current, offerErr := agentinit.OfferShellPermission(plan.scope, plan.agents)
-		if offerErr != nil {
-			return nil, nil, fmt.Errorf("offer shell permission: %w", offerErr)
-		}
-		questions = append(questions, shellPermissionQuestion(offer, current))
+	shellQuestions, err := plan.shellQuestions()
+	if err != nil {
+		return nil, nil, err
 	}
+	questions = append(questions, shellQuestions...)
 	if plan.asksClaudePermissions() {
 		path, pathErr := agentinit.ClaudeSettingsPath(plan.scope)
 		if pathErr != nil {
 			return nil, nil, fmt.Errorf("resolve Claude settings: %w", pathErr)
 		}
-		question, questionErr := claudePermissionsQuestion(path, plan.shellPermission)
+		question, questionErr := claudePermissionsQuestion(path, plan.shell, plan.shellPermission)
 		if questionErr != nil {
 			return nil, nil, questionErr
 		}
@@ -162,10 +163,46 @@ func (plan initQuestionPlan) questions() ([]questionnaire.Question, []string, er
 	return questions, notices, nil
 }
 
-// asksShellPermission reports whether Apply needs a shell permission that no
-// flag gave.
+func (plan initQuestionPlan) shellQuestions() ([]questionnaire.Question, error) {
+	var questions []questionnaire.Question
+	if plan.shell == "" {
+		question := shellQuestion(plan.recorded)
+		if plan.shellPermission != "" {
+			question.Validate = func(values []string) error {
+				if len(values) == 1 {
+					return validateShellPermission(policy.Shell(values[0]), plan.shellPermission)
+				}
+				return nil
+			}
+		}
+		questions = append(questions, question)
+	}
+	if plan.asksShellPermission() {
+		offer, current, offerErr := agentinit.OfferShellPermission(plan.scope, plan.agents)
+		if offerErr != nil {
+			return nil, fmt.Errorf("offer shell permission: %w", offerErr)
+		}
+		question := shellPermissionQuestion(offer, current)
+		if plan.shell == "" {
+			// KeepCurrent may not have a shell answer yet. The renderer sees the
+			// preceding shell answer before it reaches this question.
+			question.When = func(answers questionnaire.Answers) bool {
+				mode := answers[shellQuestionID]
+				return len(mode) == 0 ||
+					(len(mode) == 1 && mode[0] == string(policy.ShellEnabled))
+			}
+		}
+		questions = append(questions, question)
+	}
+	return questions, nil
+}
+
+// asksShellPermission reports whether Apply may need a shell permission that no
+// flag gave. Only the enabled shell mode has one, so --shell disabled rules the
+// question out.
 func (plan initQuestionPlan) asksShellPermission() bool {
-	return plan.shellPermission == "" &&
+	return plan.shell != policy.ShellDisabled &&
+		plan.shellPermission == "" &&
 		agentinit.PlansShellPermission(plan.agents, plan.claudePermissions, plan.writeMCPConfig)
 }
 
@@ -531,6 +568,62 @@ func runnerModeQuestion(
 	}
 }
 
+// shell returns the shell mode the policy records, and whether it records a
+// usable one; an unparsable policy records none.
+func (recorded recordedPolicy) shell() (policy.Shell, bool) {
+	if !recorded.found || recorded.parseErr != nil {
+		return "", false
+	}
+	shell, err := policy.ParseShell(string(recorded.parsed.Shell))
+	return shell, err == nil
+}
+
+func shellQuestion(recorded recordedPolicy) questionnaire.Question {
+	offer, current := policy.ShellEnabled, false
+	if shell, found := recorded.shell(); found {
+		offer, current = shell, true
+	}
+	return questionnaire.Question{
+		ID:      shellQuestionID,
+		Section: permissionsSection,
+		Subject: "Shell tools",
+		Title:   "Should JMW offer shell tools to your AI agents?",
+		Choices: []questionnaire.Choice{
+			{
+				Value:       string(policy.ShellEnabled),
+				Label:       "Enabled",
+				Description: "the JMW shell tools stay available",
+			},
+			{
+				Value: string(policy.ShellDisabled),
+				Label: "Disabled",
+				Description: "the server will not offer run_shell_command, start_shell_command " +
+					"and define_shell_block; tasks still run through the runners",
+			},
+		},
+		Defaults: []string{string(policy.ShellEnabled)},
+		Offer:    []string{string(offer)},
+		Current:  current,
+		Label:    "Shell tools",
+		Flag:     "--shell enabled|disabled",
+		Parse: func(value string) (string, bool) {
+			shell, err := policy.ParseShell(value)
+			return string(shell), err == nil
+		},
+		Unsupported: func(value string) error {
+			return fmt.Errorf("unsupported shell mode %q", value)
+		},
+		UnsupportedPrompt: func(value string) string {
+			return fmt.Sprintf(
+				"Unsupported shell mode %q; choose one of enabled, disabled.\n",
+				value,
+			)
+		},
+		ReadDescription:       "shell mode",
+		UnansweredDescription: "shell mode",
+	}
+}
+
 func shellPermissionQuestion(
 	offer agentinit.ShellPermission,
 	current bool,
@@ -584,19 +677,27 @@ func shellPermissionQuestion(
 }
 
 // claudePermissionsQuestion asks whether to write the JMW tool permissions
-// into the Claude Code settings at path. Which tools it says would still ask
-// follows the shell permission, which is always settled first: by its flag, or
-// by the shell question, which comes before this one.
+// into the Claude Code settings at path. Which tools it lists follows the shell
+// mode and, in the enabled mode, the shell permission, which are always settled
+// first: each by its flag, or by its own question, which comes before this one.
+// The disabled mode lists only the task tools and nothing that still asks.
 func claudePermissionsQuestion(
 	path string,
-	shellFlag agentinit.ShellPermission,
+	shellFlag policy.Shell,
+	shellPermissionFlag agentinit.ShellPermission,
 ) (questionnaire.Question, error) {
-	lists := make(map[agentinit.ShellPermission][]string, 2)
-	for _, permission := range []agentinit.ShellPermission{
-		agentinit.ShellPermissionAllow,
-		agentinit.ShellPermissionAsk,
-	} {
-		managed, err := agentinit.ClaudeManagedTools(permission)
+	type placement struct {
+		shell      policy.Shell
+		permission agentinit.ShellPermission
+	}
+	placements := []placement{
+		{shell: policy.ShellEnabled, permission: agentinit.ShellPermissionAllow},
+		{shell: policy.ShellEnabled, permission: agentinit.ShellPermissionAsk},
+		{shell: policy.ShellDisabled},
+	}
+	lists := make(map[placement][]string, len(placements))
+	for _, current := range placements {
+		managed, err := agentinit.ClaudeManagedTools(current.shell, current.permission)
 		if err != nil {
 			return questionnaire.Question{}, fmt.Errorf("resolve managed Claude tools: %w", err)
 		}
@@ -604,7 +705,7 @@ func claudePermissionsQuestion(
 		if len(managed.Ask) > 0 {
 			lines = append(lines, "With yes, these still ask every time: "+claudeToolNames(managed.Ask))
 		}
-		lists[permission] = lines
+		lists[current] = lines
 	}
 	return questionnaire.Question{
 		ID:      claudePermissionsQuestionID,
@@ -613,14 +714,20 @@ func claudePermissionsQuestion(
 		Subject: "Claude Code permissions",
 		Title:   "Should JMW allow its tools in the Claude Code settings?",
 		ContextFor: func(answers questionnaire.Answers) []string {
-			permission := shellFlag
-			if values, asked := answers[shellPermissionQuestionID]; asked {
-				permission = agentinit.ShellPermission(values[0])
+			answered := placement{shell: shellFlag}
+			if values, asked := answers[shellQuestionID]; asked {
+				answered.shell = policy.Shell(values[0])
+			}
+			if answered.shell == policy.ShellEnabled {
+				answered.permission = shellPermissionFlag
+				if values, asked := answers[shellPermissionQuestionID]; asked {
+					answered.permission = agentinit.ShellPermission(values[0])
+				}
 			}
 			return slices.Concat([]string{
 				"Claude Code asks you before it uses a tool its settings do not allow. " +
 					"JMW can allow its own tools in " + path + ".",
-			}, lists[permission])
+			}, lists[answered])
 		},
 		Choices: []questionnaire.Choice{
 			{

@@ -395,12 +395,11 @@ complete policy authoritative.
 
 A policy must select every registered runner. If it omits one, `serve` refuses
 to start and names the missing runners, so a truncated or hand-edited file never
-inherits a default. If `.just-mcp-work.json` is absent, every runner is
-disabled: no task is discovered or run, including in a fresh workspace where
-`init` has never run. The shell tools are unaffected and remain the escape hatch
-for genuinely ad-hoc commands. `serve` logs one warning naming the file and
-telling the operator to run `init`; deleting the policy cannot widen the task
-surface.
+inherits a default. If `.just-mcp-work.json` is absent or has no `shell` member,
+`serve` refuses to start, naming the file and telling the operator to run
+`just-mcp-work init`. The policy's `"shell": "enabled"` or `"shell": "disabled"`
+selection determines whether the three shell tools are offered, independently
+of runner modes.
 
 | Runner | Modes | Default |
 | --- | --- | --- |
@@ -653,12 +652,14 @@ Execution:
   `tail_bytes`.
 - **`start_task`** - background; returns a `run_id`. Inputs: `project_path`,
   `task_id`, `arguments`, `write_scope`, `task_timeout_ms`.
-- **`define_shell_block`** - define an ad-hoc shell block for this session.
+- **`define_shell_block`** - only with shell mode enabled; define an ad-hoc
+  shell block for this session.
   Inputs: `command`, `argv`, `working_directory`. Exactly one of `command` and
   `argv` defines shell text or an executable with fixed arguments. An argv
   block bypasses the shell; its first element must be nonblank. Later empty
   elements are preserved.
-- **`run_shell_command`** - an ad-hoc command with a receipt. Inputs:
+- **`run_shell_command`** - only with shell mode enabled; an ad-hoc command
+  with a receipt. Inputs:
   `command`, `block_id`, `arguments`, `working_directory`, `write_scope`,
   `task_timeout_ms`, `max_wait_ms`, `tail_bytes`, `stdout_format`. Exactly one
   of `command` and
@@ -666,7 +667,8 @@ Execution:
   and `working_directory` must not accompany it. `arguments` is accepted only
   for an argv block and is appended as exact process arguments.
   `stdout_format` accepts only `"json"` or omission.
-- **`start_shell_command`** - background; inputs: `command`, `block_id`,
+- **`start_shell_command`** - only with shell mode enabled; background.
+  Inputs: `command`, `block_id`,
   `arguments`, `working_directory`, `write_scope`, `task_timeout_ms`. Exactly
   one of `command` and
   `block_id` selects the command; `block_id` comes from `define_shell_block`,
@@ -787,19 +789,21 @@ field is expected and is not data loss.
 `time_to_task_timeout_ms` and check `process_alive`. A silent live process is
 usually waiting on something, not hung.
 
-**Run something that has no task.** Use `run_shell_command` with a
-workspace-relative `working_directory`, default `.`, and only when a compact
-receipt or a `tail_bytes` output slice is worth more than the full output. Shell
-runs land in the same ledger under the task ID `shell:command`, so `list_runs`,
+**Run something that has no task.** When the workspace policy enables shell
+tools, use `run_shell_command` with a workspace-relative `working_directory`,
+default `.`, and only when a compact receipt or a `tail_bytes` output slice is
+worth more than the full output. Shell runs land in the same ledger under the
+task ID `shell:command`, so `list_runs`,
 `search_run_logs`, and `get_run_logs` work on them too. This is for genuinely
 ad-hoc work, not a task hidden by a runner mode; do not edit a build file to
 expose or recreate such a task. Set `stdout_format: "json"` when a synchronous
 command emits one bounded JSON value that you want directly in the receipt.
 
-For a long block you will run more than once in one server session, define it
-once with `define_shell_block` and repeat it by `block_id`; that keeps the
-command text out of each repeat in the transcript. Definition fixes the working
-directory. For repeatable CLI calls, define an argv block and pass the full
+With shell tools enabled, for a long block you will run more than once in one
+server session, define it once with `define_shell_block` and repeat it by
+`block_id`; that keeps the command text out of each repeat in the transcript.
+Definition fixes the working directory. For repeatable CLI calls, define an
+argv block and pass the full
 argv in `arguments` whenever a run adds values: it must start with the argv the
 block fixed, and the elements after it are the values that change. Omit
 `arguments` to run the block's argv as defined. Repeating the fixed part is
@@ -897,6 +901,18 @@ preflight refuses and names the files and the widened selection.
 - `runner policy is missing registered runners ["..."]` - the workspace policy
   is incomplete. Run `init` to rewrite it; `serve` will not inherit omitted
   runners' defaults.
+- `workspace policy <path> is absent; run just-mcp-work init to write it,
+  including its "shell" member` - `serve` refuses to start without
+  the policy at `<path>`. Run `just-mcp-work init` for the workspace it names.
+- `workspace policy <path> has no "shell" member (written by an older init);
+  run just-mcp-work init to choose the shell mode` - `serve` refuses to start
+  with the policy at `<path>`; run `init` for the workspace it names
+  as described in [After an update](setup.md#after-an-update).
+- `<tool> is unavailable: the workspace policy sets "shell": "disabled"` - a
+  call to `define_shell_block`, `run_shell_command`, or `start_shell_command`
+  is refused with a JSON-RPC invalid-params error. The tools are not registered
+  in this mode; use discovered tasks and do not recreate a withheld task
+  through another shell path.
 - `managed manifest <path> is unreadable` - JMW cannot read or decode the state
   written by `init`. Run `just-mcp-work init --dir "<root>"`.
 - `managed manifest <path> has unsupported schema version <n>` or `is too new
@@ -934,7 +950,8 @@ preflight refuses and names the files and the widened selection.
   "<root>"`.
 
 Tool errors arrive as an MCP error result whose payload carries
-`error.message`.
+`error.message`, except the disabled-shell refusal above, which is a JSON-RPC
+error.
 
 ## Server configuration
 
@@ -950,13 +967,15 @@ The operator sets these; an agent cannot change them at runtime.
 | `--exclude` | - | none | Directories to skip on top of the policy. |
 
 `just-mcp-work init` writes the managed instruction block and the MCP
-configuration for the selected agents, and writes the runner policy.
+configuration for the selected agents, and writes the runner and shell policy.
+Shell mode comes from the workspace policy through `init`, not a `serve` flag
+or environment variable; see [Shell mode](setup.md#shell-mode).
 [Set up a workspace](setup.md) covers that setup flow.
 
 ## On-disk layout
 
 ```text
-<workspace root>/.just-mcp-work.json  runner policy
+<workspace root>/.just-mcp-work.json  runner and shell policy
 <workspace root>/.just-mcp-work/
 ├── managed.json              init record checked when serve starts
 ├── guide.txt                 generated agent reference
@@ -970,9 +989,9 @@ configuration for the selected agents, and writes the runner policy.
 ```
 
 JMW does not choose whether to share the policy. Commit it to share the team's
-runner modes; otherwise keep it per-machine, and a fresh checkout without it
-starts with every runner disabled. The repository ignore rule covers the
-`.just-mcp-work/` directory, not `.just-mcp-work.json`.
+runner and shell modes; otherwise keep it per-machine, and a fresh checkout
+without it makes `serve` refuse to start until `init` writes it. The repository
+ignore rule covers the `.just-mcp-work/` directory, not `.just-mcp-work.json`.
 
 This ledger is the source of truth for `get_run`, `search_run_logs`,
 `get_run_logs`, `list_runs`, and the duration statistics. Later runs prune it

@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/palchukovsky/just-mcp-work/internal/policy"
 )
 
 func TestApplyUpdatesJunctionedCodexConfigDirectory(t *testing.T) {
@@ -44,6 +46,7 @@ func TestApplyUpdatesJunctionedCodexConfigDirectory(t *testing.T) {
 	}
 
 	result, err := Apply(Options{
+		Shell:              policy.ShellEnabled,
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                dir,

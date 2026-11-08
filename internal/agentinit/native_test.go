@@ -17,11 +17,13 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/palchukovsky/just-mcp-work/internal/aiprofile"
+	"github.com/palchukovsky/just-mcp-work/internal/policy"
 )
 
 func nativeTestOptions(t *testing.T, root, agent string) Options {
 	t.Helper()
 	return Options{
+		Shell:              policy.ShellEnabled,
 		Dir:                root,
 		Agents:             []string{agent},
 		InstructionsTarget: InstructionsTargetWorkspace,
@@ -54,7 +56,7 @@ func TestNativeClientsGenerateUsableConfigsAndVerifyTheirManifest(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = VerifyManagedSurfaces(root); err != nil {
+			if _, err = VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 				t.Fatalf("verify new client: %v", err)
 			}
 			result, err := Apply(options)
@@ -66,7 +68,7 @@ func TestNativeClientsGenerateUsableConfigsAndVerifyTheirManifest(t *testing.T) 
 				[]byte("serve"), []byte("tampered")), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if _, err = VerifyManagedSurfaces(root); err == nil {
+			if _, err = VerifyManagedSurfaces(root, policy.ShellEnabled); err == nil {
 				t.Fatal("verification accepted a tampered native MCP entry")
 			}
 		})
@@ -120,7 +122,7 @@ func TestNativeClientProfilesFollowFamilySelection(t *testing.T) {
 				if !slices.Equal(entry.Args, want) {
 					t.Fatalf("generated args = %q, want %q", entry.Args, want)
 				}
-				if _, err = VerifyManagedSurfaces(root); err != nil {
+				if _, err = VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 					t.Fatal(err)
 				}
 				if result, applyErr := Apply(options); applyErr != nil || len(result.Paths) != 0 {
@@ -155,14 +157,14 @@ func TestNativeProfileChangeRequiresSelectingItsClient(t *testing.T) {
 			if err != nil || !bytes.Equal(before, after) {
 				t.Fatalf("rejected init changed the manifest: %v", err)
 			}
-			if _, err = VerifyManagedSurfaces(root); err != nil {
+			if _, err = VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 				t.Fatalf("rejected init changed a managed surface: %v", err)
 			}
 			options.Agents = append(options.Agents, config.agent)
 			if _, err = Apply(options); err != nil {
 				t.Fatal(err)
 			}
-			if _, err = VerifyManagedSurfaces(root); err != nil {
+			if _, err = VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -215,7 +217,7 @@ func TestNativeClientsPreserveOtherServersAndCleanOnlyTheirEntry(t *testing.T) {
 				bytes.Contains(after, []byte(serverName)) {
 				t.Fatalf("cleanup removed owner data or kept managed entry: %q, %v", after, err)
 			}
-			if _, err = VerifyManagedSurfaces(root); err != nil {
+			if _, err = VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -242,7 +244,8 @@ func TestDeselectedNativeConfigStaysManaged(t *testing.T) {
 		[]byte("serve"), []byte("tampered")), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = VerifyManagedSurfaces(root); err == nil || !strings.Contains(err.Error(), ".grok") {
+	if _, err = VerifyManagedSurfaces(root, policy.ShellEnabled); err == nil ||
+		!strings.Contains(err.Error(), ".grok") {
 		t.Fatalf("deselected native config escaped verification: %v", err)
 	}
 }
@@ -279,7 +282,7 @@ func TestNativeClientCleanupPreservesConfigFileSymlink(t *testing.T) {
 			}
 			assertFileSymlink(t, path)
 			assertNativeConfigCleaned(t, config.agent, target)
-			if _, err = VerifyManagedSurfaces(root); err != nil {
+			if _, err = VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 				t.Fatal(err)
 			}
 			options.WriteMCPConfig = true
@@ -287,7 +290,7 @@ func TestNativeClientCleanupPreservesConfigFileSymlink(t *testing.T) {
 				t.Fatalf("reinitialize cleaned config: %v", err)
 			}
 			assertFileSymlink(t, path)
-			if _, err = VerifyManagedSurfaces(root); err != nil {
+			if _, err = VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 				t.Fatal(err)
 			}
 		})

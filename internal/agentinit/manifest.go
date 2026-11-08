@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/palchukovsky/just-mcp-work/internal/aiprofile"
+	"github.com/palchukovsky/just-mcp-work/internal/policy"
 	"github.com/palchukovsky/just-mcp-work/internal/version"
 )
 
@@ -50,8 +51,8 @@ type managedManifest struct {
 	// written before the list replaced the single ai_family, is not recognized:
 	// serve refuses it and init chooses the families again.
 	AIFamilies aiprofile.Selection `json:"ai_families"`
-	// An omitted ShellPermission predates this field and means ask, the only
-	// shell permission those manifests could have recorded.
+	// In enabled shell mode, an omitted ShellPermission predates this field and
+	// means ask. Disabled shell mode records no shell permission.
 	ShellPermission string `json:"shell_permission,omitempty"`
 	// An absent AgentInstructions means workspace: every release before this
 	// field wrote agent instructions to the workspace scope by construction.
@@ -101,6 +102,7 @@ func planManifest(
 	instructionDestinations map[string]string,
 	betaTest bool,
 	pointerInstructions bool,
+	shell policy.Shell,
 	shellPermission ShellPermission,
 	families aiprofile.Selection,
 	selected map[string]struct{},
@@ -213,63 +215,94 @@ func planManifest(
 			betaTestChanged := recorded.BetaTest != betaTest
 			pointerInstructionsChanged :=
 				recorded.InstructionsPointer != pointerInstructions
-			if betaTestChanged || pointerInstructionsChanged {
-				var missingPaths []string
-				missingAgents := make(map[string]struct{})
-				for _, surface := range recorded.Surfaces {
-					if surface.Kind != manifestKindAgentInstructions {
+			// The manifest records no shell mode, so a carried block counts as
+			// generated under the other one only when it is exactly that block.
+			otherShellDigest, digestErr := otherShellInstructionBlockDigest(recorded, shell)
+			if digestErr != nil {
+				return nil, nil, digestErr
+			}
+			blockModeChanged := betaTestChanged || pointerInstructionsChanged
+			var missingPaths []string
+			missingAgents := make(map[string]struct{})
+			shellChanged := false
+			for _, surface := range recorded.Surfaces {
+				if surface.Kind != manifestKindAgentInstructions {
+					continue
+				}
+				for _, named := range agentTargets() {
+					if !surfacePathMatchesTarget(surface.Path, named.target.path) {
 						continue
 					}
-					for _, named := range agentTargets() {
-						if !surfacePathMatchesTarget(surface.Path, named.target.path) {
-							continue
-						}
-						if _, ok := selected[named.name]; !ok &&
-							!slices.Contains(missingPaths, surface.Path) {
-							missingPaths = append(missingPaths, surface.Path)
-							missingAgents[named.name] = struct{}{}
-						}
-						break
+					surfaceShellChanged := otherShellDigest != "" &&
+						surface.SHA256 == otherShellDigest
+					if _, ok := selected[named.name]; !ok &&
+						(blockModeChanged || surfaceShellChanged) &&
+						!slices.Contains(missingPaths, surface.Path) {
+						missingPaths = append(missingPaths, surface.Path)
+						missingAgents[named.name] = struct{}{}
+						shellChanged = shellChanged || surfaceShellChanged
 					}
-				}
-				if recordedTarget == InstructionsTargetMachine {
-					machinePaths, machineAgents, machineErr :=
-						recordedMachineInstructionsOutsideSelection(recorded, selected)
-					if machineErr != nil {
-						return nil, nil, machineErr
-					}
-					missingPaths = append(missingPaths, machinePaths...)
-					for name := range machineAgents {
-						missingAgents[name] = struct{}{}
-					}
-				}
-				if len(missingPaths) > 0 {
-					selectedNames := selectedInstructionAgentNames(selected)
-					requiredNames := make([]string, 0, len(selectedNames)+len(missingAgents))
-					for _, named := range agentTargets() {
-						_, isSelected := selected[named.name]
-						_, isMissing := missingAgents[named.name]
-						if isSelected || isMissing {
-							requiredNames = append(requiredNames, named.name)
-						}
-					}
-					changedMode := "instruction-block mode"
-					if betaTestChanged && pointerInstructionsChanged {
-						changedMode = "beta-test and instruction-block modes"
-					} else if betaTestChanged {
-						changedMode = "beta-test mode"
-					}
-					return nil, nil, fmt.Errorf(
-						"cannot change %s with --agents %s: managed "+
-							"agent-instruction files outside the selection: %s; "+
-							"re-run with --agents %s",
-						changedMode,
-						strings.Join(selectedNames, ","),
-						strings.Join(missingPaths, ", "),
-						strings.Join(requiredNames, ","),
-					)
+					break
 				}
 			}
+			// A machine target records one digest for every file it wrote outside
+			// the workspace, so that digest stands for each of them.
+			machineShellChanged := otherShellDigest != "" &&
+				recorded.AgentInstructions != nil &&
+				recorded.AgentInstructions.SHA256 == otherShellDigest
+			if recordedTarget == InstructionsTargetMachine &&
+				(blockModeChanged || machineShellChanged) {
+				machinePaths, machineAgents, machineErr :=
+					recordedMachineInstructionsOutsideSelection(recorded, selected)
+				if machineErr != nil {
+					return nil, nil, machineErr
+				}
+				missingPaths = append(missingPaths, machinePaths...)
+				for name := range machineAgents {
+					missingAgents[name] = struct{}{}
+				}
+				shellChanged = shellChanged || (machineShellChanged && len(machinePaths) > 0)
+			}
+			if len(missingPaths) > 0 {
+				selectedNames := selectedInstructionAgentNames(selected)
+				requiredNames := make([]string, 0, len(selectedNames)+len(missingAgents))
+				for _, named := range agentTargets() {
+					_, isSelected := selected[named.name]
+					_, isMissing := missingAgents[named.name]
+					if isSelected || isMissing {
+						requiredNames = append(requiredNames, named.name)
+					}
+				}
+				var changedModes []string
+				if betaTestChanged {
+					changedModes = append(changedModes, "beta-test")
+				}
+				if pointerInstructionsChanged {
+					changedModes = append(changedModes, "instruction-block")
+				}
+				if shellChanged {
+					changedModes = append(changedModes, "shell")
+				}
+				changedMode := changedModes[0] + " mode"
+				if count := len(changedModes); count > 1 {
+					lastSeparator := " and "
+					if count > 2 {
+						lastSeparator = ", and "
+					}
+					changedMode = strings.Join(changedModes[:count-1], ", ") +
+						lastSeparator + changedModes[count-1] + " modes"
+				}
+				return nil, nil, fmt.Errorf(
+					"cannot change %s with --agents %s: managed "+
+						"agent-instruction files outside the selection: %s; "+
+						"re-run with --agents %s",
+					changedMode,
+					strings.Join(selectedNames, ","),
+					strings.Join(missingPaths, ", "),
+					strings.Join(requiredNames, ","),
+				)
+			}
+			permissionShellChanged := false
 			for _, config := range permissionAgents {
 				if _, isSelected := selected[config.agent]; isSelected {
 					continue
@@ -282,8 +315,23 @@ func planManifest(
 					}
 				}
 				if carriedSurface != nil {
+					otherShellDigest, otherDigestErr := otherShellPermissionDigest(
+						scope,
+						path,
+						recorded,
+						shell,
+						families,
+						*carriedSurface,
+						antigravityServerName,
+					)
+					if otherDigestErr != nil {
+						return nil, nil, otherDigestErr
+					}
+					permissionShellChanged = permissionShellChanged ||
+						(otherShellDigest != "" && carriedSurface.SHA256 == otherShellDigest)
 					surfaces = append(surfaces, *carriedSurface)
-					if recordedShellPermission == "" {
+					// The disabled shell mode has no shell permission to record.
+					if shell == policy.ShellEnabled && recordedShellPermission == "" {
 						recordedShellPermission = recorded.ShellPermission
 						if recordedShellPermission == "" {
 							recordedShellPermission = string(ShellPermissionAsk)
@@ -295,8 +343,8 @@ func planManifest(
 			if existingShellPermission == "" {
 				existingShellPermission = ShellPermissionAsk
 			}
-			if recordedShellPermission != "" &&
-				existingShellPermission != ShellPermission(recordedShellPermission) {
+			if permissionShellChanged || (recordedShellPermission != "" &&
+				existingShellPermission != ShellPermission(recordedShellPermission)) {
 				var missingPaths []string
 				missingAgents := make(map[string]struct{})
 				for _, config := range permissionAgents {
@@ -322,9 +370,16 @@ func planManifest(
 							requiredNames = append(requiredNames, named.name)
 						}
 					}
+					// A carried surface of the other shell mode differs in more than the
+					// permission, so the mode is what the selection cannot carry.
+					changed := "shell permission"
+					if permissionShellChanged {
+						changed = "shell mode"
+					}
 					return nil, nil, fmt.Errorf(
-						"cannot change shell permission with --agents %s: managed permission "+
+						"cannot change %s with --agents %s: managed permission "+
 							"files outside the selection: %s; re-run with --agents %s",
+						changed,
 						strings.Join(selectedNames, ","),
 						strings.Join(missingPaths, ", "),
 						strings.Join(requiredNames, ","),
@@ -347,6 +402,10 @@ func planManifest(
 			notes = append(notes, destinationNotes...)
 		}
 	}
+	blockDigest, err := instructionBlockDigest(betaTest, pointerInstructions, shell)
+	if err != nil {
+		return nil, nil, err
+	}
 	after, err := json.MarshalIndent(
 		managedManifest{
 			SchemaVersion:         manifestSchemaVersion,
@@ -359,7 +418,7 @@ func planManifest(
 			AgentInstructions: &agentInstructions{
 				Target: string(instructionsTarget),
 				Agents: selectedInstructionAgentNames(selected),
-				SHA256: instructionBlockDigest(betaTest, pointerInstructions),
+				SHA256: blockDigest,
 			},
 			Surfaces: surfaces,
 		},
@@ -758,8 +817,129 @@ func managedFragmentDigest(fragment []byte) string {
 // instructionBlockDigest hashes the instruction block this binary generates.
 // The block is the same for every agent and every target: the per-agent header
 // sits outside the markers and is not part of the managed fragment.
-func instructionBlockDigest(betaTest bool, pointerInstructions bool) string {
-	return managedFragmentDigest([]byte(canonicalBlock(betaTest, pointerInstructions)))
+func instructionBlockDigest(
+	betaTest bool,
+	pointerInstructions bool,
+	shell policy.Shell,
+) (string, error) {
+	block, err := canonicalBlock(betaTest, pointerInstructions, shell)
+	if err != nil {
+		return "", err
+	}
+	return managedFragmentDigest([]byte(block)), nil
+}
+
+func otherShellMode(shell policy.Shell) (policy.Shell, error) {
+	switch shell {
+	case policy.ShellEnabled:
+		return policy.ShellDisabled, nil
+	case policy.ShellDisabled:
+		return policy.ShellEnabled, nil
+	default:
+		return "", fmt.Errorf("unsupported shell mode %q", shell)
+	}
+}
+
+// recordedEnabledShellPermission reads the permission for an enabled shell mode.
+// Manifests that predate the field used ask.
+func recordedEnabledShellPermission(value string) (ShellPermission, error) {
+	if value == "" {
+		return ShellPermissionAsk, nil
+	}
+	return ParseShellPermission(value)
+}
+
+// otherShellInstructionBlockDigest hashes the instruction block the recorded
+// beta-test and instruction-block modes generate under the shell mode other
+// than shell. It returns "" when both shell modes generate the same block (the
+// pointer form): such a carried block is right in either mode, so it never
+// holds back a shell-mode change.
+func otherShellInstructionBlockDigest(
+	recorded managedManifest,
+	shell policy.Shell,
+) (string, error) {
+	other, err := otherShellMode(shell)
+	if err != nil {
+		return "", fmt.Errorf("validate shell mode: %w", err)
+	}
+	current, err := instructionBlockDigest(recorded.BetaTest, recorded.InstructionsPointer, shell)
+	if err != nil {
+		return "", err
+	}
+	otherDigest, err := instructionBlockDigest(
+		recorded.BetaTest,
+		recorded.InstructionsPointer,
+		other,
+	)
+	if err != nil {
+		return "", err
+	}
+	if otherDigest == current {
+		return "", nil
+	}
+	return otherDigest, nil
+}
+
+// otherShellPermissionDigest hashes the managed permission fragment (Claude
+// settings or Cursor permissions) this binary generates for surface under the
+// shell mode other than shell: under the enabled mode with the recorded shell
+// permission, an omitted one meaning ask as managedManifest documents, and
+// under the disabled mode with none. It is empty when both modes generate the
+// same fragment, as Cursor's allow-only list does when the shell tool is only
+// asked for, so such a carried surface never counts as changed.
+func otherShellPermissionDigest(
+	scope string,
+	manifestPath string,
+	recorded managedManifest,
+	shell policy.Shell,
+	families aiprofile.Selection,
+	surface manifestSurface,
+	antigravityServerName string,
+) (string, error) {
+	other, err := otherShellMode(shell)
+	if err != nil {
+		return "", fmt.Errorf("validate shell mode: %w", err)
+	}
+	enabledPermission, err := recordedEnabledShellPermission(recorded.ShellPermission)
+	if err != nil {
+		return "", fmt.Errorf(
+			"read shell permission from managed manifest %s: %w",
+			manifestPath,
+			err,
+		)
+	}
+	digest := func(mode policy.Shell) (string, error) {
+		var permission ShellPermission
+		if mode == policy.ShellEnabled {
+			permission = enabledPermission
+		}
+		generated, generationErr := generatedManifestSurface(
+			scope,
+			recorded.BetaTest,
+			recorded.InstructionsPointer,
+			mode,
+			permission,
+			families,
+			surface,
+			antigravityServerName,
+		)
+		if generationErr != nil {
+			return "", generationErr
+		}
+		return generated.SHA256, nil
+	}
+	otherDigest, err := digest(other)
+	if err != nil {
+		return "", err
+	}
+	currentDigest, err := digest(shell)
+	if err != nil {
+		return "", err
+	}
+	if otherDigest == currentDigest {
+		return "", nil
+	}
+	return otherDigest, nil
 }
 
 func appendManifestSurface(
@@ -1048,11 +1228,20 @@ func ReadRecordedAIFamilies(root string) (aiprofile.Selection, bool, error) {
 
 // VerifyManagedSurfaces checks that the generated workspace configuration
 // recorded by the last init still matches this binary and the files on disk.
-// It returns the verified recorded modes after successful verification; a missing
-// manifest is accepted without modes, and every error returns an empty result.
+// The texts for agents are regenerated with shell, the workspace policy's shell
+// mode, so a mode changed by hand after init no longer matches them; an empty
+// or unknown mode is refused. The client permissions are regenerated with the
+// mode as well: under the enabled mode with the recorded shell permission, and
+// under the disabled mode with none, which also refuses a manifest that records
+// one. It returns the verified recorded modes after
+// successful verification; a missing manifest is accepted without modes, and
+// every error returns an empty result.
 //
 //nolint:gocyclo // Each refusal stage stays explicit so its recovery message remains specific.
-func VerifyManagedSurfaces(root string) (ManagedSurfaces, error) {
+func VerifyManagedSurfaces(root string, shell policy.Shell) (ManagedSurfaces, error) {
+	if _, err := policy.ParseShell(string(shell)); err != nil {
+		return ManagedSurfaces{}, fmt.Errorf("validate shell mode: %w", err)
+	}
 	manifestPath := filepath.Join(root, manifestFile)
 	data, exists, err := readOptionalFile(manifestPath)
 	if err != nil {
@@ -1107,18 +1296,28 @@ func VerifyManagedSurfaces(root string) (ManagedSurfaces, error) {
 			managedManifestRecovery(root),
 		)
 	}
-	shellPermission := ShellPermissionAsk
-	if manifest.ShellPermission != "" {
-		parsed, parseErr := ParseShellPermission(manifest.ShellPermission)
-		if parseErr != nil {
+	// Only the enabled shell mode has a shell permission. A manifest that records
+	// one under the disabled mode was written under the enabled mode.
+	var shellPermission ShellPermission
+	if shell == policy.ShellDisabled && manifest.ShellPermission != "" {
+		return ManagedSurfaces{}, fmt.Errorf(
+			"generated configuration changed since it was written for %s "+
+				"(recorded by just-mcp-work %s); %s",
+			manifestPath,
+			manifest.Release,
+			managedManifestRecovery(root),
+		)
+	}
+	if shell == policy.ShellEnabled {
+		shellPermission, err = recordedEnabledShellPermission(manifest.ShellPermission)
+		if err != nil {
 			return ManagedSurfaces{}, fmt.Errorf(
 				"managed manifest %s is unusable: %w; %s",
 				manifestPath,
-				parseErr,
+				err,
 				managedManifestRecovery(root),
 			)
 		}
-		shellPermission = parsed
 	}
 
 	resolvedPaths := make([]string, len(manifest.Surfaces))
@@ -1146,7 +1345,7 @@ func VerifyManagedSurfaces(root string) (ManagedSurfaces, error) {
 		}
 	}
 	for index, recorded := range manifest.Surfaces {
-		path, err := findScopedConfig(
+		path, pathErr := findScopedConfig(
 			root,
 			scopedConfig{
 				relative: filepath.FromSlash(recorded.Path),
@@ -1154,12 +1353,12 @@ func VerifyManagedSurfaces(root string) (ManagedSurfaces, error) {
 				lower:    "managed surface",
 			},
 		)
-		if err != nil {
+		if pathErr != nil {
 			return ManagedSurfaces{}, fmt.Errorf(
 				"managed manifest %s is unusable: path %q: %w; %s",
 				manifestPath,
 				recorded.Path,
-				err,
+				pathErr,
 				managedManifestRecovery(root),
 			)
 		}
@@ -1167,20 +1366,21 @@ func VerifyManagedSurfaces(root string) (ManagedSurfaces, error) {
 	}
 
 	for index, recorded := range manifest.Surfaces {
-		generated, err := generatedManifestSurface(
+		generated, generationErr := generatedManifestSurface(
 			root,
 			manifest.BetaTest,
 			manifest.InstructionsPointer,
+			shell,
 			shellPermission,
 			families,
 			recorded,
 			antigravityName,
 		)
-		if err != nil {
+		if generationErr != nil {
 			return ManagedSurfaces{}, fmt.Errorf(
 				"managed manifest %s is unreadable: %w; %s",
 				manifestPath,
-				err,
+				generationErr,
 				managedManifestRecovery(root),
 			)
 		}
@@ -1199,14 +1399,19 @@ func VerifyManagedSurfaces(root string) (ManagedSurfaces, error) {
 	// the loop above never sees it and the recorded digest is the only thing
 	// that catches a release changing the block. Check it only when no surface
 	// covers the block already, so one change never refuses twice.
+	blockDigest, err := instructionBlockDigest(
+		manifest.BetaTest,
+		manifest.InstructionsPointer,
+		shell,
+	)
+	if err != nil {
+		return ManagedSurfaces{}, fmt.Errorf("generate agent instructions: %w", err)
+	}
 	if manifest.AgentInstructions != nil && manifest.AgentInstructions.SHA256 != "" &&
 		!slices.ContainsFunc(manifest.Surfaces, func(surface manifestSurface) bool {
 			return surface.Kind == manifestKindAgentInstructions
 		}) &&
-		manifest.AgentInstructions.SHA256 != instructionBlockDigest(
-			manifest.BetaTest,
-			manifest.InstructionsPointer,
-		) {
+		manifest.AgentInstructions.SHA256 != blockDigest {
 		return ManagedSurfaces{}, fmt.Errorf(
 			"generated agent instructions changed since they were written outside this "+
 				"workspace (recorded by just-mcp-work %s); %s",
@@ -1294,6 +1499,7 @@ func generatedManifestSurface(
 	root string,
 	betaTest bool,
 	pointerInstructions bool,
+	shell policy.Shell,
 	shellPermission ShellPermission,
 	families aiprofile.Selection,
 	recorded manifestSurface,
@@ -1301,23 +1507,24 @@ func generatedManifestSurface(
 ) (manifestSurface, error) {
 	switch recorded.Kind {
 	case manifestKindAgentInstructions:
-		return newManifestSurface(
-			recorded.Path,
-			recorded.Kind,
-			[]byte(canonicalBlock(betaTest, pointerInstructions)),
-		), nil
+		block, err := canonicalBlock(betaTest, pointerInstructions, shell)
+		if err != nil {
+			return manifestSurface{}, err
+		}
+		return newManifestSurface(recorded.Path, recorded.Kind, []byte(block)), nil
 	case manifestKindAgentGuide:
-		return newManifestSurface(
-			recorded.Path,
-			recorded.Kind,
-			[]byte(promptText+"\n"),
-		), nil
+		guide, err := shellModeText(promptText, shell)
+		if err != nil {
+			return manifestSurface{}, err
+		}
+		return newManifestSurface(recorded.Path, recorded.Kind, []byte(guide+"\n")), nil
 	case manifestKindGrokConfig, manifestKindAntigravityConfig, manifestKindCursorConfig:
 		return generatedNativeMCPSurface(recorded.Kind, root, families, antigravityServerName)
 	case manifestKindCodexConfig:
 		content, err := mergeCodexConfig(
 			nil,
 			root,
+			shell,
 			shellPermission,
 			families.ProfileFor(aiprofile.FamilyCodex),
 		)
@@ -1344,21 +1551,9 @@ func generatedManifestSurface(
 		}
 		return newManifestSurface(recorded.Path, recorded.Kind, fragment), nil
 	case manifestKindCursorPermissions:
-		return generatedCursorPermissions(shellPermission)
+		return generatedCursorPermissions(shell, shellPermission)
 	case manifestKindClaudeSettings:
-		permissions, err := ClaudeManagedTools(shellPermission)
-		if err != nil {
-			return manifestSurface{}, err
-		}
-		managed := map[string][]string{"allow": permissions.Allow}
-		if len(permissions.Ask) > 0 {
-			managed["ask"] = permissions.Ask
-		}
-		fragment, err := marshalManagedPermissionFragment(managed)
-		if err != nil {
-			return manifestSurface{}, fmt.Errorf("encode managed permissions: %w", err)
-		}
-		return newManifestSurface(recorded.Path, recorded.Kind, fragment), nil
+		return generatedClaudeSettingsSurface(shell, shellPermission, recorded)
 	default:
 		return manifestSurface{}, fmt.Errorf(
 			"unknown managed surface kind %q for %s",
@@ -1366,6 +1561,26 @@ func generatedManifestSurface(
 			recorded.Path,
 		)
 	}
+}
+
+func generatedClaudeSettingsSurface(
+	shell policy.Shell,
+	shellPermission ShellPermission,
+	recorded manifestSurface,
+) (manifestSurface, error) {
+	permissions, err := ClaudeManagedTools(shell, shellPermission)
+	if err != nil {
+		return manifestSurface{}, err
+	}
+	managed := map[string][]string{"allow": permissions.Allow}
+	if len(permissions.Ask) > 0 {
+		managed["ask"] = permissions.Ask
+	}
+	fragment, err := marshalManagedPermissionFragment(managed)
+	if err != nil {
+		return manifestSurface{}, fmt.Errorf("encode managed permissions: %w", err)
+	}
+	return newManifestSurface(recorded.Path, recorded.Kind, fragment), nil
 }
 
 // manifestSurfaceFromContent reads a surface's managed fragment from its file.

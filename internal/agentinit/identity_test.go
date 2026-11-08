@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/palchukovsky/just-mcp-work/internal/policy"
 )
 
 const identityConfig = ".agents/mcp_config.json"
@@ -72,7 +74,7 @@ func TestAntigravityIdentityRootsProfilesAndIdempotence(t *testing.T) {
 				!bytes.Contains(readIdentityFile(t, root, ".codex/config.toml"), []byte(codexTable)) {
 				t.Fatal("Antigravity identity changed another client's identity")
 			}
-			if _, err = VerifyManagedSurfaces(root); err != nil {
+			if _, err = VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 				t.Fatalf("selected identity did not verify: %v", err)
 			}
 			options.AntigravityServerName = ""
@@ -118,7 +120,7 @@ func TestAntigravityIdentityWorktreeUsesItsOwnRoot(t *testing.T) {
 	if !bytes.Equal(mainConfig, readIdentityFile(t, mainRoot, identityConfig)) {
 		t.Fatal("worktree init changed main checkout config")
 	}
-	if _, err = VerifyManagedSurfaces(worktree); err != nil {
+	if _, err = VerifyManagedSurfaces(worktree, policy.ShellEnabled); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -140,7 +142,7 @@ func TestAntigravityIdentityMigrationPreservesUnownedState(t *testing.T) {
 	manifest.SchemaVersion = 1
 	manifest.AntigravityServerName = nil
 	writeJSONFile(t, filepath.Join(root, manifestFile), manifest)
-	if _, err := VerifyManagedSurfaces(root); err != nil {
+	if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 		t.Fatalf("legacy canonical manifest rejected: %v", err)
 	}
 	for _, name := range []string{"jmw-scoped-one", "jmw-scoped-two", serverName} {
@@ -157,7 +159,7 @@ func TestAntigravityIdentityMigrationPreservesUnownedState(t *testing.T) {
 			!bytes.Contains(data, []byte(`"other":{"command":"other","env":{"X":"Y"}}`)) {
 			t.Fatalf("migration changed unrelated auth or server bytes: %s", data)
 		}
-		if _, err := VerifyManagedSurfaces(root); err != nil {
+		if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -223,7 +225,7 @@ func TestAntigravityIdentityDigestBindsName(t *testing.T) {
 	name := "jmw-imposter"
 	manifest.AntigravityServerName = &name
 	writeJSONFile(t, filepath.Join(root, manifestFile), manifest)
-	if _, err := VerifyManagedSurfaces(root); err == nil {
+	if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err == nil {
 		t.Fatal("recorded digest did not bind the selected identity")
 	}
 }
@@ -299,7 +301,7 @@ func TestAntigravityIdentityTamperRepairRemovalAndDeselection(t *testing.T) {
 				manifest.AntigravityServerName = &name
 			}
 			writeJSONFile(t, filepath.Join(root, manifestFile), manifest)
-			if _, err := VerifyManagedSurfaces(root); err == nil {
+			if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err == nil {
 				t.Fatal("tampered or missing identity escaped managed verification")
 			}
 			options.AntigravityServerName = ""
@@ -345,7 +347,7 @@ func assertIdentityRepairLifecycle(t *testing.T, root string, options Options, e
 	if err != nil {
 		t.Fatalf("same-identity repair failed: %v", err)
 	}
-	if _, err = VerifyManagedSurfaces(root); err != nil {
+	if _, err = VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 		t.Fatalf("repair did not restore verification: %v", err)
 	}
 	options.Agents = []string{"codex"}
@@ -362,7 +364,7 @@ func assertIdentityRepairLifecycle(t *testing.T, root string, options Options, e
 	if _, err = Apply(options); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = VerifyManagedSurfaces(root); err != nil {
+	if _, err = VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 		t.Fatal(err)
 	}
 	options.WriteMCPConfig = true
@@ -420,7 +422,7 @@ func TestAntigravityIdentityFormatSurvivesRemoval(t *testing.T) {
 				writeJSONFile(t, filepath.Join(root, manifestFile), document)
 				broken := readIdentityFile(t, root, manifestFile)
 				before := readIdentityFile(t, root, identityConfig)
-				_, verifyErr := VerifyManagedSurfaces(root)
+				_, verifyErr := VerifyManagedSurfaces(root, policy.ShellEnabled)
 				options.WriteMCPConfig = true
 				options.AntigravityServerName = ""
 				_, err := Apply(options)
@@ -488,7 +490,7 @@ func TestAntigravityIdentityUpgradesLegacyCarry(t *testing.T) {
 	manifest.SchemaVersion = 1
 	manifest.AntigravityServerName = nil
 	writeJSONFile(t, filepath.Join(root, manifestFile), manifest)
-	if _, err := VerifyManagedSurfaces(root); err != nil {
+	if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 		t.Fatalf("genuine pre-identity canonical manifest rejected: %v", err)
 	}
 	options.Agents = []string{"codex"}
@@ -501,7 +503,7 @@ func TestAntigravityIdentityUpgradesLegacyCarry(t *testing.T) {
 		*upgraded.AntigravityServerName != serverName {
 		t.Fatalf("legacy carry did not record the canonical identity: %s", data)
 	}
-	if _, err := VerifyManagedSurfaces(root); err != nil {
+	if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 		t.Fatalf("legacy carry lost identity metadata: %v", err)
 	}
 }
@@ -518,7 +520,7 @@ func TestAntigravityIdentityTooNewManifest(t *testing.T) {
 	manifest.SchemaVersion = manifestSchemaVersion + 1
 	writeJSONFile(t, filepath.Join(root, manifestFile), manifest)
 	before := readIdentityFile(t, root, manifestFile)
-	if _, err := VerifyManagedSurfaces(root); err == nil ||
+	if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err == nil ||
 		!strings.Contains(err.Error(), "is too new") ||
 		!strings.Contains(err.Error(), "release that wrote it") {
 		t.Fatalf("newer identity manifest not reported as too new: %v", err)
@@ -572,7 +574,7 @@ func TestAntigravityIdentityRepairWithoutRecordedSurface(t *testing.T) {
 			if write && identityDocument(t, root)["jmw-repaired"] == nil {
 				t.Fatal("identity repair did not write the selected entry")
 			}
-			if _, err = VerifyManagedSurfaces(root); err != nil {
+			if _, err = VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 				t.Fatalf("repaired identity does not verify: %v", err)
 			}
 		})

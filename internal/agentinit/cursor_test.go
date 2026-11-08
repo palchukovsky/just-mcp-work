@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/palchukovsky/just-mcp-work/internal/policy"
 )
 
 func cursorPermissionsContent(t *testing.T, root string) []byte {
@@ -78,7 +80,7 @@ func TestCursorPermissionsFreshSelection(t *testing.T) {
 			}
 			data := cursorPermissionsContent(t, root)
 			allow := cursorAllowEntries(t, data)
-			managed, err := ClaudeManagedTools(test.shell)
+			managed, err := ClaudeManagedTools(policy.ShellEnabled, test.shell)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -104,10 +106,37 @@ func TestCursorPermissionsFreshSelection(t *testing.T) {
 				t.Fatalf("Cursor-only selection created Claude settings: %v", err)
 			}
 			assertCursorPermissionManifest(t, root, test.shell, data)
-			if _, err = VerifyManagedSurfaces(root); err != nil {
+			if _, err = VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 				t.Fatalf("verify fresh Cursor permissions: %v", err)
 			}
 		})
+	}
+}
+
+func TestCursorPermissionsDisabledShellAllowsNoShellTool(t *testing.T) {
+	root := t.TempDir()
+	options := nativeTestOptions(t, root, "cursor")
+	options.Shell = policy.ShellDisabled
+	options.ShellPermission = ""
+	options.ClaudePermissions = ""
+	if _, err := Apply(options); err != nil {
+		t.Fatal(err)
+	}
+	allow := cursorAllowEntries(t, cursorPermissionsContent(t, root))
+	for _, entry := range allow {
+		if strings.Contains(entry, "shell") {
+			t.Fatalf("disabled shell mode allowed a shell tool in Cursor: %q", allow)
+		}
+	}
+	managed, err := ClaudeManagedTools(policy.ShellDisabled, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(allow) != len(managed.Allow) {
+		t.Fatalf("Cursor allow = %q, want the %d disabled-mode roster entries", allow, len(managed.Allow))
+	}
+	if _, err = VerifyManagedSurfaces(root, policy.ShellDisabled); err != nil {
+		t.Fatalf("verify disabled-mode Cursor permissions: %v", err)
 	}
 }
 
@@ -153,7 +182,7 @@ func TestCursorPermissionsRepairMissingDeny(t *testing.T) {
 	if after := string(cursorPermissionsContent(t, root)); after != want {
 		t.Fatalf("rerun did not add only an empty deny: got %q, want %q", after, want)
 	}
-	if _, err := VerifyManagedSurfaces(root); err != nil {
+	if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 		t.Fatalf("verify repaired Cursor permissions: %v", err)
 	}
 	if result, err := Apply(options); err != nil || len(result.Paths) != 0 {
@@ -163,7 +192,7 @@ func TestCursorPermissionsRepairMissingDeny(t *testing.T) {
 
 func TestCursorPermissionsManifestRecordsShellWithoutCodex(t *testing.T) {
 	root := t.TempDir()
-	surface, err := generatedCursorPermissions(ShellPermissionAllow)
+	surface, err := generatedCursorPermissions(policy.ShellEnabled, ShellPermissionAllow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,6 +203,7 @@ func TestCursorPermissionsManifestRecordsShellWithoutCodex(t *testing.T) {
 		nil,
 		false,
 		false,
+		policy.ShellEnabled,
 		ShellPermissionAllow,
 		testAIFamilies(),
 		map[string]struct{}{"cursor": {}},
@@ -319,7 +349,7 @@ func TestCursorPermissionsPreserveForeignTextAndDeny(t *testing.T) {
 				}
 			}
 		}
-		if _, err := VerifyManagedSurfaces(root); err != nil {
+		if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 			t.Fatalf("foreign Cursor content entered the manifest hash: %v", err)
 		}
 	}
@@ -362,7 +392,7 @@ func TestCursorPermissionsDenyDoesNotAffectHash(t *testing.T) {
 		[]byte("Mcp(just-mcp-work:other_deny)"),
 	)
 	writeCursorPermissions(t, root, changed)
-	if _, err := VerifyManagedSurfaces(root); err != nil {
+	if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 		t.Fatalf("Cursor deny was hashed: %v", err)
 	}
 	if _, err := Apply(options); err != nil {
@@ -410,7 +440,7 @@ func TestCursorPermissionsCleanupPreservesConfigFileSymlink(t *testing.T) {
 	if string(bytes.TrimSpace(after)) != "{}" {
 		t.Fatalf("cleaned Cursor permissions symlink target = %q, want {}", after)
 	}
-	if _, err = VerifyManagedSurfaces(root); err != nil {
+	if _, err = VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 		t.Fatal(err)
 	}
 	options.WriteMCPConfig = true
@@ -418,7 +448,7 @@ func TestCursorPermissionsCleanupPreservesConfigFileSymlink(t *testing.T) {
 		t.Fatalf("reinitialize cleaned Cursor permissions: %v", err)
 	}
 	assertFileSymlink(t, path)
-	if _, err = VerifyManagedSurfaces(root); err != nil {
+	if _, err = VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -531,7 +561,7 @@ func TestCursorPermissionsNullAndUnmanagedRestrictions(t *testing.T) {
 			if _, err := Apply(nativeTestOptions(t, root, "cursor")); err != nil {
 				t.Fatalf("Cursor init read unmanaged permission values: %v", err)
 			}
-			if _, err := VerifyManagedSurfaces(root); err != nil {
+			if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 				t.Fatalf("Cursor verification read unmanaged permission values: %v", err)
 			}
 		})
@@ -543,7 +573,7 @@ func TestCursorPermissionsVerifyEditedAllow(t *testing.T) {
 	if _, err := Apply(nativeTestOptions(t, root, "cursor")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := VerifyManagedSurfaces(root); err != nil {
+	if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 		t.Fatal(err)
 	}
 	before := cursorPermissionsContent(t, root)
@@ -553,7 +583,7 @@ func TestCursorPermissionsVerifyEditedAllow(t *testing.T) {
 	}
 	writeCursorPermissions(t, root, after)
 	// Verification names the file by its OS path.
-	if _, err := VerifyManagedSurfaces(root); err == nil ||
+	if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err == nil ||
 		!strings.Contains(err.Error(), filepath.FromSlash(cursorPermissions)) ||
 		!strings.Contains(err.Error(), "edited") {
 		t.Fatalf("edited Cursor allow entry escaped verification: %v", err)
@@ -593,7 +623,7 @@ func TestFreshInitDefaultsToCursorAndKeepsGrokExplicit(t *testing.T) {
 					t.Fatalf("default init created Grok surface %s: %v", path, err)
 				}
 			}
-			if _, err := VerifyManagedSurfaces(root); err != nil {
+			if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -629,7 +659,7 @@ func TestCursorMCPPreservesForeignJSONText(t *testing.T) {
 		if bytes.Contains(after, []byte(serverName)) != write {
 			t.Fatalf("Cursor managed entry after write=%v: %q", write, after)
 		}
-		if _, err = VerifyManagedSurfaces(root); err != nil {
+		if _, err = VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -660,7 +690,7 @@ func TestCursorMCPStaysManagedWhenDeselectedAndRecovers(t *testing.T) {
 		[]byte("tampered")), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = VerifyManagedSurfaces(root); err == nil ||
+	if _, err = VerifyManagedSurfaces(root, policy.ShellEnabled); err == nil ||
 		!strings.Contains(err.Error(), path) {
 		t.Fatalf("deselected Cursor config escaped verification: %v", err)
 	}
@@ -669,7 +699,7 @@ func TestCursorMCPStaysManagedWhenDeselectedAndRecovers(t *testing.T) {
 	if _, err = Apply(options); err != nil {
 		t.Fatalf("recover Cursor config: %v", err)
 	}
-	if _, err = VerifyManagedSurfaces(root); err != nil {
+	if _, err = VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 		t.Fatalf("verify recovered Cursor config: %v", err)
 	}
 }

@@ -58,7 +58,7 @@ func TestSaveLoadRoundTripPreservesOrder(t *testing.T) {
 		[]string{"just", "go", "make"},
 		[]runner.Selection{{Name: "go", Mode: runner.ModeDisabled}},
 	)
-	if err := Save(root, validated, Exclusions{}); err != nil {
+	if err := Save(root, validated, Exclusions{}, ShellEnabled); err != nil {
 		t.Fatalf("Save() error = %v", err)
 	}
 	if runtime.GOOS != "windows" {
@@ -103,7 +103,7 @@ func TestLoadEmptyPolicy(t *testing.T) {
 
 func TestSaveLoadRoundTripEmptyCatalog(t *testing.T) {
 	root := t.TempDir()
-	if err := Save(root, validatedSelections(t, nil, nil), Exclusions{}); err != nil {
+	if err := Save(root, validatedSelections(t, nil, nil), Exclusions{}, ShellEnabled); err != nil {
 		t.Fatalf("Save() error = %v", err)
 	}
 	loaded, err := Load(root)
@@ -122,7 +122,7 @@ func TestSaveWritesStableDocument(t *testing.T) {
 		[]string{"go"},
 		[]runner.Selection{{Name: "go", Mode: runner.ModeDisabled}},
 	)
-	if err := Save(root, validated, Exclusions{}); err != nil {
+	if err := Save(root, validated, Exclusions{}, ShellEnabled); err != nil {
 		t.Fatalf("Save() error = %v", err)
 	}
 	data, err := os.ReadFile(Path(root))
@@ -140,7 +140,8 @@ func TestSaveWritesStableDocument(t *testing.T) {
 		"  \"exclude\": {\n" +
 		"    \"recommended\": [],\n" +
 		"    \"custom\": []\n" +
-		"  }\n" +
+		"  },\n" +
+		"  \"shell\": \"enabled\"\n" +
 		"}\n"
 	if string(data) != want {
 		t.Fatalf("saved policy = %q, want %q", data, want)
@@ -153,7 +154,7 @@ func TestSaveLoadRoundTripKeepsExclusions(t *testing.T) {
 		Recommended: []string{"node_modules", "build"},
 		Custom:      []string{"tools/*/out", "gitlab-runner"},
 	}
-	if err := Save(root, validatedSelections(t, nil, nil), exclude); err != nil {
+	if err := Save(root, validatedSelections(t, nil, nil), exclude, ShellEnabled); err != nil {
 		t.Fatalf("Save() error = %v", err)
 	}
 	loaded, err := Load(root)
@@ -225,11 +226,11 @@ func TestEncodeRejectsInvalidExclusions(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if _, err := Encode(validated, test.exclude); err == nil ||
+			if _, err := Encode(validated, test.exclude, ShellEnabled); err == nil ||
 				!strings.Contains(err.Error(), test.want) {
 				t.Fatalf("Encode() error = %v, want %q", err, test.want)
 			}
-			if err := Save(root, validated, test.exclude); err == nil {
+			if err := Save(root, validated, test.exclude, ShellEnabled); err == nil {
 				t.Fatal("Save() error = nil, want an error")
 			}
 			if _, err := os.Lstat(Path(root)); !os.IsNotExist(err) {
@@ -275,11 +276,11 @@ func TestEncodeMatchesSave(t *testing.T) {
 		[]string{"just", "go"},
 		[]runner.Selection{{Name: "go", Mode: runner.ModeDisabled}},
 	)
-	encoded, err := Encode(validated, Exclusions{})
+	encoded, err := Encode(validated, Exclusions{}, ShellEnabled)
 	if err != nil {
 		t.Fatalf("Encode() error = %v", err)
 	}
-	if saveErr := Save(root, validated, Exclusions{}); saveErr != nil {
+	if saveErr := Save(root, validated, Exclusions{}, ShellEnabled); saveErr != nil {
 		t.Fatalf("Save() error = %v", saveErr)
 	}
 	saved, err := os.ReadFile(Path(root))
@@ -367,6 +368,17 @@ func TestLoadRejectsMalformedPolicy(t *testing.T) {
 			name:    "case-variant root members",
 			content: `{"Version":1,"Runners":[]}`,
 			want:    `unknown JSON member "Version"`,
+		},
+		{
+			name: "repeated shell member",
+			content: `{"version":1,"runners":[],` +
+				`"shell":"enabled","shell":"disabled"}`,
+			want: `JSON member "shell" is repeated`,
+		},
+		{
+			name:    "case-variant shell member",
+			content: `{"version":1,"runners":[],"Shell":"enabled"}`,
+			want:    `unknown JSON member "Shell"`,
 		},
 		{
 			name:    "missing runners",
@@ -531,7 +543,7 @@ func TestLoadAndSaveRejectEmptyRoot(t *testing.T) {
 				return nil
 			},
 		},
-		{name: "save", run: func() error { return Save("", validated, Exclusions{}) }},
+		{name: "save", run: func() error { return Save("", validated, Exclusions{}, ShellEnabled) }},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -589,7 +601,7 @@ func TestLoadRejectsInvalidRoot(t *testing.T) {
 
 func TestSaveRejectsUnvalidatedSelections(t *testing.T) {
 	root := t.TempDir()
-	err := Save(root, runner.ValidatedSelections{}, Exclusions{})
+	err := Save(root, runner.ValidatedSelections{}, Exclusions{}, ShellEnabled)
 	if err == nil {
 		t.Fatal("Save() error = nil, want an error")
 	}
@@ -616,7 +628,7 @@ func TestSaveRejectsPolicySymlink(t *testing.T) {
 	if err := os.Symlink(target, path); err != nil {
 		t.Fatalf("create policy symlink: %v", err)
 	}
-	err := Save(root, validatedSelections(t, nil, nil), Exclusions{})
+	err := Save(root, validatedSelections(t, nil, nil), Exclusions{}, ShellEnabled)
 	if err == nil {
 		t.Fatal("Save() error = nil, want an error")
 	}
@@ -647,7 +659,7 @@ func TestSaveOverwritesExistingPolicyAndPreservesMode(t *testing.T) {
 		[]string{"go"},
 		[]runner.Selection{{Name: "go", Mode: runner.ModeDisabled}},
 	)
-	if err := Save(root, first, Exclusions{}); err != nil {
+	if err := Save(root, first, Exclusions{}, ShellEnabled); err != nil {
 		t.Fatalf("first Save() error = %v", err)
 	}
 	if runtime.GOOS != "windows" {
@@ -660,7 +672,7 @@ func TestSaveOverwritesExistingPolicyAndPreservesMode(t *testing.T) {
 		[]string{"go"},
 		[]runner.Selection{{Name: "go", Mode: runner.ModeAll}},
 	)
-	if err := Save(root, second, Exclusions{}); err != nil {
+	if err := Save(root, second, Exclusions{}, ShellEnabled); err != nil {
 		t.Fatalf("second Save() error = %v", err)
 	}
 	loaded, err := Load(root)
@@ -692,7 +704,7 @@ func TestSavePreservesExistingPolicyOnPublishFailure(t *testing.T) {
 		[]string{"go"},
 		[]runner.Selection{{Name: "go", Mode: runner.ModeDisabled}},
 	)
-	if err := Save(root, first, Exclusions{}); err != nil {
+	if err := Save(root, first, Exclusions{}, ShellEnabled); err != nil {
 		t.Fatalf("first Save() error = %v", err)
 	}
 	before, err := os.ReadFile(Path(root))
@@ -709,6 +721,7 @@ func TestSavePreservesExistingPolicyOnPublishFailure(t *testing.T) {
 		root,
 		second,
 		Exclusions{},
+		ShellEnabled,
 		func(source string, destination string) error {
 			if destination != Path(root) {
 				t.Errorf("publish destination = %q, want %q", destination, Path(root))
@@ -755,13 +768,113 @@ func TestSaveReportsUnwritableDirectory(t *testing.T) {
 		}
 		t.Skip("current user can write to permission-restricted directories")
 	}
-	err := Save(root, validatedSelections(t, nil, nil), Exclusions{})
+	err := Save(root, validatedSelections(t, nil, nil), Exclusions{}, ShellEnabled)
 	if err == nil {
 		t.Fatal("Save() error = nil, want an error")
 	}
 	if !strings.Contains(err.Error(), Path(root)) ||
 		!strings.Contains(err.Error(), "create temporary file") {
 		t.Fatalf("Save() error = %q, want path and write failure", err)
+	}
+}
+
+func TestShellRoundTrip(t *testing.T) {
+	for _, shell := range []Shell{ShellEnabled, ShellDisabled} {
+		t.Run(string(shell), func(t *testing.T) {
+			root := t.TempDir()
+			validated := validatedSelections(t, nil, nil)
+			encoded, err := Encode(validated, Exclusions{}, shell)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parsed, err := Parse(encoded)
+			if err != nil || parsed.Shell != shell {
+				t.Fatalf("Parse(Encode()) shell = %q, error = %v, want %q", parsed.Shell, err, shell)
+			}
+			if err = Save(root, validated, Exclusions{}, shell); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := Load(root)
+			if err != nil || loaded.Shell != shell {
+				t.Fatalf("Load(Save()) shell = %q, error = %v, want %q", loaded.Shell, err, shell)
+			}
+			saved, err := os.ReadFile(Path(root))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(saved, encoded) {
+				t.Fatalf("Save() bytes = %q, want Encode() bytes %q", saved, encoded)
+			}
+		})
+	}
+}
+
+func TestParseShellAbsent(t *testing.T) {
+	parsed, err := Parse([]byte(`{"version":1,"runners":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !parsed.Found || parsed.Shell != "" {
+		t.Fatalf("policy = %+v, want found with an empty shell absence marker", parsed)
+	}
+}
+
+func TestParseRejectsInvalidShell(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{name: "empty", value: `""`, want: "choose one of enabled, disabled"},
+		{name: "unknown", value: `"unknown"`, want: "choose one of enabled, disabled"},
+		{name: "case", value: `"Enabled"`, want: "choose one of enabled, disabled"},
+		{name: "whitespace", value: `" enabled"`, want: "choose one of enabled, disabled"},
+		{name: "null", value: `null`, want: "shell must be a string"},
+		{name: "number", value: `1`, want: "shell must be a string"},
+		{name: "bool", value: `false`, want: "shell must be a string"},
+		{name: "object", value: `{}`, want: "shell must be a string"},
+		{name: "array", value: `[]`, want: "shell must be a string"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := Parse([]byte(`{"version":1,"runners":[],"shell":` + test.value + `}`))
+			if err == nil || !strings.Contains(err.Error(), "shell") ||
+				!strings.Contains(err.Error(), test.want) {
+				t.Fatalf("Parse() error = %v, want shell error containing %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestEncodeAndSaveRejectInvalidShell(t *testing.T) {
+	for _, shell := range []Shell{"", "unknown"} {
+		t.Run(fmt.Sprintf("shell=%q", shell), func(t *testing.T) {
+			validated := validatedSelections(t, nil, nil)
+			encoded, err := Encode(validated, Exclusions{}, shell)
+			if err == nil || !strings.Contains(err.Error(), "enabled, disabled") || encoded != nil {
+				t.Errorf("Encode() = %q, error = %v, want no bytes and a shell error", encoded, err)
+			}
+			for _, existing := range []bool{false, true} {
+				t.Run(fmt.Sprintf("existing=%t", existing), func(t *testing.T) {
+					root := t.TempDir()
+					const before = "previous policy bytes\n"
+					if existing {
+						writePolicyFile(t, root, before)
+					}
+					err := Save(root, validated, Exclusions{}, shell)
+					if err == nil || !strings.Contains(err.Error(), "enabled, disabled") {
+						t.Errorf("Save() error = %v, want a shell error", err)
+					}
+					after, err := os.ReadFile(Path(root))
+					if existing {
+						if err != nil || string(after) != before {
+							t.Errorf("refused Save() changed policy to %q, error = %v", after, err)
+						}
+					} else if !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("refused Save() created policy %q, error = %v", after, err)
+					}
+				})
+			}
+		})
 	}
 }
 

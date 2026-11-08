@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/palchukovsky/just-mcp-work/internal/policy"
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
 	"github.com/palchukovsky/just-mcp-work/internal/runstore"
@@ -183,6 +184,7 @@ func newCatalogTestServerWithRunner(t *testing.T, candidate runner.Runner) *Serv
 		t.Fatal(err)
 	}
 	server, err := New(workspaceRegistry, runners, store, Config{
+		Shell:     policy.ShellEnabled,
 		Timeout:   5 * time.Second,
 		Retention: time.Hour,
 		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
