@@ -203,12 +203,6 @@ containers, and it keeps volumes, images, and external networks.
 Disabled does not construct the Docker runner, so it discovers and runs
 nothing.
 
-### Unreviewed runners
-
-Make is currently an explicit unreviewed declaration.
-For compatibility it offers its existing unrestricted `all` behavior by
-default or `disabled`; its command review is tracked separately.
-
 ### Shell escape hatch
 
 The `define_shell_block`, `run_shell_command`, and `start_shell_command` tools
@@ -303,6 +297,49 @@ and every `ADDITIONAL_CLEAN_FILES` path.
 
 Disabled does not construct the CMake runner, so it discovers and runs nothing.
 
+### Make
+
+| Mode | Surface | Caller arguments |
+| --- | --- | --- |
+| `safe` (default) | Listed literal targets | Rejected |
+| `all` | Same targets | Additional goals or variable assignments |
+| `disabled` | No Make targets | Not applicable |
+
+Safe lists the literal targets from [the safe Make subset](#the-safe-make-subset)
+and runs one as `make -f <Makefile> -- <target>`. `--` ends make's options,
+so a target name is never read as an option. Every caller argument is refused
+before start: make reads each extra argument as another goal or a variable
+assignment.
+
+All lists the same targets and runs
+`make -f <Makefile> -- <target> <arguments...>`. Caller arguments can run any
+target, including ones discovery does not list, and override any variable the
+Makefile does not set with `override`. Assignments such as `SHELL=`,
+`MAKEFLAGS=` or `MAKEFILES=` can run arbitrary commands or read another makefile.
+
+Every run re-reads the Makefile without evaluating it and refuses a task whose
+target is no longer listed or whose metadata no longer matches discovery.
+Forged task IDs and `target` metadata are refused before a process starts.
+
+A missing `make` executable leaves targets listed with a discovery warning
+naming the missing executable. Running one is refused before start with that
+missing-tool reason.
+
+Discovery skips the names listed in [the safe Make subset](#the-safe-make-subset).
+Checked against GNU Make 3.81 probes and the GNU Make 4.4.1 source.
+
+Runner modes are not a sandbox. A target runs its recipe, its prerequisites'
+recipes, the Makefile's parse-time code (such as `$(shell ...)` calls, `!=`
+shell assignments in GNU Make 4.0 and later, and `$(guile ...)` calls on a
+make built with Guile) and any rule that remakes the Makefile as your user.
+make reads jmw's environment: environment variables become make
+variables, and `MAKEFLAGS`, `GNUMAKEFLAGS` and `MAKEFILES` change how make runs,
+so the server environment can change what a target executes. This is operator
+configuration; jmw does not filter it. make reads the Makefile again when it
+starts, so it runs the file on disk at that moment.
+
+Disabled does not construct the make runner, so it discovers and runs nothing.
+
 ## The safe Make subset
 
 Make target discovery reads the project `GNUmakefile`, `Makefile`, or
@@ -315,8 +352,10 @@ model from executing it only when a task is invoked.
 The subset lists literal explicit targets, including the ones a literal
 `.PHONY` rule names. Consequently:
 
-- Pattern rules, targets whose names begin with a dot, and the Makefile itself
-  are never listed.
+- Pattern rules, empty names, plain `-` (the default goal would run), names
+  containing `=` (a variable assignment), names starting with `~` (tilde
+  expansion) or `.` (special targets; make strips a leading `./`), and the
+  Makefile itself are never listed.
 - A construct that cannot be read literally - `include`, conditionals,
   `define`, `$(eval)`, a custom `.RECIPEPREFIX`, or a target assembled from
   variables, functions, or wildcards - is reported as a Make discovery error

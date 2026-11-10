@@ -93,8 +93,9 @@ next to a `go.mod` is two runners in one project.
 - **`just`** - a `justfile`, `Justfile`, or `.justfile`. Tasks come from the
   `just` JSON dump, including modules and imports.
 - **`make`** - a `GNUmakefile`, `Makefile`, or `makefile`. Tasks are the
-  literal rule targets parsed out of the file; dynamic, wildcard, and pattern
-  targets are skipped.
+  literal rule targets parsed out of the file; pattern targets and names make
+  would not run as the literal goal are skipped. A dynamic or wildcard target
+  makes make discovery fail for that Makefile.
 - **`cmake`** - a `CMakeLists.txt`. Tasks come from `CMakePresets.json` and
   `CMakeUserPresets.json`, plus the targets of build trees that are already
   configured, read from `CMakeCache.txt` and `build.ninja`.
@@ -160,9 +161,10 @@ names, plus a small set of reserved keys that describe the project itself.
   `worktree` means the project's Git worktree metadata could not be classified:
   every runner and every task is unaffected, only the `worktree.main_checkout`
   annotation is missing. Either way the project status becomes `error`.
-- `warnings` - the runner cannot contribute tasks, but the checkout is fine.
-  The usual cause is a build tool that is not installed on this host. The
-  status stays `ready`.
+- `warnings` - the runner cannot work here as usual, but the checkout is fine.
+  The usual cause is a build tool that is not installed on this host. Such a
+  runner lists fewer tasks than usual, none, or tasks that are refused when
+  run. The status stays `ready`.
 
 `list_tasks` repeats both maps. With a `runner` filter it drops only the issues
 owned by other runners and keeps the reserved keys, so a listing that returns
@@ -175,8 +177,9 @@ nothing explains itself without a second call.
   reported in `parameters` as positional values in `all` mode. In `safe` mode,
   only public recipes without `[confirm]` that can run without arguments are
   listed, and every caller argument is refused.
-- **`make`** - `make:<target>`, for example `make:test`. Arguments follow the
-  target on the `make` command line.
+- **`make`** - `make:<target>`, for example `make:test`. In `safe` mode every
+  caller argument is refused. In `all` mode arguments follow the target after
+  `--`, where make reads each as another goal or a variable assignment.
 - **`cmake`** - `cmake:<kind>:<name>` for presets, where `kind` is `configure`,
   `build`, `test`, `package`, or `workflow`. Configured build-tree targets use
   `cmake:target:<build-dir>:<target>`, with both parts URL-escaped.
@@ -408,7 +411,7 @@ of runner modes.
 | `agent` | `safe`, `disabled` | `safe` |
 | `cmake` | `safe`, `all`, `disabled` | `safe` |
 | `docker` | `safe`, `all`, `disabled` | `safe` |
-| `make` | `all`, `disabled` | `all` |
+| `make` | `safe`, `all`, `disabled` | `safe` |
 
 In Go `safe` mode the four fixed tasks reject caller arguments outright. `all`
 adds `go:fmt`, `go:mod:tidy`, and the unrestricted `go:any`. `disabled` does
@@ -441,8 +444,15 @@ In Docker `safe` mode, the fixed build and Compose tasks refuse caller
 arguments; `all` forwards them as `docker build` or `docker compose` options.
 Neither mode limits what the Dockerfile and Compose files do through the
 Docker daemon, which is root-equivalent on most hosts.
-Make is still unreviewed: it offers its existing unrestricted surface or
-nothing.
+In Make `safe` mode, listed literal targets run without caller arguments;
+`all` lists the same targets and forwards arguments after the target as goals
+or variable assignments. Every run re-reads the Makefile without evaluating it
+and refuses a task that no longer matches discovery. A missing `make` leaves
+targets listed with a warning; running one is refused before start. This
+reduces the command surface, not the trust boundary: recipes, prerequisites,
+the Makefile's parse-time code (such as `$(shell ...)` calls), and Makefile
+remake rules run as the operator; make also uses the server's environment.
+`disabled` does not construct the make runner.
 
 **A task can be absent on purpose.** When a task you expected is not in the
 listing, the operator may have withheld its runner. Do not edit build files

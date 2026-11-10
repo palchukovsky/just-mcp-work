@@ -21,6 +21,7 @@ import (
 
 const (
 	runnerName      = "make"
+	targetRow       = "target"
 	gnuMakefileName = "GNUmakefile"
 	makefileName    = "Makefile"
 	lowerMakefile   = "makefile"
@@ -29,22 +30,86 @@ const (
 // Runner executes targets using the installed GNU Make binary.
 type Runner struct {
 	binary string
+	mode   runner.Mode
+	table  runner.TaskTable[struct{}]
 }
 
-// New constructs a Make runner. An empty binary uses "make" from PATH.
+// New constructs a safe Make runner. An empty binary uses "make" from PATH.
 func New(binary string) *Runner {
+	return newRunner(binary, runner.ModeSafe)
+}
+
+func newRunner(binary string, mode runner.Mode) *Runner {
 	if binary == "" {
 		binary = runnerName
 	}
-	return &Runner{binary: binary}
+	return &Runner{binary: binary, mode: mode, table: taskTable()}
 }
 
-// Registration explicitly keeps the unreviewed Make command policy enabled.
+func taskTable() runner.TaskTable[struct{}] {
+	return runner.TaskTable[struct{}]{
+		Runner:   runnerName,
+		Noun:     "make",
+		Title:    "GNU Make",
+		Summary:  "Runs the targets of the Makefiles in this workspace.",
+		Default:  runner.ModeSafe,
+		Policies: []runner.ArgumentPolicy{runner.ArgumentsRejected, runner.ArgumentsForwarded},
+		Tasks: []runner.TaskSpec[struct{}]{
+			{
+				ID:   targetRow,
+				Name: "literal target",
+				Description: "A literal explicit target or .PHONY prerequisite that safe " +
+					"discovery lists without evaluating the Makefile.",
+				Access: map[runner.Mode]runner.ArgumentPolicy{
+					runner.ModeSafe: runner.ArgumentsRejected,
+					runner.ModeAll:  runner.ArgumentsForwarded,
+				},
+			},
+		},
+		Choices: []runner.PermissionChoice{
+			{
+				Mode:  runner.ModeSafe,
+				Label: "Reduced access (safe default)",
+				Description: "Allow the literal targets that safe discovery lists. These targets " +
+					"reject all caller arguments, because make reads every extra argument as " +
+					"another goal or a variable assignment.",
+				Warning: "Runner modes reduce exposed commands; they are not a sandbox. A target " +
+					"runs its recipe, its prerequisites' recipes, the Makefile's parse-time " +
+					"code (such as $(shell ...) calls and != shell assignments) and any rule " +
+					"that remakes the Makefile as your user. make also reads the server's " +
+					"environment: environment variables become make variables, and some, such as " +
+					"MAKEFLAGS or MAKEFILES, change how make runs.",
+			},
+			{
+				Mode:  runner.ModeAll,
+				Label: "All arguments",
+				Description: "Pass caller arguments to make after the target. make reads each one " +
+					"as another goal or a variable assignment.",
+				Warning: "Includes every safe-mode risk; caller arguments can also run any target, " +
+					"including ones safe discovery does not list, and override any variable the " +
+					"Makefile does not set with override. Assignments such as SHELL=, MAKEFLAGS= " +
+					"or MAKEFILES= can run arbitrary commands or read another makefile.",
+			},
+			{
+				Mode:        runner.ModeDisabled,
+				Label:       "Disabled",
+				Description: "Do not expose the make runner or any Make targets.",
+			},
+		},
+	}
+}
+
+// Registration declares the reviewed Make command policy.
 func Registration(binary string) runner.Registration {
 	return runner.NewRegistration(
 		runnerName,
-		runner.UnreviewedPermissions("GNU Make", "Runs the targets of the Makefiles in this workspace."),
-		func(runner.Mode) (runner.Runner, error) { return New(binary), nil },
+		taskTable().Permissions(),
+		func(mode runner.Mode) (runner.Runner, error) {
+			if err := taskTable().Validate(); err != nil {
+				return nil, err //nolint:wrapcheck // The table error already names the make runner.
+			}
+			return newRunner(binary, mode), nil
+		},
 	)
 }
 
@@ -71,11 +136,85 @@ func (*Runner) Detect(projectDir string) (bool, error) {
 }
 
 // ListTasks discovers literal explicit Make targets without evaluating the Makefile.
-func (*Runner) ListTasks(ctx context.Context, projectDir string) ([]runner.Task, error) {
+func (r *Runner) ListTasks(ctx context.Context, projectDir string) ([]runner.Task, error) {
 	makefile, err := findMakefile(projectDir)
 	if err != nil {
 		return nil, err
 	}
+	tasks, err := discoverTargets(ctx, makefile)
+	if err != nil {
+		return nil, err
+	}
+	if !r.table.Grants(targetRow, r.mode) {
+		tasks = nil
+	}
+	return tasks, r.lookupBinary()
+}
+
+// ValidateTaskInput checks a discovered target without reading the project or invoking make.
+func (r *Runner) ValidateTaskInput(task runner.Task, args []string) error {
+	_, err := r.validateTaskInput(task, args)
+	return err
+}
+
+// BuildCommand re-parses the Makefile and creates an argv-only invocation of a
+// target only when that fresh discovery still yields the identical task.
+func (r *Runner) BuildCommand(
+	ctx context.Context,
+	projectDir string,
+	task runner.Task,
+	args []string,
+) (*exec.Cmd, error) {
+	target, err := r.validateTaskInput(task, args)
+	if err != nil {
+		return nil, err
+	}
+	makefile, err := findMakefile(projectDir)
+	if err != nil {
+		return nil, err
+	}
+	if err = r.lookupBinary(); err != nil {
+		return nil, err
+	}
+	tasks, err := discoverTargets(ctx, makefile)
+	if err != nil {
+		return nil, err
+	}
+	if err = runner.MatchDiscoveredTask(
+		task,
+		tasks,
+		"Make target",
+		"target of this Makefile",
+	); err != nil {
+		return nil, err //nolint:wrapcheck // Preserve the exact task discovery refusal.
+	}
+	argv := []string{"-f", makefile, "--", target}
+	argv = append(argv, args...)
+	// #nosec G204 -- task and argv come from discovered runner metadata, not a shell.
+	cmd := exec.CommandContext(ctx, r.binary, argv...)
+	cmd.Dir = projectDir
+	return cmd, nil
+}
+
+func (r *Runner) lookupBinary() error {
+	if _, err := exec.LookPath(r.binary); err != nil {
+		return fmt.Errorf(
+			"locate make executable %q: %w", r.binary, runner.MarkMissingTool(r.binary, err),
+		)
+	}
+	return nil
+}
+
+const maxMakefileLine = 1 << 20
+
+type makefileParser struct {
+	ctx      context.Context
+	targets  map[string]struct{}
+	makefile string
+}
+
+// discoverTargets reads makefile and parses its literal targets without evaluating it.
+func discoverTargets(ctx context.Context, makefile string) ([]runner.Task, error) {
 	// #nosec G304 -- makefile is one of the fixed regular filenames below projectDir.
 	source, err := os.ReadFile(makefile)
 	if err != nil {
@@ -86,37 +225,6 @@ func (*Runner) ListTasks(ctx context.Context, projectDir string) ([]runner.Task,
 		return nil, fmt.Errorf("safe Make discovery: %w", err)
 	}
 	return tasks, nil
-}
-
-// BuildCommand creates an argv-only invocation of a discovered Make target.
-func (r *Runner) BuildCommand(
-	ctx context.Context,
-	projectDir string,
-	task runner.Task,
-	args []string,
-) (*exec.Cmd, error) {
-	target, err := taskTarget(task)
-	if err != nil {
-		return nil, err
-	}
-	makefile, err := findMakefile(projectDir)
-	if err != nil {
-		return nil, err
-	}
-	argv := []string{"-f", makefile, "--", target}
-	argv = append(argv, args...)
-	// #nosec G204 -- task and argv come from discovered runner metadata, not a shell.
-	cmd := exec.CommandContext(ctx, r.binary, argv...)
-	cmd.Dir = projectDir
-	return cmd, nil
-}
-
-const maxMakefileLine = 1 << 20
-
-type makefileParser struct {
-	ctx      context.Context
-	targets  map[string]struct{}
-	makefile string
 }
 
 func tasksFromMakefile(
@@ -371,38 +479,48 @@ func makeKeywordPrefix(line string, keyword string) bool {
 	return separator == ' ' || separator == '\t'
 }
 
+// isTaskTarget reports whether target may be listed and run as a literal goal.
+// make does not enter every argument after "--" as that goal: it rejects ""
+// (GNU Make 3.81) or skips it (4.x), skips a plain "-" (the default goal runs
+// instead of a skipped argument), reads an argument containing
+// "=" as a variable definition, tilde-expands a leading "~" and strips a
+// leading "./" (held by the leading "." rule, which also hides special
+// targets).
 func isTaskTarget(target string, makefile ...string) bool {
-	if strings.HasPrefix(target, ".") || strings.Contains(target, "%") {
+	if target == "" || target == "-" ||
+		strings.HasPrefix(target, ".") || strings.HasPrefix(target, "~") ||
+		strings.ContainsAny(target, "%=") {
 		return false
 	}
+	cleanTarget := filepath.Clean(target)
 	for _, path := range makefile {
-		if filepath.Clean(target) == filepath.Clean(path) {
+		if cleanTarget == filepath.Clean(path) {
 			return false
 		}
 	}
-	if target == gnuMakefileName || target == makefileName || target == lowerMakefile {
+	if cleanTarget == gnuMakefileName || cleanTarget == makefileName || cleanTarget == lowerMakefile {
 		return false
 	}
 	return true
 }
 
-func taskTarget(task runner.Task) (string, error) {
-	prefix := runnerName + ":"
-	if task.Runner != runnerName || !strings.HasPrefix(task.ID, prefix) {
-		return "", fmt.Errorf("task %q does not belong to the %s runner", task.ID, runnerName)
+func (r *Runner) validateTaskInput(task runner.Task, args []string) (string, error) {
+	target, err := r.table.TaskName(task)
+	if err != nil {
+		return "", err //nolint:wrapcheck // The table error already names the task and make runner.
 	}
-	target := strings.TrimPrefix(task.ID, prefix)
 	if !isTaskTarget(target) {
 		return "", fmt.Errorf("task %q has an invalid Make target", task.ID)
 	}
-	if value, ok := task.Meta["target"]; ok {
-		metadataTarget, valid := value.(string)
-		if !valid || !isTaskTarget(metadataTarget) {
-			return "", fmt.Errorf("task %q has an invalid Make target metadata", task.ID)
-		}
-		if metadataTarget != target {
-			return "", fmt.Errorf("task %q does not match Make target %q", task.ID, metadataTarget)
-		}
+	metadataTarget, valid := task.Meta["target"].(string)
+	if !valid {
+		return "", fmt.Errorf("task %q has invalid Make target metadata", task.ID)
+	}
+	if metadataTarget != target {
+		return "", fmt.Errorf("task %q does not match Make target %q", task.ID, metadataTarget)
+	}
+	if _, _, err := r.table.Authorize(task, targetRow, r.mode, args); err != nil {
+		return "", err //nolint:wrapcheck // The authorization error already names the task.
 	}
 	return target, nil
 }

@@ -43,7 +43,7 @@ Each runner has a default mode and exposes the following task surface:
 | `agent` | `safe` | Fixed agent CLI tasks; declared args | - |
 | `cmake` | `safe` | Presets; targets of configured Ninja trees except install and clean; no args | +install and clean targets; args passed to `cmake`, `ctest`, `cpack` |
 | `docker` | `safe` | `build`, `compose up`, `compose up <service>`, `compose down`; no args | Same tasks; caller arguments as `docker build` / `docker compose` options |
-| `make` | `all` | - | Every discovered task; unrestricted args |
+| `make` | `safe` | Listed literal targets; no args | Same targets; args after the target as goals or assignments |
 
 <!-- markdownlint-enable MD013 -->
 

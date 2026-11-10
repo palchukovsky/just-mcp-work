@@ -1608,7 +1608,7 @@ func TestInitQuestionsUseDefaultsAndPersistCanonicalSelections(t *testing.T) {
 		{Name: "cmake", Mode: runner.ModeSafe},
 		{Name: "docker", Mode: runner.ModeSafe},
 		{Name: "go", Mode: runner.ModeSafe},
-		{Name: "make", Mode: runner.ModeAll},
+		{Name: "make", Mode: runner.ModeSafe},
 	}
 	loaded, err := policy.Load(dir)
 	if err != nil {
@@ -2324,7 +2324,7 @@ func TestInitReconcilesChangedRunnerSet(t *testing.T) {
 		{Name: "cmake", Mode: runner.ModeSafe},
 		{Name: "docker", Mode: runner.ModeSafe},
 		{Name: "go", Mode: runner.ModeSafe},
-		{Name: "make", Mode: runner.ModeAll},
+		{Name: "make", Mode: runner.ModeSafe},
 	}
 	loaded, err := policy.Load(dir)
 	if err != nil {
@@ -2335,7 +2335,7 @@ func TestInitReconcilesChangedRunnerSet(t *testing.T) {
 	}
 	if strings.Count(diagnostics.String(), "Registered runner set changed") != 1 ||
 		!strings.Contains(diagnostics.String(), "Mode [disabled, current]:") ||
-		!strings.Contains(diagnostics.String(), "Mode [all, default]:") {
+		!strings.Contains(diagnostics.String(), "Mode [safe, default]:") {
 		t.Fatalf("changed runner set was not explained in prompts:\n%s", diagnostics.String())
 	}
 }
@@ -3849,15 +3849,7 @@ func TestProductionCatalogDeclaresEveryInitQuestion(t *testing.T) {
 	if len(requests) != 6 {
 		t.Fatalf("permission requests = %#v", requests)
 	}
-	for _, index := range []int{5} {
-		request := requests[index]
-		if request.Reviewed || request.Default != runner.ModeAll || len(request.Choices) != 2 ||
-			request.Choices[0].Mode != runner.ModeAll ||
-			request.Choices[1].Mode != runner.ModeDisabled {
-			t.Errorf("unreviewed permission request = %#v", request)
-		}
-	}
-	for index, name := range map[int]string{0: "just", 3: "docker", 4: "go"} {
+	for index, name := range map[int]string{0: "just", 3: "docker", 4: "go", 5: "make"} {
 		request := requests[index]
 		if request.Name != name || !request.Reviewed || request.Default != runner.ModeSafe {
 			t.Fatalf("%s permission request = %#v", name, request)

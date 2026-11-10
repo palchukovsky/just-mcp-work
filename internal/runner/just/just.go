@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -365,19 +364,13 @@ func (r *Runner) BuildCommand(
 	if err != nil {
 		return nil, err
 	}
-	found := false
-	for _, discovered := range tasks {
-		if discovered.ID != task.ID {
-			continue
-		}
-		if !reflect.DeepEqual(discovered, task) {
-			return nil, fmt.Errorf("task %q does not match its discovered just recipe", task.ID)
-		}
-		found = true
-		break
-	}
-	if !found {
-		return nil, fmt.Errorf("task %q is not a recipe of this justfile", task.ID)
+	if err = runner.MatchDiscoveredTask(
+		task,
+		tasks,
+		"just recipe",
+		"recipe of this justfile",
+	); err != nil {
+		return nil, err //nolint:wrapcheck // Preserve the exact task discovery refusal.
 	}
 	justfile, err := findJustfile(projectDir)
 	if err != nil {

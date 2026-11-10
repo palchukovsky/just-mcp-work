@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os/exec"
+	"reflect"
 	"strings"
 )
 
@@ -149,6 +150,27 @@ type Task struct {
 	Params      []Param        `json:"parameters,omitempty"`
 	Private     bool           `json:"private"`
 	Meta        map[string]any `json:"metadata,omitempty"`
+}
+
+// MatchDiscoveredTask requires the task to equal the freshly discovered task with
+// its ID. discoveredNounPhrase completes "does not match its discovered ...";
+// absentNounPhrase completes "is not a ...". Both are noun phrases in refusals.
+func MatchDiscoveredTask(
+	task Task,
+	tasks []Task,
+	discoveredNounPhrase string,
+	absentNounPhrase string,
+) error {
+	for _, discovered := range tasks {
+		if discovered.ID != task.ID {
+			continue
+		}
+		if !reflect.DeepEqual(discovered, task) {
+			return fmt.Errorf("task %q does not match its discovered %s", task.ID, discoveredNounPhrase)
+		}
+		return nil
+	}
+	return fmt.Errorf("task %q is not a %s", task.ID, absentNounPhrase)
 }
 
 // Runner discovers and runs tasks for one build-tool format.
