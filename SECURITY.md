@@ -77,17 +77,19 @@ The agent declaration has `safe` (default) and `disabled` modes; there is no
 | `safe` (default) | Fixed tasks | Prompt/model accepted; effort restricted |
 | `disabled` | No agent tasks | Not applicable |
 
-Safe exposes only the fixed `agent:codex` and `agent:claude` tasks. The caller
-supplies the non-blank `prompt`, arbitrary text that becomes the launched
-agent's instructions and is placed after literal `--`; a flag-shaped prompt is
-accepted. `model` is free-form, but may not have surrounding whitespace or
-start with `-`; only `effort` is restricted to a fixed vocabulary. The binary
-and flag skeleton are fixed, but this is not an isolation boundary: the launched
-agent inherits the operator's permissions in the checkout. A per-launch
-`write_scope` can add the write boundary described below independently of the
-runner mode. A scoped Codex launch uses `--sandbox danger-full-access` for the
-macOS compatibility described below. Disabled does not construct the agent
-runner, so it discovers and runs nothing.
+Safe exposes only the fixed `agent:codex`, `agent:claude`, `agent:grok` and
+`agent:antigravity` tasks. The caller supplies the non-blank `prompt`, arbitrary
+text that becomes the launched agent's instructions. Codex and Claude place it
+after literal `--`; Grok and Antigravity bind it to `--single=<prompt>` and
+`--print=<prompt>`. A flag-shaped prompt is accepted in every case. `model` is
+free-form, but may not have surrounding whitespace or start with `-`; only
+`effort` is restricted to a fixed vocabulary. The binary and flag skeleton are
+fixed, but this is not an isolation boundary: the launched agent inherits the
+operator's permissions in the checkout. A per-launch `write_scope` can add the
+write boundary described below independently of the runner mode. A scoped Codex
+launch uses `--sandbox danger-full-access` for the macOS compatibility described
+below, and a scoped Grok launch uses `--sandbox off`. Disabled does not
+construct the agent runner, so it discovers and runs nothing.
 
 ### Just
 
@@ -203,52 +205,6 @@ containers, and it keeps volumes, images, and external networks.
 Disabled does not construct the Docker runner, so it discovers and runs
 nothing.
 
-### Shell escape hatch
-
-The `define_shell_block`, `run_shell_command`, and `start_shell_command` tools
-form the shell escape hatch when `.just-mcp-work.json` sets `"shell": "enabled"`.
-`init` chooses this mode independently of the runner selections. The member
-accepts only `"enabled"` or `"disabled"`; an empty string, `null`, a non-string,
-or any other value is refused at load.
-
-With `"shell": "disabled"`, the server does not register these three tools. A
-call to any of them receives a JSON-RPC invalid-params error:
-`<tool> is unavailable: the workspace policy sets "shell": "disabled"`.
-The server instructions, generated guide, and managed instruction blocks do
-not describe the shell tools. Claude Code settings and Codex managed approvals
-carry no shell rules.
-
-The mode is fixed when `serve` starts; see [Shell mode](docs/setup.md#shell-mode).
-For a policy without the member, rerun `init` with
-`--keep-recorded --shell enabled|disabled`; see
-[After an update](docs/setup.md#after-an-update) for the other flags to pass.
-
-When enabled, `define_shell_block` shares the execution tools' permission
-group, and a block stores either shell text in `command` or an exact `argv`,
-which executes the named program directly, without a shell. Both kinds fix the
-working directory at definition.
-
-What the operator sees differs between the two calls. At definition they see the
-whole stored block: the shell text, or the argv the block fixes. At run time a
-shell-text block presents only its `block_id`, not the text it stands for. An
-argv block run instead carries the full argv in `arguments`, which the server
-requires to start with the argv the block fixed; the run a client asks for
-therefore always names the program it is about to execute, and the block's own
-elements cannot be replaced by the run that uses it.
-
-Enabled tools remain available for genuinely ad-hoc commands outside the
-discovered or withheld task surfaces. A task may be absent because its runner
-mode withheld it; agents must not recreate or run that task through any of these
-tools or another shell path. Runner selections do not implement a general shell
-authorization policy, so grant access to the shell tools only when arbitrary
-shell execution is acceptable.
-
-The switch removes only these three JMW tools, including their argv blocks.
-It does not restrict the client's native shell, child agents launched through
-the agent runner, or the process's OS permissions. JMW is not a sandbox: the
-switch adds no command policy language, binary allow-list, or argument parsing.
-Discovered tasks keep the same execution model.
-
 ### CMake
 
 | Mode | Surface | Caller arguments |
@@ -333,12 +289,58 @@ recipes, the Makefile's parse-time code (such as `$(shell ...)` calls, `!=`
 shell assignments in GNU Make 4.0 and later, and `$(guile ...)` calls on a
 make built with Guile) and any rule that remakes the Makefile as your user.
 make reads jmw's environment: environment variables become make
-variables, and `MAKEFLAGS`, `GNUMAKEFLAGS` and `MAKEFILES` change how make runs,
-so the server environment can change what a target executes. This is operator
-configuration; jmw does not filter it. make reads the Makefile again when it
-starts, so it runs the file on disk at that moment.
+variables, and `MAKEFLAGS`, `GNUMAKEFLAGS` (GNU Make 4.0+) and `MAKEFILES`
+change how make runs, so the server environment can change what a target
+executes. This is operator configuration; jmw does not filter it. make reads
+the Makefile again when it starts, so it runs the file on disk at that moment.
 
 Disabled does not construct the make runner, so it discovers and runs nothing.
+
+### Shell escape hatch
+
+The `define_shell_block`, `run_shell_command`, and `start_shell_command` tools
+form the shell escape hatch when `.just-mcp-work.json` sets `"shell": "enabled"`.
+`init` chooses this mode independently of the runner selections. The member
+accepts only `"enabled"` or `"disabled"`; an empty string, `null`, a non-string,
+or any other value is refused at load.
+
+With `"shell": "disabled"`, the server does not register these three tools. A
+call to any of them receives a JSON-RPC invalid-params error:
+`<tool> is unavailable: the workspace policy sets "shell": "disabled"`.
+The server instructions, generated guide, and managed instruction blocks do
+not describe the shell tools. Claude Code settings and Codex managed approvals
+carry no shell rules.
+
+The mode is fixed when `serve` starts; see [Shell mode](docs/setup.md#shell-mode).
+For a policy without the member, rerun `init` with
+`--keep-recorded --shell enabled|disabled`; see
+[After an update](docs/setup.md#after-an-update) for the other flags to pass.
+
+When enabled, `define_shell_block` shares the execution tools' permission
+group, and a block stores either shell text in `command` or an exact `argv`,
+which executes the named program directly, without a shell. Both kinds fix the
+working directory at definition.
+
+What the operator sees differs between the two calls. At definition they see the
+whole stored block: the shell text, or the argv the block fixes. At run time a
+shell-text block presents only its `block_id`, not the text it stands for. An
+argv block run instead carries the full argv in `arguments`, which the server
+requires to start with the argv the block fixed; the run a client asks for
+therefore always names the program it is about to execute, and the block's own
+elements cannot be replaced by the run that uses it.
+
+Enabled tools remain available for genuinely ad-hoc commands outside the
+discovered or withheld task surfaces. A task may be absent because its runner
+mode withheld it; agents must not recreate or run that task through any of these
+tools or another shell path. Runner selections do not implement a general shell
+authorization policy, so grant access to the shell tools only when arbitrary
+shell execution is acceptable.
+
+The switch removes only these three JMW tools, including their argv blocks.
+It does not restrict the client's native shell, child agents launched through
+the agent runner, or the process's OS permissions. JMW is not a sandbox: the
+switch adds no command policy language, binary allow-list, or argument parsing.
+Discovered tasks keep the same execution model.
 
 ## The safe Make subset
 
@@ -390,12 +392,14 @@ symbolic-link path must be replaced by its target in the declaration. These are
 MCP errors before a run is recorded or started. JMW adds the process temporary
 directory (`TMPDIR` when set, otherwise `/tmp`) to accepted scopes. For
 `agent:codex` it also adds `CODEX_HOME`, or `~/.codex` when unset; for
-`agent:claude` it adds `CLAUDE_CONFIG_DIR`, or `~/.claude` when unset. A
-temporary or agent state path whose final component is a symbolic link is
-refused as `spawn_error`. The scope is also refused if either added path
-contains or equals a declared path. The effective list has symlinks resolved
-and contained paths folded. It is returned as `write_scope` in the receipt,
-persisted in `meta.json`, and is exactly what the OS enforces.
+`agent:claude` it adds `CLAUDE_CONFIG_DIR`, or `~/.claude` when unset; for
+`agent:grok` it adds `GROK_HOME`, or `~/.grok` when unset; for
+`agent:antigravity` it adds `~/.gemini`. A temporary or agent state path whose
+final component is a symbolic link is refused as `spawn_error`. The scope is
+also refused if either added path contains or equals a declared path. The
+effective list has symlinks resolved and contained paths folded. It is returned
+as `write_scope` in the receipt, persisted in `meta.json`, and is exactly what
+the OS enforces.
 
 On macOS, JMW starts the run under `/usr/bin/sandbox-exec` with a profile that
 denies every file write outside the effective paths, except writes to
@@ -413,10 +417,13 @@ refused with `spawn_error` and never starts. There is no degraded mode.
 macOS does not allow a sandboxed process to apply a second sandbox. Codex
 normally sandboxes the commands it runs, so `agent:codex` launched with a
 `write_scope` receives `--sandbox danger-full-access`. Codex's own sandbox is
-then off and JMW's profile is the only write boundary. JMW adds that flag only
-together with a successfully established JMW boundary, never for an unscoped
-launch. Codex's other default restrictions, including its network restriction,
-do not apply to the scoped run. The `agent:claude` command is unchanged. An
+then off and JMW's profile is the only write boundary. Likewise `agent:grok`
+launched with a `write_scope` receives `--sandbox off`, which turns off Grok's
+own sandbox so that JMW's profile is its only write boundary. JMW adds these
+flags only together with a successfully established JMW boundary, never for an
+unscoped launch. Codex's other default restrictions, including its network
+restriction, do not apply to the scoped run. The `agent:claude` and
+`agent:antigravity` commands are unchanged. An
 agent configured to apply its own macOS sandbox, such as Claude Code with its
 sandbox enabled, cannot run under a JMW write scope.
 
@@ -458,7 +465,7 @@ and environment as the jmw process itself. It can read and write anywhere that
 process can, open network connections, and spawn further processes - whatever
 the task definition, synthesized command, or command text tells it to.
 
-A task file (justfile, Makefile, Dockerfile, Compose manifest, …) is code.
+A task file (justfile, Makefile, Dockerfile, Compose manifest, ...) is code.
 Pointing jmw at a project is the same act as running that project's build
 scripts by hand - because it is the same thing. Do not point jmw at task files
 you do not trust.
@@ -508,6 +515,6 @@ not touch your host, put jmw somewhere that task cannot reach the host.
 ## Reporting a vulnerability
 
 Please report suspected vulnerabilities privately via GitHub's private
-vulnerability reporting on this repository (Security → Report a
+vulnerability reporting on this repository (Security > Report a
 vulnerability), rather than opening a public issue. Swap this for your own
 contact channel if you prefer one.

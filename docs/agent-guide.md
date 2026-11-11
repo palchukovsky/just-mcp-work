@@ -675,7 +675,8 @@ Execution:
   of `command` and
   `block_id` selects the command; `block_id` comes from `define_shell_block`,
   and `working_directory` must not accompany it. `arguments` is accepted only
-  for an argv block and is appended as exact process arguments.
+  for an argv block and is the full argv: it must start with the argv the block
+  fixed, and the elements after it are passed as exact process arguments.
   `stdout_format` accepts only `"json"` or omission.
 - **`start_shell_command`** - only with shell mode enabled; background.
   Inputs: `command`, `block_id`,
