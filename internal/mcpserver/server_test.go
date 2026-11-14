@@ -157,6 +157,55 @@ func TestShellToolInputSchemasDescribeArgvFields(t *testing.T) {
 	}
 }
 
+// TestListTasksRequiresProjectPath keeps project_path mandatory: the tool's
+// input schema lists it as required and a call without it fails validation
+// instead of listing the workspace root.
+func TestListTasksRequiresProjectPath(t *testing.T) {
+	var found bool
+	for _, tool := range registeredTools(t, policy.ShellEnabled) {
+		if tool.Name != "list_tasks" {
+			continue
+		}
+		found = true
+		encoded, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var schema struct {
+			Required []string `json:"required"`
+		}
+		if err = json.Unmarshal(encoded, &schema); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(schema.Required, "project_path") {
+			t.Errorf("list_tasks input schema required = %q, want project_path: %s",
+				schema.Required, encoded)
+		}
+	}
+	if !found {
+		t.Fatal("list_tasks is not registered")
+	}
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
+	withMCPClientSession(t, server, func(session *mcp.ClientSession) {
+		// The SDK reports input validation as an error result, not a protocol error.
+		result, callErr := session.CallTool(
+			context.Background(),
+			&mcp.CallToolParams{Name: "list_tasks", Arguments: map[string]any{}},
+		)
+		if callErr != nil || result == nil || !result.IsError {
+			t.Fatalf("list_tasks without project_path = %#v, %v, want a validation error result",
+				result, callErr)
+		}
+		message, marshalErr := json.Marshal(result.Content)
+		if marshalErr != nil {
+			t.Fatal(marshalErr)
+		}
+		if !strings.Contains(string(message), "project_path") {
+			t.Errorf("list_tasks error = %s, want it to name project_path", message)
+		}
+	})
+}
+
 //nolint:gocyclo // One session keeps the define, run, and exact-log assertions together.
 func TestArgvShellBlockRunsThroughMCPClient(t *testing.T) {
 	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
@@ -1012,6 +1061,14 @@ func TestMCPServerInstructionsFollowTheShellMode(t *testing.T) {
 					instructions := session.InitializeResult().Instructions
 					if instructions != want {
 						t.Fatalf("instructions = %q, want %q", instructions, want)
+					}
+					// The short guide text and the full text word the clause differently.
+					clause := "use list_tasks with a project_path from list_projects"
+					if guidePath == "" {
+						clause = "Use the returned rel_path as project_path for task tools."
+					}
+					if folded := strings.Join(strings.Fields(instructions), " "); !strings.Contains(folded, clause) {
+						t.Fatalf("instructions omit the project_path clause %q: %s", clause, instructions)
 					}
 					if shell == policy.ShellEnabled {
 						if !strings.Contains(instructions, "run_shell_command") {
@@ -2417,7 +2474,7 @@ func setTestTempDir(t *testing.T, dir string) {
 	t.Setenv("TEMP", dir)
 }
 
-func newShellTestServer(t *testing.T, root string, shell policy.Shell) *Server {
+func newShellTestServer(t testing.TB, root string, shell policy.Shell) *Server {
 	t.Helper()
 	runners, err := runnertest.NewRegistry()
 	if err != nil {

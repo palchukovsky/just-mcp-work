@@ -26,6 +26,7 @@ func TestCMakePermissionModesAtMCPBoundary(t *testing.T) {
 		"CMakeLists.txt": `cmake_minimum_required(VERSION 3.25)
 project(permission_fixture NONE)
 file(WRITE "${CMAKE_SOURCE_DIR}/preset-marker" "configured")
+file(WRITE "${CMAKE_SOURCE_DIR}/argument-marker" "[${JMW_ARGUMENT}]")
 install(FILES CMakeLists.txt DESTINATION .)
 `,
 		"CMakePresets.json": `{"version":6,"configurePresets":[
@@ -61,6 +62,7 @@ install(FILES CMakeLists.txt DESTINATION .)
 		t.Fatal(removeErr)
 	}
 	assertCMakeAllModeListsInstall(t, root)
+	assertCMakeAllModeRunsWithArgument(t, root)
 	assertCMakePermissionRejections(t, server, store)
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("rejected CMake preset ran: %v", err)
@@ -89,6 +91,38 @@ func assertCMakeAllModeListsInstall(t *testing.T, root string) {
 	}
 	if !slices.Contains(listedTaskIDs(listed.Tasks), "cmake:target:build:install") {
 		t.Fatalf("all-mode listing lacks install target: %#v", listed)
+	}
+}
+
+// assertCMakeAllModeRunsWithArgument runs the preset task the safe path already
+// ran, now with a caller argument, and checks that cmake received it. It removes
+// the markers it caused so the rejection checks that follow start clean.
+func assertCMakeAllModeRunsWithArgument(t *testing.T, root string) {
+	t.Helper()
+	registry := newCMakePermissionRegistry(t, runner.ModeAll)
+	server, _ := newPermissionBoundaryServer(t, root, registry, aiprofile.Profile{})
+	wait := int64(-1)
+	_, result, err := server.runTask(t.Context(), nil, runTaskInput{
+		ProjectPath: ".",
+		TaskID:      "cmake:configure:safe",
+		Arguments:   []string{"-DJMW_ARGUMENT=1"},
+		MaxWaitMS:   &wait,
+	})
+	if err != nil || !result.OK || result.ExitCode == nil || *result.ExitCode != 0 {
+		t.Fatalf("all-mode preset with an argument = %#v, %v", result, err)
+	}
+	argumentMarker := filepath.Join(root, "argument-marker")
+	got, err := os.ReadFile(argumentMarker)
+	if err != nil {
+		t.Fatalf("all-mode preset did not run: %v", err)
+	}
+	if string(got) != "[1]" {
+		t.Fatalf("argument marker = %q, want %q: cmake did not receive the argument", got, "[1]")
+	}
+	for _, name := range []string{"argument-marker", "preset-marker"} {
+		if removeErr := os.Remove(filepath.Join(root, name)); removeErr != nil {
+			t.Fatal(removeErr)
+		}
 	}
 }
 

@@ -36,6 +36,11 @@ func TestInitRejectsAntigravityIdentityBeforeQuestions(t *testing.T) {
 			args: []string{"--agents=codex", "--antigravity-server-name=jmw-custom"},
 			want: "--antigravity-server-name requires --agents antigravity",
 		},
+		{
+			name: "cursor selection",
+			args: []string{"--agents=cursor", "--antigravity-server-name=x"},
+			want: "--antigravity-server-name requires --agents antigravity",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var diagnostics bytes.Buffer
@@ -111,6 +116,65 @@ func TestInitAntigravityServerNamePersistsRecordedChoices(t *testing.T) {
 	)
 	if err == nil || !strings.Contains(err.Error(), "must not be empty") {
 		t.Fatalf("explicit empty identity accepted: %v", err)
+	}
+}
+
+// TestInitAntigravityAndCursorWithDisabledShellAndCustomName gives init every
+// flag that decides these two clients at once: the disabled shell mode, no shell
+// permission, and an Antigravity server name of the operator's.
+func TestInitAntigravityAndCursorWithDisabledShellAndCustomName(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := t.TempDir()
+	args := append(
+		initArgsWithRunnerModesWithoutAI(root),
+		"--agents=antigravity,cursor",
+		"--ai=antigravity,cursor",
+		"--write-mcp-config=true",
+		"--shell=disabled",
+		"--antigravity-server-name=jmw-workspace-disabled",
+	)
+	if err := initWithBetaTest(false, args, strings.NewReader(""), io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := policy.Load(root)
+	if err != nil || loaded.Shell != policy.ShellDisabled {
+		t.Fatalf("recorded shell = %q, error = %v, want %q", loaded.Shell, err, policy.ShellDisabled)
+	}
+	if _, err = agentinit.VerifyManagedSurfaces(root, policy.ShellDisabled); err != nil {
+		t.Fatalf("verify the disabled workspace: %v", err)
+	}
+	permissions, err := os.ReadFile(filepath.Join(root, ".cursor", "cli.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cursor struct {
+		Permissions struct {
+			Allow []string `json:"allow"`
+		} `json:"permissions"`
+	}
+	if err = json.Unmarshal(permissions, &cursor); err != nil {
+		t.Fatal(err)
+	}
+	if len(cursor.Permissions.Allow) == 0 {
+		t.Fatalf("Cursor permissions allow no JMW tool: %s", permissions)
+	}
+	for _, tool := range []string{"define_shell_block", "run_shell_command", "start_shell_command"} {
+		if slices.Contains(cursor.Permissions.Allow, "Mcp(just-mcp-work:"+tool+")") {
+			t.Fatalf("disabled shell mode allowed %s in Cursor: %s", tool, permissions)
+		}
+	}
+	config, err := os.ReadFile(filepath.Join(root, ".agents", "mcp_config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var antigravity struct {
+		Servers map[string]json.RawMessage `json:"mcpServers"`
+	}
+	if err = json.Unmarshal(config, &antigravity); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := antigravity.Servers["jmw-workspace-disabled"]; !found || len(antigravity.Servers) != 1 {
+		t.Fatalf("Antigravity configuration does not carry the custom server name: %s", config)
 	}
 }
 

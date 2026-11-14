@@ -341,6 +341,8 @@ func TestCMakeSafeRejectsSecondaryExecution(t *testing.T) {
 			{"--target", "install"},
 			{"--clean-first"},
 			{"--", "-j1"},
+			{"-S", "/x"},
+			{"-B", "/x"},
 		} {
 			cmd, err := r.BuildCommand(t.Context(), t.TempDir(), task, args)
 			if cmd != nil || err == nil || !strings.Contains(err.Error(), "does not accept arguments") {
@@ -546,25 +548,32 @@ func TestCMakeMissingToolsRefuseBeforeStart(t *testing.T) {
 func TestCMakeMissingConfiguredTargetBinary(t *testing.T) {
 	dir := t.TempDir()
 	writeInternalBuildTree(t, dir, ninjaGenerator)
-	task := buildTargetTask(buildTarget{buildDir: "build/Debug", name: "app"})
-	for _, binary := range []string{
-		"jmw-absent-cmake-fixture",
-		filepath.Join(t.TempDir(), "missing-cmake"),
+	// A preset task reaches the missing binary through its re-discovery listing,
+	// a target task through the explicit lookup; both refuse before a command exists.
+	for _, task := range []runner.Task{
+		buildTargetTask(buildTarget{buildDir: "build/Debug", name: "app"}),
+		presetTask(preset{kind: configurePreset, name: "debug"}),
 	} {
-		r := New(binary)
-		if filepath.IsAbs(binary) {
-			if _, err := r.ListTasks(t.Context(), dir); !errors.Is(err, runner.ErrToolUnavailable) {
-				t.Fatalf("missing absolute cmake listing diagnostic = %v", err)
+		for _, binary := range []string{
+			"jmw-absent-cmake-fixture",
+			filepath.Join(t.TempDir(), "missing-cmake"),
+		} {
+			r := New(binary)
+			if filepath.IsAbs(binary) {
+				if _, err := r.ListTasks(t.Context(), dir); !errors.Is(err, runner.ErrToolUnavailable) {
+					t.Fatalf("missing absolute cmake listing diagnostic = %v", err)
+				}
 			}
-		}
-		cmd, buildErr := r.BuildCommand(t.Context(), dir, task, nil)
-		if !errors.Is(buildErr, runner.ErrToolUnavailable) || cmd != nil {
-			t.Fatalf(
-				"missing configured binary %q: command=%v, error=%v",
-				binary,
-				cmd,
-				buildErr,
-			)
+			cmd, buildErr := r.BuildCommand(t.Context(), dir, task, nil)
+			if !errors.Is(buildErr, runner.ErrToolUnavailable) || cmd != nil {
+				t.Fatalf(
+					"missing configured binary %q for %s: command=%v, error=%v",
+					binary,
+					task.ID,
+					cmd,
+					buildErr,
+				)
+			}
 		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -138,6 +139,78 @@ func TestCursorPermissionsDisabledShellAllowsNoShellTool(t *testing.T) {
 	if _, err = VerifyManagedSurfaces(root, policy.ShellDisabled); err != nil {
 		t.Fatalf("verify disabled-mode Cursor permissions: %v", err)
 	}
+}
+
+// TestCursorPermissionsDisabledShellSweepsEarlierShellEntries turns an enabled
+// workspace disabled: the shell-tool entries the enabled run allowed leave
+// Cursor's allow list, and the operator's own allow and deny entries stay.
+func TestCursorPermissionsDisabledShellSweepsEarlierShellEntries(t *testing.T) {
+	root := t.TempDir()
+	writeCursorPermissions(
+		t,
+		root,
+		[]byte(`{"permissions":{"allow":["Shell(ls)"],"deny":["Shell(rm)","Mcp(other:x)"]}}`),
+	)
+	options := nativeTestOptions(t, root, "cursor")
+	options.ShellPermission = ShellPermissionAllow
+	options.ClaudePermissions = ""
+	if _, err := Apply(options); err != nil {
+		t.Fatal(err)
+	}
+	shellEntries := make([]string, 0, 3)
+	for _, tool := range []string{"define_shell_block", "run_shell_command", "start_shell_command"} {
+		shellEntries = append(shellEntries, "Mcp("+serverName+":"+tool+")")
+	}
+	enabled := cursorAllowEntries(t, cursorPermissionsContent(t, root))
+	for _, entry := range shellEntries {
+		if !slices.Contains(enabled, entry) {
+			t.Fatalf("enabled allow run did not allow %s: %q", entry, enabled)
+		}
+	}
+	denyBefore := cursorDenyEntries(t, cursorPermissionsContent(t, root))
+
+	options.Shell = policy.ShellDisabled
+	options.ShellPermission = ""
+	if _, err := Apply(options); err != nil {
+		t.Fatal(err)
+	}
+	data := cursorPermissionsContent(t, root)
+	allow := cursorAllowEntries(t, data)
+	for _, entry := range shellEntries {
+		if slices.Contains(allow, entry) {
+			t.Fatalf("disabled rerun kept the shell entry %s: %q", entry, allow)
+		}
+	}
+	if !slices.Contains(allow, "Shell(ls)") {
+		t.Fatalf("disabled rerun dropped the operator's allow entry: %q", allow)
+	}
+	managed, err := ClaudeManagedTools(policy.ShellDisabled, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(allow) != len(managed.Allow)+1 {
+		t.Fatalf("Cursor allow = %q, want the operator's entry and %d disabled-mode entries", allow, len(managed.Allow))
+	}
+	if denyAfter := cursorDenyEntries(t, data); !slices.Equal(denyBefore, denyAfter) ||
+		!slices.Equal(denyAfter, []string{"Shell(rm)", "Mcp(other:x)"}) {
+		t.Fatalf("disabled rerun changed the deny list: %q, before %q", denyAfter, denyBefore)
+	}
+	if _, err = VerifyManagedSurfaces(root, policy.ShellDisabled); err != nil {
+		t.Fatalf("verify swept Cursor permissions: %v", err)
+	}
+}
+
+func cursorDenyEntries(t *testing.T, content []byte) []string {
+	t.Helper()
+	var document struct {
+		Permissions struct {
+			Deny []string `json:"deny"`
+		} `json:"permissions"`
+	}
+	if err := json.Unmarshal(content, &document); err != nil {
+		t.Fatal(err)
+	}
+	return document.Permissions.Deny
 }
 
 func TestCursorPermissionsFreshCleanupDeletesFile(t *testing.T) {
@@ -289,6 +362,108 @@ func TestCursorPermissionsCarryAndShellRefusal(t *testing.T) {
 		!bytes.Equal(before, cursorPermissionsContent(t, root)) {
 		t.Fatalf("refused Cursor shell change wrote a file: %v", readErr)
 	}
+}
+
+// TestCursorPermissionsCarriedShellModeChange narrows an init that records Cursor
+// to a selection without it and flips the shell mode, in both directions.
+// Pointer instructions are the same in both modes, so the permission surface
+// alone decides: Cursor's allow list holds the shell tools only under the
+// enabled allow permission, so a carried list that cannot stand under the other
+// mode is refused, as a mode change when the list differs between the modes
+// and as a permission change when the carried disabled list is the enabled ask
+// list. A carried list that stands under the target is not refused.
+func TestCursorPermissionsCarriedShellModeChange(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		firstShell       policy.Shell
+		firstPermission  ShellPermission
+		secondShell      policy.Shell
+		secondPermission ShellPermission
+		// refusedChange names what the refusal says cannot change; empty means the
+		// narrowed run is accepted.
+		refusedChange string
+	}{
+		{
+			name:       "enabled allow to disabled",
+			firstShell: policy.ShellEnabled, firstPermission: ShellPermissionAllow,
+			secondShell:   policy.ShellDisabled,
+			refusedChange: "shell mode",
+		},
+		{
+			name:       "enabled ask to disabled",
+			firstShell: policy.ShellEnabled, firstPermission: ShellPermissionAsk,
+			secondShell: policy.ShellDisabled,
+		},
+		{
+			name:        "disabled to enabled allow",
+			firstShell:  policy.ShellDisabled,
+			secondShell: policy.ShellEnabled, secondPermission: ShellPermissionAllow,
+			// The disabled list is the enabled ask list, so only the permission
+			// differs from the carried surface.
+			refusedChange: "shell permission",
+		},
+		{
+			name:        "disabled to enabled ask",
+			firstShell:  policy.ShellDisabled,
+			secondShell: policy.ShellEnabled, secondPermission: ShellPermissionAsk,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			options := nativeTestOptions(t, root, "cursor")
+			options.Agents = []string{"codex", "cursor"}
+			options.PointerInstructions = true
+			options.Shell = test.firstShell
+			options.ShellPermission = test.firstPermission
+			if _, err := Apply(options); err != nil {
+				t.Fatal(err)
+			}
+			before := treeFilesForTest(t, root)
+			cursorBefore := cursorPermissionsContent(t, root)
+
+			options.Agents = []string{"codex"}
+			options.Shell = test.secondShell
+			options.ShellPermission = test.secondPermission
+			_, err := Apply(options)
+			if test.refusedChange != "" {
+				want := "cannot change " + test.refusedChange + " with --agents codex: managed permission files " +
+					"outside the selection: " + cursorPermissions + "; re-run with --agents codex,cursor"
+				if err == nil || err.Error() != want {
+					t.Fatalf("carried Cursor list: error = %v, want %q", err, want)
+				}
+				if after := treeFilesForTest(t, root); !maps.EqualFunc(before, after, bytes.Equal) {
+					t.Fatal("refused Cursor shell mode change wrote a file")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("carried Cursor list was refused: %v", err)
+			}
+			if !bytes.Equal(cursorBefore, cursorPermissionsContent(t, root)) {
+				t.Fatal("carried Cursor list changed")
+			}
+			if _, err = VerifyManagedSurfaces(root, test.secondShell); err != nil {
+				t.Fatalf("verify carried Cursor list under the %s mode: %v", test.secondShell, err)
+			}
+		})
+	}
+}
+
+// treeFilesForTest reads every regular file below root, keyed by its path.
+func treeFilesForTest(t *testing.T, root string) map[string][]byte {
+	t.Helper()
+	files := make(map[string][]byte)
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil || entry.IsDir() {
+			return walkErr
+		}
+		files[path] = readTestFile(t, path)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
 }
 
 func TestCursorPermissionsIdempotent(t *testing.T) {

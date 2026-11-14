@@ -191,6 +191,39 @@ func TestInitInteractiveShellWritesChosenMode(t *testing.T) {
 			}
 		})
 	}
+	t.Run("recorded disabled is offered as current", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := initWithBetaTest(
+			false,
+			append(initArgsWithClaudeShellQuestion(dir), "--shell", "disabled"),
+			strings.NewReader(""),
+			io.Discard,
+			io.Discard,
+		); err != nil {
+			t.Fatal(err)
+		}
+		var diagnostics bytes.Buffer
+		if err := initWithBetaTest(
+			false,
+			append(initArgsWithClaudeShellQuestion(dir), "--shell", ""),
+			strings.NewReader("\n"),
+			io.Discard,
+			&diagnostics,
+		); err != nil {
+			t.Fatal(err)
+		}
+		text := diagnostics.String()
+		if !strings.Contains(text, "Shell tools [disabled, current]:") {
+			t.Fatalf("the shell question did not offer the recorded disabled mode as current: %s", text)
+		}
+		loaded, err := policy.Load(dir)
+		if err != nil || loaded.Shell != policy.ShellDisabled {
+			t.Fatalf("saved shell = %q, error = %v, want %q", loaded.Shell, err, policy.ShellDisabled)
+		}
+		if strings.Contains(text, "May your AI agents run shell commands") {
+			t.Fatalf("the disabled shell mode asked for a shell permission: %s", text)
+		}
+	})
 }
 
 func TestInitShellPermissionQuestionFollowsTheShellFlag(t *testing.T) {
@@ -251,29 +284,32 @@ func TestInitShellPermissionQuestionFollowsTheShellFlag(t *testing.T) {
 // once the flags settle the disabled shell mode: init refuses before it asks or
 // writes anything, naming --shell-permission and the disabled mode.
 func TestInitRefusesShellPermissionWithADisabledShellMode(t *testing.T) {
-	t.Run("shell flag", func(t *testing.T) {
-		dir := t.TempDir()
-		err := initWithBetaTest(
-			false,
-			append(
-				initArgsWithClaudeShellQuestion(dir),
-				"--shell", "disabled",
-				"--shell-permission", "allow",
-			),
-			erroringReader{err: errors.New("input must not be read")},
-			io.Discard,
-			io.Discard,
-		)
-		const want = "validate init flags: --shell-permission cannot be used with " +
-			"the disabled shell mode: that mode has no shell permission to set"
-		if err == nil || err.Error() != want {
-			t.Fatalf("init error = %v, want %q", err, want)
-		}
-		entries, readErr := os.ReadDir(dir)
-		if readErr != nil || len(entries) != 0 {
-			t.Fatalf("refused init wrote workspace entries %v, error = %v", entries, readErr)
-		}
-	})
+	for _, agents := range []string{"claude", "cursor", "claude,codex,cursor"} {
+		t.Run("shell flag/"+agents, func(t *testing.T) {
+			dir := t.TempDir()
+			err := initWithBetaTest(
+				false,
+				append(
+					initArgsWithClaudeShellQuestion(dir),
+					"--agents", agents,
+					"--shell", "disabled",
+					"--shell-permission", "allow",
+				),
+				erroringReader{err: errors.New("input must not be read")},
+				io.Discard,
+				io.Discard,
+			)
+			const want = "validate init flags: --shell-permission cannot be used with " +
+				"the disabled shell mode: that mode has no shell permission to set"
+			if err == nil || err.Error() != want {
+				t.Fatalf("init error = %v, want %q", err, want)
+			}
+			entries, readErr := os.ReadDir(dir)
+			if readErr != nil || len(entries) != 0 {
+				t.Fatalf("refused init wrote workspace entries %v, error = %v", entries, readErr)
+			}
+		})
+	}
 	t.Run("keep recorded", func(t *testing.T) {
 		staging := stageRecordedInitAnswers(t)
 		document, err := os.ReadFile(policy.Path(staging))
@@ -766,6 +802,9 @@ func TestServeDisablesShellToolsFromWorkspacePolicy(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+	// The policy file alone chooses the shell mode: no environment variable
+	// overrides it.
+	t.Setenv("JMW_SHELL_POLICY", "enabled")
 	ctx, session, finish := startServeMCP(t, root, "")
 	defer finish()
 	listed, err := session.ListTools(ctx, nil)
@@ -1652,6 +1691,39 @@ func TestInitQuestionsUseDefaultsAndPersistCanonicalSelections(t *testing.T) {
 			t.Fatalf("just risk warning %q was not shown before selection:\n%s", warning, text)
 		}
 	}
+	assertRunnerRegistrationTextsShown(t, text)
+}
+
+// assertRunnerRegistrationTextsShown requires init output to carry, for every
+// registered runner, its summary and, for each mode, its description and its
+// warning; the texts come from the registrations, compared whitespace-folded.
+func assertRunnerRegistrationTextsShown(t *testing.T, text string) {
+	t.Helper()
+	catalog, err := runnerCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	folded := strings.Join(strings.Fields(text), " ")
+	for _, request := range catalog.PermissionRequests() {
+		shown := []struct{ what, text string }{{what: "summary", text: request.Summary}}
+		for _, choice := range request.Choices {
+			shown = append(shown, struct{ what, text string }{
+				what: "description of mode " + string(choice.Mode),
+				text: choice.Label + ": " + choice.Description,
+			})
+			if choice.Warning != "" {
+				shown = append(shown, struct{ what, text string }{
+					what: "warning of mode " + string(choice.Mode),
+					text: "WARNING: " + choice.Warning,
+				})
+			}
+		}
+		for _, item := range shown {
+			if !strings.Contains(folded, strings.Join(strings.Fields(item.text), " ")) {
+				t.Errorf("init output lacks the %s of runner %q: %q", item.what, request.Name, item.text)
+			}
+		}
+	}
 }
 
 func TestInitRunnerOverrideSkipsQuestionAndCanDisable(t *testing.T) {
@@ -2478,6 +2550,31 @@ func TestInitInstructionsPointerFlagAppearsInHelp(t *testing.T) {
 		!strings.Contains(output, "-instructions-pointer") ||
 		!strings.Contains(output, "as a pointer to the server's instructions") {
 		t.Fatalf("init help omits --instructions-pointer:\n%s", output)
+	}
+}
+
+// TestInitShellPermissionFlagHelpNamesCursorAndDisabledRefusal pins the two facts
+// the --shell-permission help must carry: it governs Cursor CLI's allow list too,
+// and the flag is refused under the disabled shell mode.
+func TestInitShellPermissionFlagHelpNamesCursorAndDisabledRefusal(t *testing.T) {
+	var diagnostics bytes.Buffer
+	if err := initCommandWithIO(
+		[]string{"--help"},
+		strings.NewReader(""),
+		io.Discard,
+		&diagnostics,
+	); err != nil {
+		t.Fatal(err)
+	}
+	output := diagnostics.String()
+	for _, want := range []string{
+		"-shell-permission",
+		"Cursor CLI's allow list",
+		"refused with disabled mode",
+	} {
+		if !strings.Contains(output, want) {
+			t.Errorf("init help omits %q from --shell-permission:\n%s", want, output)
+		}
 	}
 }
 
@@ -3736,16 +3833,18 @@ func TestServeWithoutManifestDoesNotSearchForWorkspaceState(t *testing.T) {
 	}
 }
 
-func TestServeRefusesAPolicyThatDoesNotChooseTheShellMode(t *testing.T) {
+func TestServeTakesTheShellModeOnlyFromThePolicy(t *testing.T) {
 	for _, test := range []struct {
 		name     string
 		document string
-		// wantError is formatted with the policy path.
+		// wantError names the policy path as {policy}.
 		wantError string
+		// flags follow --root <root>.
+		flags []string
 	}{
 		{
 			name: "absent policy",
-			wantError: `workspace policy %s is absent; run just-mcp-work init to write it, ` +
+			wantError: `workspace policy {policy} is absent; run just-mcp-work init to write it, ` +
 				`including its "shell" member`,
 		},
 		{
@@ -3754,8 +3853,19 @@ func TestServeRefusesAPolicyThatDoesNotChooseTheShellMode(t *testing.T) {
 				`{"name":"just","mode":"disabled"},{"name":"agent","mode":"disabled"},` +
 				`{"name":"cmake","mode":"disabled"},{"name":"docker","mode":"disabled"},` +
 				`{"name":"go","mode":"safe"},{"name":"make","mode":"disabled"}]}`,
-			wantError: `workspace policy %s has no "shell" member (written by an older init); ` +
+			wantError: `workspace policy {policy} has no "shell" member (written by an older init); ` +
 				`run just-mcp-work init to choose the shell mode`,
+		},
+		{
+			// The exact flag error shows the refusal comes at flag parsing.
+			name: "retired shell-policy flag",
+			document: `{"version":1,"runners":[` +
+				`{"name":"just","mode":"disabled"},{"name":"agent","mode":"disabled"},` +
+				`{"name":"cmake","mode":"disabled"},{"name":"docker","mode":"disabled"},` +
+				`{"name":"go","mode":"safe"},{"name":"make","mode":"disabled"}],` +
+				`"shell":"disabled"}`,
+			flags:     []string{"--shell-policy=disabled"},
+			wantError: "parse serve flags: flag provided but not defined: -shell-policy",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -3768,8 +3878,8 @@ func TestServeRefusesAPolicyThatDoesNotChooseTheShellMode(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			args := []string{"--root", root}
-			want := fmt.Sprintf(test.wantError, policy.Path(root))
+			args := append([]string{"--root", root}, test.flags...)
+			want := strings.ReplaceAll(test.wantError, "{policy}", policy.Path(root))
 
 			err := serve(args)
 			if err == nil || err.Error() != want {

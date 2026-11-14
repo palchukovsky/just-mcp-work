@@ -5231,16 +5231,96 @@ func TestApplyPlacesShellToolsInSelectedClaudeList(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, foreign := range []string{
+			assertContainsEvery(t, string(data),
 				`"model": "opus"`,
 				`"env": { "KEEP": "exact" }`,
 				`"deny": ["foreign-deny"]`,
-			} {
-				if !strings.Contains(string(data), foreign) {
-					t.Fatalf("shell permission %s lost foreign bytes %q:\n%s", testCase.shell, foreign, data)
+			)
+		})
+	}
+}
+
+// TestApplyDisabledShellKeepsForeignClaudeEntries sweeps the shell rules an
+// enabled run wrote out of Claude settings when the shell mode turns disabled,
+// and nothing the operator owns: foreign allow and ask entries, the deny list
+// and the non-permission keys stay as they were.
+func TestApplyDisabledShellKeepsForeignClaudeEntries(t *testing.T) {
+	for _, permission := range []ShellPermission{ShellPermissionAsk, ShellPermissionAllow} {
+		t.Run(string(permission), func(t *testing.T) {
+			dir := t.TempDir()
+			path := claudeSettingsPath(t, dir)
+			if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			before := "{\n" +
+				"  \"model\": \"opus\",\n" +
+				"  \"permissions\": {\n" +
+				"    \"allow\": [\"foreign-allow\"],\n" +
+				"    \"ask\": [\"foreign-ask\"],\n" +
+				"    \"deny\": [\"foreign-deny\", \"foreign-deny-two\"]\n" +
+				"  },\n" +
+				"  \"env\": { \"KEEP\": \"exact\" }\n" +
+				"}\n"
+			if err := os.WriteFile(path, []byte(before), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			options := Options{
+				Shell:              policy.ShellEnabled,
+				InstructionsTarget: InstructionsTargetWorkspace,
+				ShellPermission:    permission,
+				Dir:                dir,
+				Agents:             []string{"claude"},
+				AIFamilies:         testAIFamilies(),
+				RunnerModes:        testRunnerModes(t),
+				ClaudePermissions:  ClaudePermissionsYes,
+			}
+			if _, err := Apply(options); err != nil {
+				t.Fatal(err)
+			}
+			enabledAllow, enabledAsk := readClaudePermissions(t, path)
+			shellRules := claudeToolRules("define_shell_block", "run_shell_command", "start_shell_command")
+			for _, rule := range shellRules {
+				if !slices.Contains(enabledAllow, rule) && !slices.Contains(enabledAsk, rule) {
+					t.Fatalf("enabled run wrote no %s rule: allow = %#v, ask = %#v", rule, enabledAllow, enabledAsk)
 				}
 			}
+
+			options.Shell = policy.ShellDisabled
+			options.ShellPermission = ""
+			if _, err := Apply(options); err != nil {
+				t.Fatal(err)
+			}
+			allow, ask := readClaudePermissions(t, path)
+			disabled, err := ClaudeManagedTools(policy.ShellDisabled, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := append([]string{"foreign-allow"}, disabled.Allow...); !slices.Equal(allow, want) {
+				t.Fatalf("disabled run left allow = %#v, want %#v", allow, want)
+			}
+			if want := []string{"foreign-ask"}; !slices.Equal(ask, want) {
+				t.Fatalf("disabled run left ask = %#v, want %#v", ask, want)
+			}
+			for _, rule := range shellRules {
+				if slices.Contains(allow, rule) || slices.Contains(ask, rule) {
+					t.Fatalf("disabled run kept the shell rule %s: allow = %#v, ask = %#v", rule, allow, ask)
+				}
+			}
+			assertContainsEvery(t, string(readTestFile(t, path)),
+				`"model": "opus"`,
+				`"env": { "KEEP": "exact" }`,
+				`"deny": ["foreign-deny", "foreign-deny-two"]`,
+			)
 		})
+	}
+}
+
+func assertContainsEvery(t *testing.T, data string, wanted ...string) {
+	t.Helper()
+	for _, want := range wanted {
+		if !strings.Contains(data, want) {
+			t.Fatalf("lost foreign bytes %q:\n%s", want, data)
+		}
 	}
 }
 
@@ -5817,6 +5897,10 @@ func TestApplyDisabledShellWritesNoShellPermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertNoShellPermissions(t, dir)
+	wantGuide := mustShellModeText(t, promptText, policy.ShellDisabled) + "\n"
+	if gotGuide := string(readTestFile(t, filepath.Join(dir, guideFile))); gotGuide != wantGuide {
+		t.Fatalf("disabled agent guide = %q, want the disabled-mode guide text %q", gotGuide, wantGuide)
+	}
 	var settings struct {
 		Permissions map[string]json.RawMessage `json:"permissions"`
 	}

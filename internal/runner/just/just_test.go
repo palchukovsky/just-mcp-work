@@ -271,7 +271,15 @@ func writeJustfile(t *testing.T, dir, content string) {
 func TestRecipePermissionMatrix(t *testing.T) {
 	requireJust(t)
 	dir := t.TempDir()
+	// The [private] mod pins a documented upstream limitation (the just section
+	// of SECURITY.md): just's JSON dump does not record [private] on a mod, so
+	// its public recipe is listed in safe mode. A fix upstream flips this on purpose.
 	writeJustfile(t, dir, `mod tools
+
+[private]
+mod hidden
+
+import 'lib.just'
 
 public:
     @echo public
@@ -306,15 +314,33 @@ plus +values:
 	); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(
+		filepath.Join(dir, "hidden.just"),
+		[]byte("public:\n    @echo hidden module\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(dir, "lib.just"),
+		[]byte("imported:\n    @echo imported\n\n_imp:\n    @echo imp\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
 	allTasks, err := resolvedJustRunner(t, runner.ModeAll).ListTasks(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantAll := []string{
-		"just:_hidden", "just:confirm", "just:defaulted", "just:plus", "just:private",
-		"just:public", "just:required", "just:star", "just:tools::public",
+		"just:_hidden", "just:_imp", "just:confirm", "just:defaulted", "just:hidden::public",
+		"just:imported", "just:plus", "just:private", "just:public", "just:required",
+		"just:star", "just:tools::public",
 	}
-	wantSafe := []string{"just:defaulted", "just:public", "just:star", "just:tools::public"}
+	wantSafe := []string{
+		"just:defaulted", "just:hidden::public", "just:imported", "just:public", "just:star",
+		"just:tools::public",
+	}
 	if got := taskIDs(allTasks); !slices.Equal(got, wantAll) {
 		t.Fatalf("all IDs = %v, want %v", got, wantAll)
 	}

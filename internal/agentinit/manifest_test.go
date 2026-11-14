@@ -760,21 +760,36 @@ func TestVerifyManagedSurfacesRegeneratesWithTheShellMode(t *testing.T) {
 }
 
 // TestVerifyManagedSurfacesRegeneratesPermissionSurfacesWithTheShellMode keeps
-// one permission surface in the manifest at a time and drops the recorded ask,
-// which an omitted shell permission means anyway, so the mode the surface was
-// generated under is all that verification can catch: each is accepted under its
-// own mode and refused under the other.
+// one surface in the manifest at a time and drops the recorded ask, which an
+// omitted shell permission means anyway, so the mode the surface was generated
+// under is all that verification can catch: each is accepted under its own mode
+// and refused under the other. Cursor's allow list is the same fragment in both
+// modes under ask, so its case is generated, and verified in the enabled mode,
+// under allow; the disabled mode records no permission at all.
 func TestVerifyManagedSurfacesRegeneratesPermissionSurfacesWithTheShellMode(t *testing.T) {
 	for _, shell := range testShellModes() {
-		for _, kind := range []string{manifestKindClaudeSettings, manifestKindCodexConfig} {
+		for _, surfaceCase := range []struct {
+			kind       string
+			permission ShellPermission
+		}{
+			{kind: manifestKindClaudeSettings, permission: ShellPermissionAsk},
+			{kind: manifestKindCodexConfig, permission: ShellPermissionAsk},
+			{kind: manifestKindCursorPermissions, permission: ShellPermissionAllow},
+			{kind: manifestKindAgentGuide, permission: ShellPermissionAsk},
+		} {
+			kind := surfaceCase.kind
 			t.Run(string(shell)+"/"+kind, func(t *testing.T) {
 				root := t.TempDir()
+				permission := surfaceCase.permission
+				if shell == policy.ShellDisabled {
+					permission = ""
+				}
 				if _, err := Apply(Options{
 					Shell:              shell,
 					InstructionsTarget: InstructionsTargetWorkspace,
-					ShellPermission:    testShellPermission(shell),
+					ShellPermission:    permission,
 					Dir:                root,
-					Agents:             []string{"claude", "codex"},
+					Agents:             []string{"claude", "codex", "cursor"},
 					WriteMCPConfig:     true,
 					AIFamilies:         testAIFamilies(),
 					RunnerModes:        testRunnerModes(t),
@@ -794,10 +809,19 @@ func TestVerifyManagedSurfacesRegeneratesPermissionSurfacesWithTheShellMode(t *t
 				}
 				manifest.Surfaces = kept
 				manifest.AgentInstructions = nil
-				manifest.ShellPermission = ""
-				writeJSONFile(t, filepath.Join(root, manifestFile), manifest)
+				// verify records the permission the enabled mode needs and none for
+				// the disabled mode, as init does.
+				verify := func(mode policy.Shell) error {
+					manifest.ShellPermission = ""
+					if mode == policy.ShellEnabled && surfaceCase.permission == ShellPermissionAllow {
+						manifest.ShellPermission = string(ShellPermissionAllow)
+					}
+					writeJSONFile(t, filepath.Join(root, manifestFile), manifest)
+					_, err := VerifyManagedSurfaces(root, mode)
+					return err
+				}
 
-				if _, err := VerifyManagedSurfaces(root, shell); err != nil {
+				if err := verify(shell); err != nil {
 					t.Fatalf("VerifyManagedSurfaces(%s) error = %v, want nil", shell, err)
 				}
 				other := policy.ShellDisabled
@@ -805,7 +829,7 @@ func TestVerifyManagedSurfacesRegeneratesPermissionSurfacesWithTheShellMode(t *t
 					other = policy.ShellEnabled
 				}
 				wantPath := resolvedTestPath(t, filepath.Join(root, filepath.FromSlash(kept[0].Path)))
-				_, err := VerifyManagedSurfaces(root, other)
+				err := verify(other)
 				if err == nil ||
 					!strings.Contains(
 						err.Error(),
