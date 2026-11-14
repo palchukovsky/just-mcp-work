@@ -922,7 +922,7 @@ func TestGetRunLogsPreservesUTF8ByteOffsets(t *testing.T) {
 	}
 }
 
-func TestMCPServerHelperProcess(t *testing.T) {
+func TestMCPServerHelperProcess(*testing.T) {
 	switch os.Getenv("JMW_TEST_HELPER_PROCESS") {
 	case "1":
 		//nolint:errcheck // The helper exits immediately when test output is unavailable.
@@ -935,7 +935,11 @@ func TestMCPServerHelperProcess(t *testing.T) {
 			time.Sleep(time.Hour)
 		}
 	case "mcp":
-		root := t.TempDir()
+		root := os.Getenv("JMW_TEST_MCP_ROOT")
+		if root == "" {
+			fmt.Fprintln(os.Stderr, "JMW_TEST_MCP_ROOT is not set")
+			os.Exit(1)
+		}
 		runners, err := runnertest.NewRegistry()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -966,6 +970,9 @@ func TestMCPServerHelperProcess(t *testing.T) {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+		// Exit here so the testing framework never prints PASS or coverage
+		// output onto the MCP channel (stdout).
+		os.Exit(0)
 	}
 }
 
@@ -991,7 +998,7 @@ func TestMCPServerInstructionsFollowBetaTestMode(t *testing.T) {
 			defer cancel()
 			//nolint:gosec // The test intentionally reexecutes the current test binary.
 			command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestMCPServerHelperProcess$")
-			command.Env = append(os.Environ(), "JMW_TEST_HELPER_PROCESS=mcp")
+			command.Env = append(os.Environ(), "JMW_TEST_HELPER_PROCESS=mcp", "JMW_TEST_MCP_ROOT="+t.TempDir())
 			if testCase.betaTest {
 				command.Env = append(command.Env, "JMW_TEST_BETA=true")
 			}
