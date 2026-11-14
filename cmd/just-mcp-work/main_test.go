@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -4856,6 +4857,165 @@ func TestInitWorkspaceTargetNamesDirectoryOutsideDirInDryRun(t *testing.T) {
 	if !strings.Contains(text, "workspace resolves to directory "+root) ||
 		!strings.Contains(text, "not in the directory --dir named ("+project+")") {
 		t.Fatalf("workspace target diagnostics:\n%s", text)
+	}
+}
+
+func TestInitReportsWorkspaceChangesOutsideDir(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		header     string
+		pathPrefix string
+		dryRun     bool
+	}{
+		{"apply", "Files written outside --dir:", "Updated ", false},
+		{"dry-run", "Files to be written outside --dir:", "+++ ", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			project := filepath.Join(root, "project")
+			if err := os.Mkdir(project, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			anchor := filepath.Join(root, ".mcp.json")
+			if err := os.WriteFile(anchor, []byte("{}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			args := append(
+				initArgsWithRunnerModesWithoutAI(project),
+				"--instructions-target", "project",
+				"--write-mcp-config=true",
+				"--shell-permission", "allow",
+			)
+			output, diagnostics := runInitForScopeReport(t, args, tt.dryRun)
+			rootLine := "The workspace root is " + root +
+				", not the directory --dir named (" + project + ").\n"
+			if !strings.Contains(diagnostics, rootLine) {
+				t.Fatalf("missing workspace root line %q in diagnostics:\n%s", rootLine, diagnostics)
+			}
+			_, listing, found := strings.Cut(diagnostics, "\n"+tt.header+"\n")
+			if !found {
+				t.Fatalf("missing workspace file header %q in diagnostics:\n%s", tt.header, diagnostics)
+			}
+			if strings.Contains(output, "The workspace root is") ||
+				strings.Contains(output, "outside --dir") {
+				t.Fatal("workspace diagnostics leaked into stdout")
+			}
+			assertInitOutsideDirPaths(t, root, project, output, tt.pathPrefix, listing)
+			if tt.dryRun {
+				assertInitScopeReportDryRunDidNotWrite(t, root, project, anchor)
+			}
+		})
+	}
+}
+
+func TestInitOmitsWorkspaceChangeReportAtScopeRoot(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		dryRun bool
+	}{
+		{"apply", false},
+		{"dry-run", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			args := initArgsWithRunnerModesWithoutAI(t.TempDir())
+			_, diagnostics := runInitForScopeReport(t, args, tt.dryRun)
+			if strings.Contains(diagnostics, "The workspace root is") ||
+				strings.Contains(diagnostics, "outside --dir") {
+				t.Fatalf("unexpected workspace report when --dir is the scope root:\n%s", diagnostics)
+			}
+		})
+	}
+}
+
+func runInitForScopeReport(t *testing.T, args []string, dryRun bool) (string, string) {
+	t.Helper()
+	args = append(args, "--ai", "codex")
+	if dryRun {
+		args = append(args, "--dry-run")
+	}
+	var output, diagnostics bytes.Buffer
+	if err := initWithBetaTest(false, args, strings.NewReader(""), &output, &diagnostics); err != nil {
+		t.Fatal(err)
+	}
+	return output.String(), diagnostics.String()
+}
+
+func assertInitOutsideDirPaths(
+	t *testing.T,
+	root string,
+	project string,
+	output string,
+	pathPrefix string,
+	listing string,
+) {
+	t.Helper()
+	canonicalRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The fixture has no symlinks below root, and dry-run paths need not exist.
+	canonicalPath := func(path string) string {
+		if relative, found := strings.CutPrefix(path, root+string(filepath.Separator)); found {
+			return filepath.Join(canonicalRoot, relative)
+		}
+		return path
+	}
+	project = canonicalPath(project)
+	projectInstructions := filepath.Join(project, "AGENTS.md")
+	want := map[string]struct{}{}
+	var changesProjectInstructions bool
+	for line := range strings.Lines(output) {
+		path, found := strings.CutPrefix(strings.TrimSuffix(line, "\n"), pathPrefix)
+		if !found || path == "/dev/null" {
+			continue
+		}
+		path = canonicalPath(path)
+		if path == projectInstructions {
+			changesProjectInstructions = true
+		}
+		if !strings.HasPrefix(path, project+string(filepath.Separator)) {
+			want[path] = struct{}{}
+		}
+	}
+	if !changesProjectInstructions || len(want) == 0 {
+		t.Fatalf("expected changes inside and outside --dir in stdout:\n%s", output)
+	}
+	got := map[string]struct{}{}
+	for line := range strings.Lines(listing) {
+		path, found := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "  ")
+		if !found {
+			break
+		}
+		got[canonicalPath(path)] = struct{}{}
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("outside --dir path set = %v, want %v", got, want)
+	}
+}
+
+func assertInitScopeReportDryRunDidNotWrite(t *testing.T, root, project, anchor string) {
+	t.Helper()
+	rootEntries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rootEntries) != 2 || rootEntries[0].Name() != ".mcp.json" ||
+		rootEntries[1].Name() != "project" {
+		t.Fatalf("dry run changed workspace entries: %v", rootEntries)
+	}
+	projectEntries, err := os.ReadDir(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(projectEntries) != 0 {
+		t.Fatalf("dry run changed project entries: %v", projectEntries)
+	}
+	contents, err := os.ReadFile(anchor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(contents) != "{}\n" {
+		t.Fatalf("dry run changed workspace anchor: %q", contents)
 	}
 }
 

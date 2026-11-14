@@ -921,6 +921,16 @@ func initCommandWithIO(
 	if err != nil {
 		return fmt.Errorf("apply agent instructions: %w", err)
 	}
+	if result.ScopeAboveDir {
+		if writeErr := writeInitScopeReport(
+			diagnosticOutput,
+			result,
+			requestedDirectory,
+			*dryRun,
+		); writeErr != nil {
+			return writeErr
+		}
+	}
 	for _, note := range result.Notes {
 		if writeErr := writeInitOutput(diagnosticOutput, "%s\n", note); writeErr != nil {
 			return writeErr
@@ -979,6 +989,38 @@ func flagWasSet(flags *flag.FlagSet, name string) bool {
 		}
 	})
 	return set
+}
+
+func writeInitScopeReport(
+	output io.Writer,
+	result agentinit.Result,
+	requestedDirectory string,
+	dryRun bool,
+) error {
+	if err := writeInitOutput(
+		output,
+		"The workspace root is %s, not the directory --dir named (%s).\n",
+		result.Scope,
+		requestedDirectory,
+	); err != nil {
+		return err
+	}
+	if len(result.OutsideDir) == 0 {
+		return nil
+	}
+	header := "Files written outside --dir:"
+	if dryRun {
+		header = "Files to be written outside --dir:"
+	}
+	if err := writeInitOutput(output, "%s\n", header); err != nil {
+		return err
+	}
+	for _, path := range result.OutsideDir {
+		if err := writeInitOutput(output, "  %s\n", path); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func writeInitResult(

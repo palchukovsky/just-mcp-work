@@ -537,6 +537,10 @@ type Result struct {
 	Paths []string
 	Diffs []string
 	Notes []string
+	// OutsideDir lists the changed paths outside the requested directory when ScopeAboveDir is set.
+	OutsideDir []string
+	// ScopeAboveDir reports whether the canonical scope is above the requested directory.
+	ScopeAboveDir bool
 }
 
 // ResolveScope returns the workspace boundary that Apply uses for dir.
@@ -648,6 +652,9 @@ func Apply(options Options) (Result, error) {
 	result := resultForEdits(edits)
 	result.Scope = scope
 	result.Notes = notes
+	if err := recordOutsideDir(&result, options.Dir); err != nil {
+		return Result{}, err
+	}
 	if options.DryRun {
 		return result, nil
 	}
@@ -655,6 +662,38 @@ func Apply(options Options) (Result, error) {
 		return Result{}, err
 	}
 	return result, nil
+}
+
+func recordOutsideDir(result *Result, dir string) error {
+	requestedDir, err := filepath.Abs(dir)
+	if err != nil {
+		return fmt.Errorf("resolve --dir %s: %w", dir, err)
+	}
+	if requestedDir == result.Scope {
+		return nil
+	}
+	requestedDir, err = resolveWorkspaceScope(requestedDir)
+	if err != nil {
+		return fmt.Errorf("resolve canonical --dir %s: %w", dir, err)
+	}
+	scope, err := resolveWorkspaceScope(result.Scope)
+	if err != nil {
+		return fmt.Errorf("resolve canonical scope %s: %w", result.Scope, err)
+	}
+	if scope == requestedDir {
+		return nil
+	}
+	result.ScopeAboveDir = true
+	for _, path := range result.Paths {
+		parent, resolveErr := resolveWorkspaceScope(filepath.Dir(path))
+		if resolveErr != nil {
+			return fmt.Errorf("resolve parent of changed file %s: %w", path, resolveErr)
+		}
+		if validateWithinScope(requestedDir, filepath.Join(parent, filepath.Base(path))) != nil {
+			result.OutsideDir = append(result.OutsideDir, path)
+		}
+	}
+	return nil
 }
 
 func validateOptions(options Options) (Options, error) {

@@ -127,7 +127,11 @@ generated configuration changed since it was written.
 ## What `init` manages
 
 Each invocation is authoritative inside the workspace scope resolved from
-`--dir`, for the surfaces it manages. It adds the canonical instruction block
+`--dir`, for the surfaces it manages. When the resolved scope is above `--dir`,
+such as when an ancestor `.mcp.json` anchors it, `init` and `init --dry-run`
+report the workspace root and every file they write or would write outside
+`--dir` on stderr.
+It adds the canonical instruction block
 for the selected agents - Claude Code, Codex, Cursor, Grok, Antigravity CLI,
 Copilot, and Windsurf -
 and never reads the contents of or changes the instruction file of an agent
