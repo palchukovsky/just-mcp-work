@@ -308,8 +308,8 @@ With `"shell": "disabled"`, the server does not register these three tools. A
 call to any of them receives a JSON-RPC invalid-params error:
 `<tool> is unavailable: the workspace policy sets "shell": "disabled"`.
 The server instructions, generated guide, and managed instruction blocks do
-not describe the shell tools. Claude Code settings and Codex managed approvals
-carry no shell rules.
+not describe the shell tools. Claude Code settings, Codex managed approvals,
+and Cursor CLI's managed allow list carry no shell rules.
 
 The mode is fixed when `serve` starts; see [Shell mode](docs/setup.md#shell-mode).
 For a policy without the member, rerun `init` with

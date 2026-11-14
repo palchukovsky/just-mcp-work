@@ -297,11 +297,14 @@ including the shell permission, is still kept; only the shell question is
 asked when all the other answers are recorded.
 
 A mode change with a narrower `--agents` selection is refused if managed
-instruction files whose blocks differ between the modes, or recorded Claude
-settings, remain outside that selection under the other mode. Full instruction
-blocks differ; pointer blocks are the same in both modes and do not trigger
-this refusal. The refusal names the files and the selection needed; rerun with
-that `--agents` value.
+instruction files whose blocks differ between the modes, recorded Claude
+settings, or recorded Cursor CLI permissions remain outside that selection under
+the other mode. Full instruction blocks differ; pointer blocks are the same in
+both modes and do not trigger this refusal. Cursor CLI permissions recorded
+with `allow` differ between the modes, because the disabled mode drops the
+three shell tools from the allow list. Those recorded with `ask` are the same
+list in both modes and do not trigger it. The refusal names the files and the
+selection needed; rerun with that `--agents` value.
 
 After `init`, restart the server: `serve` reads the mode only at startup.
 Hand-editing the member so it disagrees with the generated surfaces makes
