@@ -852,21 +852,6 @@ func TestListTasksDoesNotCacheIncludedManifests(t *testing.T) {
 	}
 }
 
-// TestProjectCacheStaysBounded keeps a long-lived server from growing one cache
-// entry per project directory it ever saw.
-func TestProjectCacheStaysBounded(t *testing.T) {
-	r := newTestRunner()
-	root := t.TempDir()
-	for index := range maxCachedProjects + 1 {
-		r.projectCache(filepath.Join(root, "absent", strconv.Itoa(index)))
-	}
-	r.cachesMutex.Lock()
-	defer r.cachesMutex.Unlock()
-	if len(r.caches) > maxCachedProjects {
-		t.Fatalf("cached projects = %d, want at most %d", len(r.caches), maxCachedProjects)
-	}
-}
-
 func taskIDs(tasks []runner.Task) []string {
 	ids := make([]string, 0, len(tasks))
 	for _, task := range tasks {
@@ -1504,7 +1489,7 @@ func TestDockerValidationAndComposeUpDoNotDiscover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clear(r.caches)
+	r.caches = runner.DirCache[composeLayout]{}
 	r.lookPath = func(string) (string, error) {
 		t.Fatal("input validation looked up the Docker binary")
 		return "", exec.ErrNotFound

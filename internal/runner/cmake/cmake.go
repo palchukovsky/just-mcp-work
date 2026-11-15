@@ -8,6 +8,8 @@ package cmake
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,8 +52,14 @@ const (
 	cpackBinary               = "cpack"
 )
 
+// maxNinjaBuildFileSize limits configured target discovery to 128 MiB. A tree
+// of 100,000 edges is about 22 MB; this stops a runaway or corrupted file from
+// being read and parsed whole.
+const maxNinjaBuildFileSize = 128 * 1024 * 1024
+
 // Runner executes CMake presets and targets from configured build trees.
 type Runner struct {
+	caches runner.DirCache[[]string]
 	binary string
 	mode   runner.Mode
 	table  runner.TaskTable[cmakeCommand]
@@ -580,7 +588,7 @@ func (r *Runner) listBuildTargets(
 	return targets, warning
 }
 
-func (*Runner) listBuildDirTargets(
+func (r *Runner) listBuildDirTargets(
 	ctx context.Context,
 	buildDir string,
 	generator string,
@@ -601,12 +609,13 @@ func (*Runner) listBuildDirTargets(
 	if err != nil {
 		return nil, fmt.Errorf("find Ninja build file in %q: %w", buildDir, err)
 	}
+	cache := r.caches.Entry(buildDir)
 	// #nosec G304 -- buildPath is a regular file in the discovered build tree.
 	buildFile, err := os.Open(buildPath)
 	if err != nil {
 		return nil, fmt.Errorf("open Ninja build file %q: %w", buildPath, err)
 	}
-	targets, parseErr := parseBuildTargets(ctx, buildFile)
+	targets, parseErr := cachedBuildTargets(ctx, buildPath, buildFile, cache)
 	closeErr := buildFile.Close()
 	if parseErr != nil {
 		return nil, fmt.Errorf("parse Ninja targets in %q: %w", buildDir, parseErr)
@@ -615,6 +624,71 @@ func (*Runner) listBuildDirTargets(
 		return nil, fmt.Errorf("close Ninja build file %q: %w", buildPath, closeErr)
 	}
 	return targets, nil
+}
+
+// cachedBuildTargets hashes content rather than trusting size and modification
+// time: filesystem timestamp granularity must not let a removed target launch.
+// A hit avoids parsing; a miss stores the fingerprint of the bytes actually parsed,
+// so a rewrite between the two passes cannot cache targets under another content's hash.
+func cachedBuildTargets(
+	ctx context.Context,
+	buildPath string,
+	buildFile *os.File,
+	cache *runner.DirCacheEntry[[]string],
+) ([]string, error) {
+	info, err := buildFile.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat Ninja build file %q: %w", buildPath, err)
+	}
+	if info.Size() > maxNinjaBuildFileSize {
+		return nil, ninjaBuildFileSizeWarning(buildPath, fmt.Sprintf("%d bytes", info.Size()))
+	}
+	// Hashing and waiting for this tree's parse are not cancellable; the size cap bounds them.
+	hasher := sha256.New()
+	size, err := io.Copy(hasher, io.LimitReader(buildFile, maxNinjaBuildFileSize+1))
+	if err != nil {
+		return nil, fmt.Errorf("hash Ninja build file %q: %w", buildPath, err)
+	}
+	if size > maxNinjaBuildFileSize {
+		return nil, ninjaBuildFileSizeWarning(
+			buildPath,
+			fmt.Sprintf("more than %d bytes", maxNinjaBuildFileSize),
+		)
+	}
+	cache.Mutex.Lock()
+	defer cache.Mutex.Unlock()
+	if cache.Valid && cache.Fingerprint == hex.EncodeToString(hasher.Sum(nil)) {
+		return slices.Clone(cache.Value), nil
+	}
+	if _, seekErr := buildFile.Seek(0, io.SeekStart); seekErr != nil {
+		return nil, fmt.Errorf("seek Ninja build file %q: %w", buildPath, seekErr)
+	}
+	hasher.Reset()
+	input := &io.LimitedReader{R: buildFile, N: maxNinjaBuildFileSize + 1}
+	targets, err := parseBuildTargets(ctx, io.TeeReader(input, hasher))
+	size = maxNinjaBuildFileSize + 1 - input.N
+	if size > maxNinjaBuildFileSize {
+		return nil, ninjaBuildFileSizeWarning(
+			buildPath,
+			fmt.Sprintf("more than %d bytes", maxNinjaBuildFileSize),
+		)
+	}
+	if err != nil {
+		return nil, err
+	}
+	cache.Value = slices.Clone(targets)
+	cache.Fingerprint = hex.EncodeToString(hasher.Sum(nil))
+	cache.Valid = true
+	return targets, nil
+}
+
+func ninjaBuildFileSizeWarning(buildPath string, size string) error {
+	return runner.MarkWarning(fmt.Errorf( //nolint:wrapcheck // Already names the file and limit.
+		"ninja build file %q is %s, above the %d-byte limit of configured target discovery",
+		buildPath,
+		size,
+		maxNinjaBuildFileSize,
+	))
 }
 
 func usesNinjaGenerator(generator string) bool {

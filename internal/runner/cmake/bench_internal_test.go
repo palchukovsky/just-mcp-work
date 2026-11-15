@@ -7,8 +7,14 @@ package cmake
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/palchukovsky/just-mcp-work/internal/runner"
 )
 
 // benchNinjaManifest renders a build.ninja body of edges build edges in the
@@ -59,6 +65,59 @@ func BenchmarkParseBuildTargets(b *testing.B) {
 				}
 				if len(targets) == 0 {
 					b.Fatal("parseBuildTargets found no targets")
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkBuildCommandTarget measures launch-time rediscovery of a configured Ninja target.
+func BenchmarkBuildCommandTarget(b *testing.B) {
+	if runtime.GOOS == "windows" {
+		b.Skip("fake cmake executable requires a POSIX shell")
+	}
+	for _, edges := range []int{1_000, 20_000} {
+		b.Run(fmt.Sprintf("edges_%d", edges), func(b *testing.B) {
+			dir := b.TempDir()
+			buildDir := filepath.Join(dir, "build", "Debug")
+			if err := os.MkdirAll(buildDir, 0o750); err != nil {
+				b.Fatal(err)
+			}
+			cache := cacheSourceEntry + dir + "\n" + cacheGeneratorEntry + ninjaGenerator + "\n"
+			for name, contents := range map[string]string{
+				cmakeCacheName:     cache,
+				ninjaBuildFileName: benchNinjaManifest(edges),
+			} {
+				if err := os.WriteFile(filepath.Join(buildDir, name), []byte(contents), 0o600); err != nil {
+					b.Fatal(err)
+				}
+			}
+			binary := filepath.Join(dir, "cmake")
+			// #nosec G306 -- the fixed benchmark fixture must be executable.
+			if err := os.WriteFile(binary, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+				b.Fatal(err)
+			}
+			candidate := New(binary)
+			ctx := context.Background()
+			listed, err := candidate.ListTasks(ctx, dir)
+			if err != nil {
+				b.Fatal(err)
+			}
+			const taskID = "cmake:target:build%2FDebug:t0"
+			index := slices.IndexFunc(listed, func(task runner.Task) bool { return task.ID == taskID })
+			if index < 0 {
+				b.Fatalf("listed tasks have no %s: %d tasks", taskID, len(listed))
+			}
+			task := listed[index]
+
+			b.ReportAllocs()
+			for b.Loop() {
+				cmd, err := candidate.BuildCommand(ctx, dir, task, nil)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if cmd == nil {
+					b.Fatal("BuildCommand returned no command")
 				}
 			}
 		})

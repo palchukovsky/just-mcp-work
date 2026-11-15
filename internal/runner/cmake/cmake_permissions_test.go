@@ -633,6 +633,7 @@ func permissionTask(t *testing.T, r *Runner, dir string, id string) runner.Task 
 
 func writePermissionFile(t *testing.T, path string, contents string) {
 	t.Helper()
+	// #nosec G703 -- callers provide paths inside their temporary fixture directories.
 	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}

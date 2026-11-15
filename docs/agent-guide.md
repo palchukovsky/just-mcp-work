@@ -112,6 +112,8 @@ next to a `go.mod` is two runners in one project.
 Listing never configures, generates, or builds anything. CMake targets come
 from a build tree that already exists; a project that was never configured
 shows only its presets.
+A `build.ninja` above 128 MiB is skipped with a warning during discovery and
+refused at launch.
 
 ### Scan defaults and pruning
 

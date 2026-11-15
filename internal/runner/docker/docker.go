@@ -18,7 +18,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 )
@@ -44,12 +43,9 @@ const (
 	envFileName = ".env"
 	// includeKey is the top-level Compose key that pulls in manifests this
 	// package cannot enumerate, which is what disables the discovery cache.
-	includeKey = "include"
-	// maxCachedProjects bounds the discovery cache of a long-lived server whose
-	// workspace outlives many project directories.
-	maxCachedProjects = 512
-	profileKind       = "profile"
-	serviceKind       = "service"
+	includeKey  = "include"
+	profileKind = "profile"
+	serviceKind = "service"
 )
 
 func rowPlaceholders() map[string][]string {
@@ -97,27 +93,14 @@ func (l composeLayout) clone() composeLayout {
 	}
 }
 
-// composeCache is the cached Compose listing of one project together with the
-// fingerprint of the inputs it was produced from. Its mutex also serialises the
-// listing itself, so concurrent scans of one project share a single
-// "docker compose config" process instead of duplicating it.
-type composeCache struct {
-	err         error
-	fingerprint string
-	layout      composeLayout
-	mutex       sync.Mutex
-	valid       bool
-}
-
 // Runner executes Dockerfile builds and Docker Compose lifecycle tasks.
 type Runner struct {
 	commandContext func(context.Context, string, ...string) *exec.Cmd
 	lookPath       func(string) (string, error)
-	caches         map[string]*composeCache
+	caches         runner.DirCache[composeLayout]
 	binary         string
 	mode           runner.Mode
 	table          runner.TaskTable[dockerCommand]
-	cachesMutex    sync.Mutex
 }
 
 type dockerCommand struct {
@@ -146,7 +129,6 @@ func newRunner(binary string, mode runner.Mode, table runner.TaskTable[dockerCom
 		table:          table,
 		commandContext: exec.CommandContext,
 		lookPath:       exec.LookPath,
-		caches:         make(map[string]*composeCache),
 	}
 }
 
@@ -558,17 +540,17 @@ func (r *Runner) discoverCompose(
 	composeFiles []string,
 ) (composeLayout, error) {
 	fingerprint, cacheable := composeFingerprint(projectDir, composeFiles)
-	cache := r.projectCache(projectDir)
-	cache.mutex.Lock()
-	defer cache.mutex.Unlock()
-	if cacheable && cache.valid && cache.fingerprint == fingerprint {
-		return cache.layout.clone(), cache.err
+	cache := r.caches.Entry(projectDir)
+	cache.Mutex.Lock()
+	defer cache.Mutex.Unlock()
+	if cacheable && cache.Valid && cache.Fingerprint == fingerprint {
+		return cache.Value.clone(), cache.Err
 	}
 	layout, err := r.listCompose(ctx, projectDir, composeFiles)
-	cache.valid = cacheable && cacheableResult(ctx, err)
-	cache.fingerprint = fingerprint
-	cache.layout = layout.clone()
-	cache.err = err
+	cache.Valid = cacheable && cacheableResult(ctx, err)
+	cache.Fingerprint = fingerprint
+	cache.Value = layout.clone()
+	cache.Err = err
 	return layout, err
 }
 
@@ -584,38 +566,6 @@ func cacheableResult(ctx context.Context, err error) bool {
 		return false
 	}
 	return !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
-}
-
-func (r *Runner) projectCache(projectDir string) *composeCache {
-	r.cachesMutex.Lock()
-	defer r.cachesMutex.Unlock()
-	if r.caches == nil {
-		r.caches = make(map[string]*composeCache)
-	}
-	if cache, found := r.caches[projectDir]; found {
-		return cache
-	}
-	r.evictLocked()
-	cache := &composeCache{}
-	r.caches[projectDir] = cache
-	return cache
-}
-
-// evictLocked bounds the cache. Entries of directories that disappeared go
-// first; a cache that is still full afterwards is dropped as a whole, which
-// costs one listing per project and never leaks.
-func (r *Runner) evictLocked() {
-	if len(r.caches) < maxCachedProjects {
-		return
-	}
-	for projectDir := range r.caches {
-		if info, err := os.Lstat(projectDir); err != nil || !info.IsDir() {
-			delete(r.caches, projectDir)
-		}
-	}
-	if len(r.caches) >= maxCachedProjects {
-		clear(r.caches)
-	}
 }
 
 // composeFingerprint describes the inputs of the Compose listing: the contents
