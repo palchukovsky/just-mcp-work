@@ -888,7 +888,10 @@ preflight refuses and names the files and the widened selection.
   the project is absent from the list.
 - `unknown task_id "..." for project "..."` - a wrong ID, or a runner mode
   withheld the task. Check `list_tasks` with `names`, read the project
-  warnings, and do not rebuild the task in a shell.
+  warnings, and do not rebuild the task in a shell. If the task's runner
+  reported a discovery error or warning for the project, the message includes
+  it after `; <runner> discovery error:` or `; <runner> discovery warning:`;
+  this may explain the absence but does not rule out the causes above.
 - `task_id must be namespaced as <runner>:<task>` - the bare task name was
   sent. Use the `task_id` field, not `name`.
 - An empty task list with a project warning - the build tool is missing on this

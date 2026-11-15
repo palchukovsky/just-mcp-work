@@ -13,11 +13,95 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/palchukovsky/just-mcp-work/internal/executor"
 	"github.com/palchukovsky/just-mcp-work/internal/runmanager"
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 	"github.com/palchukovsky/just-mcp-work/internal/runstore"
 )
+
+type warningAndFailureRunner struct {
+	handlerRunner
+}
+
+func (warningAndFailureRunner) ListTasks(context.Context, string) ([]runner.Task, error) {
+	return nil, errors.Join(
+		fmt.Errorf("find the fake binary: %w", runner.ErrToolUnavailable),
+		errors.New("fake runner failed"),
+	)
+}
+
+func TestLaunchUnknownTaskIncludesDiscoveryIssue(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		candidate runner.Runner
+		taskID    string
+		suffix    string
+		taskCount int
+	}{
+		{
+			name:      "warning",
+			candidate: unavailableToolRunner{},
+			taskID:    "fake:echo",
+			suffix: "; fake discovery warning: find the fake binary: " +
+				"runner tool is unavailable",
+		},
+		{
+			name:      "error",
+			candidate: issueRunner{name: "fake"},
+			taskID:    "fake:echo",
+			suffix:    "; fake discovery error: fake runner failed",
+		},
+		{
+			name:      "no issue",
+			candidate: handlerRunner{},
+			taskID:    "fake:missing",
+			taskCount: 1,
+		},
+		{
+			name:      "error then warning",
+			candidate: warningAndFailureRunner{},
+			taskID:    "fake:echo",
+			suffix: "; fake discovery error: fake runner failed" +
+				"; fake discovery warning: find the fake binary: runner tool is unavailable",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newRunnerTestServer(t, t.TempDir(), tc.candidate)
+			_, listed, err := server.listTasks(
+				context.Background(),
+				nil,
+				listTasksInput{ProjectPath: "."},
+			)
+			if err != nil || len(listed.Tasks) != tc.taskCount {
+				t.Fatalf("list_tasks = %#v, %v; want %d tasks", listed, err, tc.taskCount)
+			}
+			withMCPClientSession(t, server, func(session *mcp.ClientSession) {
+				result, callErr := session.CallTool(
+					context.Background(),
+					&mcp.CallToolParams{
+						Name: "run_task",
+						Arguments: map[string]any{
+							"project_path": ".",
+							"task_id":      tc.taskID,
+						},
+					},
+				)
+				if callErr != nil {
+					t.Fatalf("run_task: %v", callErr)
+				}
+				output, ok := result.StructuredContent.(map[string]any)
+				if !ok || result.IsError || output["status"] != string(runstore.StatusSpawnError) {
+					t.Fatalf("run_task = %#v, want a spawn_error receipt", result)
+				}
+				want := fmt.Sprintf("unknown task_id %q for project %q", tc.taskID, ".") + tc.suffix
+				if output["message"] != want {
+					t.Fatalf("message = %q, want %q", output["message"], want)
+				}
+			})
+		})
+	}
+}
 
 type launchBlockingRunner struct {
 	handlerRunner

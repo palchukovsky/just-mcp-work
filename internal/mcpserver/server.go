@@ -1163,10 +1163,17 @@ func (s *Server) startTaskRun(
 	}
 	task, ok := taskByID(project.Tasks[runnerName], input.TaskID)
 	if !ok {
+		message := fmt.Sprintf("unknown task_id %q for project %q", input.TaskID, input.ProjectPath)
+		if issue := project.Errors[runnerName]; issue != "" {
+			message += fmt.Sprintf("; %s discovery error: %s", runnerName, issue)
+		}
+		if issue := project.Warnings[runnerName]; issue != "" {
+			message += fmt.Sprintf("; %s discovery warning: %s", runnerName, issue)
+		}
 		return nil, stats, runTaskOutput{
 			Result: s.reject(
 				handle,
-				fmt.Errorf("unknown task_id %q for project %q", input.TaskID, input.ProjectPath),
+				errors.New(message),
 			),
 			runDetails: receiptDetails(handle.WorktreeRoot(), handle.Meta.AIProfile, nil),
 		}
