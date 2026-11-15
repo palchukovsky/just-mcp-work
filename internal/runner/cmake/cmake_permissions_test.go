@@ -10,6 +10,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"maps"
 	"os"
 	"os/exec"
@@ -198,6 +199,16 @@ func TestCMakeTaskInputValidationIsSideEffectFree(t *testing.T) {
 		"filepath.Clean":      true,
 		"filepath.ToSlash":    true,
 	}
+	pure := map[string]bool{"len": true, "string": true}
+	// Calls on values rather than packages, keyed by their printed callee. The
+	// value is the cmake.go function to descend into; empty accepts the call as is.
+	audited := map[string]string{
+		// Pure lookups on runner.TaskTable, which has its own tests.
+		"r.table.Authorize": "",
+		"r.table.TaskName":  "",
+		// A cmakeCommand method in cmake.go; the walk descends into it.
+		"row.Command.isPreset": "isPreset",
+	}
 	seen := make(map[string]bool)
 	var visit func(string)
 	visit = func(name string) {
@@ -218,22 +229,38 @@ func TestCMakeTaskInputValidationIsSideEffectFree(t *testing.T) {
 			case *ast.Ident:
 				if _, local := functions[callee.Name]; local {
 					visit(callee.Name)
-				}
-			case *ast.SelectorExpr:
-				base, named := callee.X.(*ast.Ident)
-				if !named {
 					return true
 				}
-				if base.Name == "r" {
-					visit(callee.Sel.Name)
-				} else if imports[base.Name] && !allowed[base.Name+"."+callee.Sel.Name] {
-					t.Errorf(
-						"validation helper %s calls side-effect-capable API %s.%s",
-						name,
-						base.Name,
-						callee.Sel.Name,
-					)
+				if !pure[callee.Name] {
+					t.Errorf("validation helper %s makes unclassified call %s", name, callee.Name)
 				}
+				return true
+			case *ast.SelectorExpr:
+				if base, named := callee.X.(*ast.Ident); named {
+					if base.Name == "r" {
+						visit(callee.Sel.Name)
+						return true
+					}
+					if imports[base.Name] {
+						if !allowed[base.Name+"."+callee.Sel.Name] {
+							t.Errorf(
+								"validation helper %s calls side-effect-capable API %s.%s",
+								name,
+								base.Name,
+								callee.Sel.Name,
+							)
+						}
+						return true
+					}
+				}
+			}
+			printed := types.ExprString(call.Fun)
+			descend, known := audited[printed]
+			switch {
+			case !known:
+				t.Errorf("validation helper %s makes unclassified call %s", name, printed)
+			case descend != "":
+				visit(descend)
 			}
 			return true
 		})
@@ -426,13 +453,17 @@ func TestCMakeAllForwardsPresetArguments(t *testing.T) {
 	} {
 		task := permissionTask(t, r, dir, "cmake:"+test.kind+":debug")
 		args := []string{"-DX=1", "--clean-first", "--", "-j1", "sentinel"}
+		original := slices.Clone(args)
 		cmd, err := r.BuildCommand(t.Context(), dir, task, args[:4])
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := append(slices.Clone(test.want), args[:4]...)
-		if !slices.Equal(cmd.Args, want) || args[4] != "sentinel" {
-			t.Fatalf("all preset argv = %q, want %q; caller storage = %q", cmd.Args, want, args)
+		want := append(slices.Clone(test.want), original[:4]...)
+		if !slices.Equal(cmd.Args, want) {
+			t.Fatalf("all preset argv = %q, want %q", cmd.Args, want)
+		}
+		if !slices.Equal(args, original) {
+			t.Fatalf("BuildCommand changed caller storage = %q, want %q", args, original)
 		}
 	}
 }
