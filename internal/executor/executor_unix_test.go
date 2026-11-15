@@ -10,7 +10,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strconv"
 	"syscall"
 	"testing"
@@ -20,22 +22,35 @@ import (
 )
 
 func TestExecuteTimeoutKillsProcessGroup(t *testing.T) {
-	result := executeTree(context.Background(), t, 80*time.Millisecond)
-	if result.Status != runstore.StatusTimeout {
-		t.Fatalf("result = %#v, want timeout", result)
+	// The executor arms its timer when it spawns the helper and the test cannot
+	// delay it, so an attempt whose timeout fired before the helper started its
+	// child proves nothing about the group. Double the timeout until one does.
+	for timeout := 80 * time.Millisecond; timeout <= 10*time.Second; timeout *= 2 {
+		pidFile := filepath.Join(t.TempDir(), "child.pid")
+		result := executeTree(context.Background(), t, pidFile, timeout)
+		if result.Status != runstore.StatusTimeout {
+			t.Fatalf("result = %#v, want timeout", result)
+		}
+		if _, err := os.Stat(pidFile); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		requireChildGone(t, pidFile)
+		return
 	}
+	t.Fatal("helper never started its child before the timeout fired")
 }
 
 func TestExecuteCancellationKillsProcessGroup(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		time.Sleep(80 * time.Millisecond)
-		cancel()
-	}()
-	result := executeTree(ctx, t, time.Second)
+	defer cancel()
+	go cancelAfterFileExists(ctx, cancel, pidFile)
+	// The timeout only bounds a helper that never starts its child.
+	result := executeTree(ctx, t, pidFile, 10*time.Second)
 	if result.Status != runstore.StatusCancelled {
 		t.Fatalf("result = %#v, want cancelled", result)
 	}
+	requireChildGone(t, pidFile)
 }
 
 func TestProcessGroupGoneAcceptsRecycledGroupNumber(t *testing.T) {
@@ -58,7 +73,7 @@ func TestProcessGroupGoneAcceptsRecycledGroupNumber(t *testing.T) {
 	}
 }
 
-func executeTree(ctx context.Context, t *testing.T, timeout time.Duration) Result {
+func executeTree(ctx context.Context, t *testing.T, pidFile string, timeout time.Duration) Result {
 	t.Helper()
 	root := t.TempDir()
 	store, err := runstore.NewForWorktree(root, root)
@@ -69,7 +84,6 @@ func executeTree(ctx context.Context, t *testing.T, timeout time.Duration) Resul
 	if err != nil {
 		t.Fatal(err)
 	}
-	pidFile := t.TempDir() + "/child.pid"
 	result, err := Execute(
 		ctx,
 		helperCommand("tree", pidFile),
@@ -79,6 +93,11 @@ func executeTree(ctx context.Context, t *testing.T, timeout time.Duration) Resul
 	if err != nil {
 		t.Fatal(err)
 	}
+	return result
+}
+
+func requireChildGone(t *testing.T, pidFile string) {
+	t.Helper()
 	// #nosec G304 -- path is created in this test's temporary directory.
 	data, err := os.ReadFile(pidFile)
 	if err != nil {
@@ -90,12 +109,10 @@ func executeTree(ctx context.Context, t *testing.T, timeout time.Duration) Resul
 	}
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
-		err = syscall.Kill(pid, 0)
-		if errors.Is(err, syscall.ESRCH) {
-			return result
+		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("child process %d survived termination", pid)
-	return result
 }

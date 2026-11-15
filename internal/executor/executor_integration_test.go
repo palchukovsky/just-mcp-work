@@ -44,7 +44,8 @@ func TestExecuteCapturesSuccessAndNonzero(t *testing.T) {
 				context.Background(),
 				cmd,
 				handle,
-				Config{Timeout: 5 * time.Second, Grace: 10 * time.Millisecond},
+				// Grace keeps its default: it bounds the output drain the assertions below read.
+				Config{Timeout: 5 * time.Second},
 			)
 			if err != nil {
 				t.Fatal(err)
@@ -164,9 +165,11 @@ func TestExecutorHelperProcess(_ *testing.T) {
 		if err := child.Start(); err != nil {
 			os.Exit(2)
 		}
-		// #nosec G304,G703 -- the test controls its temporary PID file path.
-		//nolint:errcheck // The helper process exits with failure only through its parent test.
-		_ = os.WriteFile(os.Getenv("JMW_EXECUTOR_CHILD_PID"), []byte(stringPID(child.Process.Pid)), 0o600)
+		if path := os.Getenv("JMW_EXECUTOR_CHILD_PID"); path != "" {
+			if err := writeHelperPID(path, child.Process.Pid); err != nil {
+				os.Exit(2)
+			}
+		}
 		for {
 			time.Sleep(time.Hour)
 		}
@@ -190,4 +193,36 @@ func helperCommand(mode, pidPath string) *exec.Cmd {
 
 func stringPID(pid int) string {
 	return fmt.Sprint(pid)
+}
+
+// writeHelperPID publishes pid at path atomically, so a reader sees either no
+// file or the complete number.
+func writeHelperPID(path string, pid int) error {
+	tmp := path + ".tmp"
+	// #nosec G304,G703 -- the test controls its temporary PID file path.
+	if err := os.WriteFile(tmp, []byte(stringPID(pid)), 0o600); err != nil {
+		return fmt.Errorf("write PID file: %w", err)
+	}
+	// #nosec G703 -- the test controls its temporary PID file path.
+	if err := os.Rename(tmp, path); err != nil {
+		return fmt.Errorf("publish PID file: %w", err)
+	}
+	return nil
+}
+
+// cancelAfterFileExists cancels once path exists and returns when ctx is done.
+func cancelAfterFileExists(ctx context.Context, cancel context.CancelFunc, path string) {
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if _, err := os.Stat(path); err == nil {
+				cancel()
+				return
+			}
+		}
+	}
 }

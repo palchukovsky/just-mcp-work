@@ -2499,8 +2499,9 @@ func newShellTestServer(t testing.TB, root string, shell policy.Shell) *Server {
 		Shell:     shell,
 		Timeout:   5 * time.Second,
 		Retention: time.Hour,
-		Grace:     20 * time.Millisecond,
-		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		// Grace keeps its default: it bounds how long a finished run's output
+		// is drained, and shell tests assert that output.
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
 		t.Fatal(err)

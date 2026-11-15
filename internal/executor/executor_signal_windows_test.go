@@ -80,27 +80,6 @@ func TestExecuteCancellationKillsWindowsJob(t *testing.T) {
 	t.Fatalf("child process %d survived job termination", pid)
 }
 
-func cancelAfterFileExists(ctx context.Context, cancel context.CancelFunc, path string) {
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	deadline := time.NewTimer(time.Second)
-	defer deadline.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-deadline.C:
-			cancel()
-			return
-		case <-ticker.C:
-			if _, err := os.Stat(path); err == nil {
-				cancel()
-				return
-			}
-		}
-	}
-}
-
 func windowsProcessAlive(pid int) bool {
 	processID, pidErr := windowsPID(pid)
 	if pidErr != nil {
