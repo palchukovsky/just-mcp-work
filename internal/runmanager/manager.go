@@ -28,9 +28,14 @@ type Manager struct {
 
 	mu       sync.Mutex
 	runs     map[string]*executor.Run
-	reserved map[string]struct{}
+	reserved map[string]launchReservation
 	terminal map[string]*executor.Run
 	repairMu sync.Mutex
+}
+
+type launchReservation struct {
+	cancel   context.CancelCauseFunc
+	resolved chan struct{}
 }
 
 // New creates an empty run manager. onFinish, when set, is called once per run
@@ -44,13 +49,13 @@ func New(onFinish func(), maxRuns int) *Manager {
 		onFinish: onFinish,
 		maxRuns:  maxRuns,
 		runs:     make(map[string]*executor.Run),
-		reserved: make(map[string]struct{}),
+		reserved: make(map[string]launchReservation),
 		terminal: make(map[string]*executor.Run),
 	}
 }
 
 // Reserve claims a concurrency slot before an operating-system process starts.
-func (m *Manager) Reserve(runID string) error {
+func (m *Manager) Reserve(runID string, cancel context.CancelCauseFunc) error {
 	if runID == "" {
 		return fmt.Errorf("run ID is required")
 	}
@@ -65,15 +70,30 @@ func (m *Manager) Reserve(runID string) error {
 	if len(m.runs)+len(m.reserved) >= m.maxRuns {
 		return fmt.Errorf("too many concurrent runs: limit is %d", m.maxRuns)
 	}
-	m.reserved[runID] = struct{}{}
+	m.reserved[runID] = launchReservation{cancel: cancel, resolved: make(chan struct{})}
 	return nil
 }
 
 // Release gives up a reservation when a process could not be started.
 func (m *Manager) Release(runID string) {
 	m.mu.Lock()
-	delete(m.reserved, runID)
+	if reservation, ok := m.reserved[runID]; ok {
+		delete(m.reserved, runID)
+		close(reservation.resolved)
+	}
 	m.mu.Unlock()
+}
+
+// CancelLaunch cancels a reserved launch and returns its resolution signal.
+func (m *Manager) CancelLaunch(runID string, cause error) (<-chan struct{}, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	reservation, ok := m.reserved[runID]
+	if !ok {
+		return nil, false
+	}
+	reservation.cancel(cause)
+	return reservation.resolved, true
 }
 
 // Start registers a started run and promotes a prior reservation when present.
@@ -89,7 +109,10 @@ func (m *Manager) Start(run *executor.Run) error {
 	select {
 	case <-run.Done():
 		m.mu.Lock()
-		delete(m.reserved, runID)
+		if reservation, ok := m.reserved[runID]; ok {
+			delete(m.reserved, runID)
+			close(reservation.resolved)
+		}
 		if run.NeedsMetadataRepair() {
 			m.terminal[runID] = run
 		}
@@ -98,8 +121,9 @@ func (m *Manager) Start(run *executor.Run) error {
 	default:
 	}
 	m.mu.Lock()
-	if _, reserved := m.reserved[runID]; reserved {
+	if reservation, reserved := m.reserved[runID]; reserved {
 		delete(m.reserved, runID)
+		close(reservation.resolved)
 	} else {
 		if _, exists := m.runs[runID]; exists {
 			m.mu.Unlock()

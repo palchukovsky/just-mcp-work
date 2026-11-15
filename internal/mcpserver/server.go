@@ -1099,6 +1099,15 @@ func (s *Server) validateWriteScope(declared []string) error {
 	return nil
 }
 
+const launchRediscoveryTimeout = 30 * time.Second
+
+func rediscoveryTimeout(config executor.Config) time.Duration {
+	if !config.TimeoutUnlimited && config.Timeout < launchRediscoveryTimeout {
+		return config.Timeout
+	}
+	return launchRediscoveryTimeout
+}
+
 //nolint:gocyclo // The task launch sequence keeps each rejection path explicit.
 func (s *Server) startTaskRun(
 	ctx context.Context,
@@ -1124,7 +1133,17 @@ func (s *Server) startTaskRun(
 	if err != nil {
 		return nil, stats, s.rejectedReceipt(err)
 	}
-	project, err := s.workspace.Find(ctx, input.ProjectPath)
+	launchCtx, cancelLaunch := context.WithCancelCause(ctx)
+	defer cancelLaunch(nil)
+	if reserveErr := s.manager.Reserve(handle.Meta.RunID, cancelLaunch); reserveErr != nil {
+		return nil, stats, receiptForHandle(handle, s.reject(handle, reserveErr))
+	}
+	defer s.manager.Release(handle.Meta.RunID)
+	project, err := s.workspace.Find(launchCtx, input.ProjectPath)
+	if launchCtx.Err() != nil {
+		reason := fmt.Errorf("project discovery: %w", context.Cause(launchCtx))
+		return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
+	}
 	if err != nil {
 		return nil, stats, receiptForHandle(handle, s.reject(handle, err))
 	}
@@ -1171,28 +1190,55 @@ func (s *Server) startTaskRun(
 		}
 	}
 	if versionProvider, ok := candidate.(runner.VersionProvider); ok {
-		if runnerVersion, versionErr := versionProvider.RunnerVersion(ctx); versionErr == nil {
+		if runnerVersion, versionErr := versionProvider.RunnerVersion(launchCtx); versionErr == nil {
 			handle.Meta.RunnerVersion = runnerVersion
 		}
+	}
+	if launchCtx.Err() != nil {
+		reason := fmt.Errorf("runner version for task %q: %w", task.ID, context.Cause(launchCtx))
+		return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
 	}
 	if persistErr := handle.PersistRunning(); persistErr != nil {
 		return nil, stats, receiptForHandle(handle, s.reject(handle, persistErr))
 	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, stats, receiptForHandle(handle, s.cancel(handle, ctxErr))
+	if launchCtx.Err() != nil {
+		reason := fmt.Errorf("prepare task %q: %w", task.ID, context.Cause(launchCtx))
+		return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
 	}
+	d := rediscoveryTimeout(config)
+	deadline := fmt.Errorf(
+		"launch-time rediscovery of task %q exceeded its %s deadline",
+		task.ID,
+		d,
+	)
+	if d < launchRediscoveryTimeout {
+		deadline = fmt.Errorf(
+			"launch-time rediscovery of task %q exceeded its task timeout of %s",
+			task.ID,
+			d,
+		)
+	}
+	buildCtx, cancelBuild := context.WithTimeoutCause(launchCtx, d, deadline)
+	defer cancelBuild()
 	var cmd *exec.Cmd
 	if providesWriteScope && input.WriteScope != nil {
 		cmd, err = provider.BuildScopedCommand(
-			context.Background(),
+			buildCtx,
 			project.Dir,
 			task,
 			input.Arguments,
 		)
 	} else {
-		cmd, err = candidate.BuildCommand(context.Background(), project.Dir, task, input.Arguments)
+		cmd, err = candidate.BuildCommand(buildCtx, project.Dir, task, input.Arguments)
+	}
+	if launchCtx.Err() != nil {
+		reason := fmt.Errorf("rediscovery of task %q: %w", task.ID, context.Cause(launchCtx))
+		return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
 	}
 	if err != nil {
+		if cause := context.Cause(buildCtx); cause != nil && !errors.Is(err, cause) {
+			err = fmt.Errorf("%w: %w", cause, err)
+		}
 		return nil, stats, receiptForHandle(handle, s.reject(handle, err))
 	}
 	return s.startRun(handle, cmd, config, stats, input.WriteScope, runnerWriteScope)
@@ -1394,6 +1440,12 @@ func (s *Server) startShellRun(
 	if err != nil {
 		return nil, stats, s.rejectedReceipt(err)
 	}
+	launchCtx, cancelLaunch := context.WithCancelCause(ctx)
+	defer cancelLaunch(nil)
+	if reserveErr := s.manager.Reserve(handle.Meta.RunID, cancelLaunch); reserveErr != nil {
+		return nil, stats, receiptForHandle(handle, s.reject(handle, reserveErr))
+	}
+	defer s.manager.Release(handle.Meta.RunID)
 	dir, err := s.workspace.ResolveDir(workingDirectory)
 	if err != nil {
 		return nil, stats, receiptForHandle(handle, s.reject(handle, err))
@@ -1403,8 +1455,9 @@ func (s *Server) startShellRun(
 	if persistErr := handle.PersistRunning(); persistErr != nil {
 		return nil, stats, receiptForHandle(handle, s.reject(handle, persistErr))
 	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, stats, receiptForHandle(handle, s.cancel(handle, ctxErr))
+	if launchCtx.Err() != nil {
+		reason := fmt.Errorf("prepare shell command: %w", context.Cause(launchCtx))
+		return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
 	}
 	var cmd *exec.Cmd
 	if len(input.Arguments) > 0 {
@@ -1471,15 +1524,6 @@ func (s *Server) startRun(
 			return nil, stats, receiptForHandle(handle, s.reject(handle, err))
 		}
 	}
-	if err := s.manager.Reserve(handle.Meta.RunID); err != nil {
-		return nil, stats, receiptForHandle(handle, s.reject(handle, err))
-	}
-	reserved := true
-	defer func() {
-		if reserved {
-			s.manager.Release(handle.Meta.RunID)
-		}
-	}()
 	run, startErr := executor.Start(
 		cmd,
 		handle,
@@ -1495,7 +1539,6 @@ func (s *Server) startRun(
 		if manageErr := s.manager.Start(run); manageErr != nil {
 			s.config.Logger.Warn("track failed task run failed", "error", manageErr)
 		}
-		reserved = false
 		s.config.Logger.Error(
 			"start task process failed",
 			"run_id",
@@ -1513,7 +1556,6 @@ func (s *Server) startRun(
 		result.Message = err.Error()
 		return nil, stats, receiptForHandle(handle, result)
 	}
-	reserved = false
 	return run, stats, runTaskOutput{}
 }
 
@@ -1864,7 +1906,7 @@ func (s *Server) progressReporter(
 }
 
 func (s *Server) cancel(handle *runstore.Handle, reason error) executor.Result {
-	message := "Task cancelled"
+	message := reason.Error()
 	if err := handle.Finish(runstore.StatusCancelled, -1, reason.Error(), false, false); err != nil {
 		message = fmt.Sprintf("%s; finalize cancelled task: %v", message, err)
 	}
@@ -2081,8 +2123,9 @@ func (s *Server) waitRun(
 	}
 }
 
+//nolint:gocyclo // Launch resolution and live/foreign ownership need distinct stop paths.
 func (s *Server) stopRun(
-	_ context.Context,
+	ctx context.Context,
 	_ *mcp.CallToolRequest,
 	input stopRunInput,
 ) (*mcp.CallToolResult, runStatusOutput, error) {
@@ -2102,8 +2145,27 @@ func (s *Server) stopRun(
 		output.AlreadyFinished = true
 		return nil, output, nil
 	}
+	resolved, launching := s.manager.CancelLaunch(
+		input.RunID,
+		fmt.Errorf("launch stopped by stop_run"),
+	)
+	if launching {
+		select {
+		case <-resolved:
+		case <-ctx.Done():
+			return toolErrorResult(context.Cause(ctx)), s.rejectedStatus(context.Cause(ctx)), nil
+		}
+	}
 	run, live := s.manager.Get(input.RunID)
 	if !live {
+		if launching {
+			s.stats.Invalidate()
+			output, statusErr := s.statusOutput(input.RunID, tailBytes, nil)
+			if statusErr != nil {
+				return toolErrorResult(statusErr), s.rejectedStatus(statusErr), nil
+			}
+			return nil, output, nil
+		}
 		// Either the run belongs to another server process, or it finished
 		// between the two reads above. Re-read before blaming the owner.
 		output, statusErr := s.statusOutput(input.RunID, tailBytes, nil)

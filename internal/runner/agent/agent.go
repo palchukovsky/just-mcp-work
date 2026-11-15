@@ -350,7 +350,7 @@ func (r *Runner) buildCommand(
 		return nil, fmt.Errorf("find %s in %q: %w", gitPath, projectDir, fs.ErrNotExist)
 	}
 	// #nosec G204 -- binary and flags come from the fixed task table; values are validated and passed as separate argv elements.
-	cmd := exec.CommandContext(ctx, spec.Command.binary, argv...)
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), spec.Command.binary, argv...)
 	cmd.Dir = projectDir
 	return cmd, nil
 }

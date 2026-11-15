@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -17,6 +18,21 @@ import (
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
 )
+
+func TestCommandSurvivesCancellation(t *testing.T) {
+	dir := t.TempDir()
+	writeGitFile(t, dir)
+	r := newRunner(taskSpecs(os.Args[0], "", "", "", ""))
+	task := taskByID(t, r, "agent:codex")
+	for _, scoped := range []bool{false, true} {
+		runnertest.CommandSurvivesCancellation(t, func(ctx context.Context) (*exec.Cmd, error) {
+			if scoped {
+				return r.BuildScopedCommand(ctx, dir, task, []string{"test prompt"})
+			}
+			return r.BuildCommand(ctx, dir, task, []string{"test prompt"})
+		})
+	}
+}
 
 func TestRegistrationDeclaresExactReviewedPermissionPrompt(t *testing.T) {
 	catalog, err := runner.NewCatalog(Registration("", "", "", "", ""))

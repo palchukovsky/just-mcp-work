@@ -13,7 +13,13 @@ import (
 	"os/exec"
 	"reflect"
 	"strings"
+	"time"
 )
+
+// DiscoveryWaitDelay bounds output draining when a discovery subprocess or its
+// descendants keep pipes open. Two seconds allows normal pipe cleanup without
+// leaving cancellation blocked on an orphaned child.
+const DiscoveryWaitDelay = 2 * time.Second
 
 // ErrToolUnavailable reports that the build tool of a runner is missing on this
 // host. A repository that merely carries a build file for a tool the machine
@@ -183,6 +189,8 @@ type Runner interface {
 	Name() string
 	Detect(projectDir string) (bool, error)
 	ListTasks(ctx context.Context, projectDir string) ([]Task, error)
+	// BuildCommand uses ctx for discovery while building the command. The
+	// returned command is independent of ctx; its executor owns termination.
 	BuildCommand(ctx context.Context, projectDir string, task Task, args []string) (*exec.Cmd, error)
 }
 
@@ -191,7 +199,7 @@ type Runner interface {
 type WriteScopeProvider interface {
 	TaskWriteScope(task Task) ([]string, error)
 	// BuildScopedCommand builds the task command for a launch that JMW wraps
-	// in a write boundary.
+	// in a write boundary. ctx bounds discovery, not the returned command's lifetime.
 	BuildScopedCommand(ctx context.Context, projectDir string, task Task, args []string) (*exec.Cmd, error)
 }
 

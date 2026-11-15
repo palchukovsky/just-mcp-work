@@ -22,6 +22,20 @@ import (
 	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
 )
 
+func TestCommandSurvivesCancellation(t *testing.T) {
+	requireJust(t)
+	dir := filepath.Join("..", "..", "..", "testdata", "workspace", "modules")
+	r := resolvedJustRunner(t, runner.ModeAll)
+	tasks, err := r.ListTasks(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := taskID(t, tasks, "just:tools::nested::nested-task")
+	runnertest.CommandSurvivesCancellation(t, func(ctx context.Context) (*exec.Cmd, error) {
+		return r.BuildCommand(ctx, dir, task, []string{"from-module"})
+	})
+}
+
 func TestRegistrationDeclaresExactReviewedInitPrompt(t *testing.T) {
 	catalog, err := runner.NewCatalog(justrunner.Registration(""))
 	if err != nil {

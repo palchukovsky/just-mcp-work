@@ -49,6 +49,20 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func TestCommandSurvivesCancellation(t *testing.T) {
+	dir := t.TempDir()
+	writeMakefile(t, dir, "Makefile")
+	r := makerunner.New(discoveryBinary(t))
+	tasks, err := r.ListTasks(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := taskID(t, tasks, "make:hello")
+	runnertest.CommandSurvivesCancellation(t, func(ctx context.Context) (*exec.Cmd, error) {
+		return r.BuildCommand(ctx, dir, task, nil)
+	})
+}
+
 func TestDetectRecognizesSupportedMakefileNames(t *testing.T) {
 	for _, name := range []string{"GNUmakefile", "Makefile", "makefile"} {
 		t.Run(name, func(t *testing.T) {

@@ -222,7 +222,12 @@ func (*Runner) Name() string { return runnerName }
 // RunnerVersion reports the installed CMake version for run metadata.
 func (r *Runner) RunnerVersion(ctx context.Context) (string, error) {
 	// #nosec G204 -- binary is configured locally, never supplied over MCP.
-	output, err := exec.CommandContext(ctx, r.binary, "--version").Output()
+	cmd := exec.CommandContext(ctx, r.binary, "--version")
+	cmd.WaitDelay = runner.DiscoveryWaitDelay
+	output, err := cmd.Output()
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("get CMake version: %w", context.Cause(ctx))
+	}
 	if err != nil {
 		return "", fmt.Errorf("get CMake version: %w", err)
 	}
@@ -486,7 +491,7 @@ func (r *Runner) BuildCommand(
 		argv = append(argv, nativeArgs...)
 	}
 	// #nosec G204 -- task and argv come from discovered runner metadata, not a shell.
-	cmd := exec.CommandContext(ctx, binary, argv...)
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), binary, argv...)
 	if cmd.Err != nil {
 		return nil, fmt.Errorf(
 			"build command for task %q: %w",
@@ -1468,14 +1473,12 @@ func queryCMakeVersion(
 	// #nosec G204 -- binary is configured locally, never supplied over MCP.
 	cmd := exec.CommandContext(ctx, binary, "-E", "capabilities")
 	cmd.Dir = projectDir
+	cmd.WaitDelay = runner.DiscoveryWaitDelay
 	output, err := cmd.Output()
+	if ctx.Err() != nil {
+		return cmakeVersion{}, fmt.Errorf("query CMake capabilities: %w", context.Cause(ctx))
+	}
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return cmakeVersion{}, fmt.Errorf(
-				"query CMake capabilities: %w",
-				ctxErr,
-			)
-		}
 		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			details := strings.TrimSpace(string(exitErr.Stderr))
 			if details == "" {
@@ -1599,12 +1602,12 @@ func collectPresets(
 	// presets exposed by commands that ran before or after it.
 	var failure error
 	for _, command := range commands {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return presets, presetCollectionCancellation(missing, warning, failure, ctxErr)
+		if ctx.Err() != nil {
+			return presets, presetCollectionCancellation(missing, warning, failure, context.Cause(ctx))
 		}
 		listed, err := list(command)
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return presets, presetCollectionCancellation(missing, warning, failure, ctxErr)
+		if ctx.Err() != nil {
+			return presets, presetCollectionCancellation(missing, warning, failure, context.Cause(ctx))
 		}
 		if err != nil {
 			if errors.Is(err, runner.ErrToolUnavailable) {
@@ -1654,7 +1657,11 @@ func (c presetCommand) list(ctx context.Context, projectDir string) ([]preset, e
 	// #nosec G204 -- binary and preset file are local workspace configuration.
 	cmd := exec.CommandContext(ctx, c.binary, c.args...)
 	cmd.Dir = projectDir
+	cmd.WaitDelay = runner.DiscoveryWaitDelay
 	output, err := cmd.Output()
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("list CMake presets: %w", context.Cause(ctx))
+	}
 	if err != nil {
 		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			details := strings.TrimSpace(string(exitErr.Stderr))

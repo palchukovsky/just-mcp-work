@@ -6,6 +6,7 @@ package runmanager
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"strings"
@@ -99,16 +100,75 @@ func TestManagerRejectsExcessAndDuplicateRuns(t *testing.T) {
 
 func TestManagerReservationsApplyConcurrencyBeforeStart(t *testing.T) {
 	manager := New(nil, 1)
-	if err := manager.Reserve("first"); err != nil {
+	_, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	if err := manager.Reserve("first", cancel); err != nil {
 		t.Fatal(err)
 	}
-	if err := manager.Reserve("second"); err == nil ||
+	if err := manager.Reserve("second", cancel); err == nil ||
 		!strings.Contains(err.Error(), "too many concurrent runs") {
 		t.Fatalf("second reservation = %v, want concurrency limit error", err)
 	}
 	manager.Release("first")
-	if err := manager.Reserve("second"); err != nil {
+	if err := manager.Reserve("second", cancel); err != nil {
 		t.Fatalf("reservation after release = %v", err)
+	}
+}
+
+//nolint:gocyclo // The same assertions cover release and both promotion paths.
+func TestManagerCancellableReservations(t *testing.T) {
+	for _, mode := range []string{"release", "promote", "finished"} {
+		t.Run(mode, func(t *testing.T) {
+			manager := New(nil, 1)
+			run, runID := startHelper(t, newStore(t), "sleep")
+			defer stop(t, run)
+			if mode == "finished" {
+				stop(t, run)
+			}
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
+			if err := manager.Reserve(runID, cancel); err != nil {
+				t.Fatal(err)
+			}
+			if err := manager.Reserve(runID, cancel); err == nil {
+				t.Fatal("duplicate reservation accepted")
+			}
+			cause := errors.New("stop launching")
+			resolved, ok := manager.CancelLaunch(runID, cause)
+			if !ok || !errors.Is(context.Cause(ctx), cause) {
+				t.Fatalf("cancel reservation = %v, %v, want supplied cause", ok, context.Cause(ctx))
+			}
+			select {
+			case <-resolved:
+				t.Fatal("reservation resolved before release or promotion")
+			default:
+			}
+			if mode == "release" {
+				manager.Release(runID)
+			} else if err := manager.Start(run); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-resolved:
+			case <-time.After(time.Second):
+				t.Fatal("reservation resolution was not signalled")
+			}
+			manager.Release(runID)
+			if _, ok := manager.CancelLaunch(runID, cause); ok {
+				t.Fatal("resolved launch still cancellable")
+			}
+			if mode == "promote" {
+				if got, ok := manager.Get(runID); !ok || got != run {
+					t.Fatal("release after promotion removed live run")
+				}
+				if err := manager.Reserve("excess", cancel); err == nil {
+					t.Fatal("promotion released concurrency slot")
+				}
+			}
+			if ch, ok := manager.CancelLaunch("unknown", cause); ok || ch != nil {
+				t.Fatal("unknown launch was cancellable")
+			}
+		})
 	}
 }
 

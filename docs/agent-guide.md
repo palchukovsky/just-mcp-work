@@ -588,9 +588,14 @@ same task with any arguments. Both report `runs`, `measured_runs`, `last`,
   the selected limit; unlimited runs omit the timeout and countdown fields.
 - On timeout or cancellation the whole child process tree is terminated,
   best-effort. A task that deliberately daemonizes can survive.
-- One server owns at most 32 live runs; further starts are rejected.
+- Task rediscovery before process startup has a 30-second deadline, lowered
+  to the task timeout when smaller. Exceeding it ends the run with
+  `spawn_error` and a message naming the deadline.
+- One server owns at most 32 concurrent runs, including runs still launching;
+  further starts are rejected.
 - `stop_run` works only for runs this server process started. A run owned by
-  another process reports its `owner_pid` and is left alone.
+  another process reports its `owner_pid` and is left alone. It also stops a
+  run still launching, which ends `cancelled`.
 - When the client sends a progress token, a synchronous run emits progress
   notifications every 10 seconds.
 

@@ -28,6 +28,18 @@ const (
 	composeServiceID  = runnerName + ":" + composeUpRow + ":"
 )
 
+func TestCommandSurvivesCancellation(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, dockerfileName), []byte("FROM scratch\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := newTestRunner()
+	task := listedDockerTask(t, r, dir, dockerBuildTaskID)
+	runnertest.CommandSurvivesCancellation(t, func(ctx context.Context) (*exec.Cmd, error) {
+		return r.BuildCommand(ctx, dir, task, nil)
+	})
+}
+
 // newTestRunner returns a runner whose Docker binary always resolves, so file
 // discovery is tested without depending on the host installation.
 func newTestRunner() *Runner {

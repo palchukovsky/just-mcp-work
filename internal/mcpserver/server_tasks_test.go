@@ -150,7 +150,11 @@ func (catalog catalogRunner) BuildCommand(
 		catalog.runRecorder.builtArguments = slices.Clone(arguments)
 	}
 	// #nosec G204,G702 -- the test re-executes its own fixed helper process.
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=TestMCPServerHelperProcess")
+	cmd := exec.CommandContext(
+		context.WithoutCancel(ctx),
+		os.Args[0],
+		"-test.run=TestMCPServerHelperProcess",
+	)
 	cmd.Dir = projectDir
 	cmd.Env = append(os.Environ(), "JMW_TEST_HELPER_PROCESS=1")
 	return cmd, nil

@@ -1,0 +1,348 @@
+// Copyright (c) Eugene V. Palchukovsky
+// SPDX-License-Identifier: MIT
+// Please see https://github.com/palchukovsky/just-mcp-work for details.
+
+package mcpserver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/palchukovsky/just-mcp-work/internal/executor"
+	"github.com/palchukovsky/just-mcp-work/internal/runmanager"
+	"github.com/palchukovsky/just-mcp-work/internal/runner"
+	"github.com/palchukovsky/just-mcp-work/internal/runstore"
+)
+
+type launchBlockingRunner struct {
+	handlerRunner
+	entered              chan struct{}
+	cancelOnBuild        context.CancelCauseFunc
+	discovery            bool
+	version              bool
+	wrapCause            bool
+	succeedAfterDeadline bool
+}
+
+func (r *launchBlockingRunner) RunnerVersion(ctx context.Context) (string, error) {
+	if r.version {
+		close(r.entered)
+		<-ctx.Done()
+		return "", fmt.Errorf("runner version: %w", ctx.Err())
+	}
+	return "test", nil
+}
+
+func (r *launchBlockingRunner) ListTasks(ctx context.Context, dir string) ([]runner.Task, error) {
+	if r.discovery {
+		close(r.entered)
+		<-ctx.Done()
+		return nil, fmt.Errorf("list tasks: %w", ctx.Err())
+	}
+	return r.handlerRunner.ListTasks(ctx, dir)
+}
+
+func (r *launchBlockingRunner) BuildCommand(
+	ctx context.Context,
+	dir string,
+	task runner.Task,
+	args []string,
+) (*exec.Cmd, error) {
+	if r.cancelOnBuild != nil {
+		r.cancelOnBuild(errors.New("cancelled after command construction"))
+		return r.handlerRunner.BuildCommand(ctx, dir, task, args)
+	}
+	close(r.entered)
+	<-ctx.Done()
+	if r.succeedAfterDeadline {
+		return (taskTimeoutRunner{handlerRunner: r.handlerRunner}).BuildCommand(ctx, dir, task, args)
+	}
+	if r.wrapCause {
+		return nil, fmt.Errorf("build command: %w", context.Cause(ctx))
+	}
+	return nil, fmt.Errorf("build command: %w", ctx.Err())
+}
+
+func TestLaunchCancelledAfterCommandConstruction(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	r := &launchBlockingRunner{cancelOnBuild: cancel}
+	server := newRunnerTestServer(t, t.TempDir(), r)
+	run, _, receipt := server.startTaskRun(ctx, runTaskInput{ProjectPath: ".", TaskID: "fake:echo"})
+	if run != nil || receipt.Status != runstore.StatusCancelled ||
+		!strings.Contains(receipt.Message, "cancelled after command construction") {
+		if run != nil {
+			if err := run.Stop(); err != nil {
+				t.Errorf("stop unexpectedly started run: %v", err)
+			}
+		}
+		t.Fatalf("cancelled constructed command = %#v, want cancelled without starting", receipt)
+	}
+}
+
+func TestRediscoveryTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		config executor.Config
+		want   time.Duration
+	}{
+		{"unlimited", executor.Config{TimeoutUnlimited: true}, 30 * time.Second},
+		{"long", executor.Config{Timeout: 15 * time.Minute}, 30 * time.Second},
+		{"short", executor.Config{Timeout: 300 * time.Millisecond}, 300 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := rediscoveryTimeout(tc.config); got != tc.want {
+				t.Fatalf("rediscovery timeout = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLaunchRediscoveryDeadline(t *testing.T) {
+	for _, wrapCause := range []bool{false, true} {
+		t.Run(fmt.Sprintf("wrapCause=%t", wrapCause), func(t *testing.T) {
+			r := &launchBlockingRunner{entered: make(chan struct{}), wrapCause: wrapCause}
+			server := newRunnerTestServer(t, t.TempDir(), r)
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			timeout := int64(50)
+			receipts := make(chan runTaskOutput, 1)
+			go func() {
+				_, _, receipt := server.startTaskRun(ctx, runTaskInput{
+					ProjectPath:   ".",
+					TaskID:        "fake:echo",
+					TaskTimeoutMS: &timeout,
+				})
+				receipts <- receipt
+			}()
+			var receipt runTaskOutput
+			select {
+			case receipt = <-receipts:
+			case <-ctx.Done():
+				t.Fatal("rediscovery did not return within the test deadline")
+			}
+			if receipt.Status != runstore.StatusSpawnError ||
+				!strings.Contains(receipt.Message, "task timeout of 50ms") ||
+				!strings.Contains(receipt.Message, "fake:echo") {
+				t.Fatalf(
+					"rediscovery deadline receipt = %#v, want spawn_error naming task and deadline",
+					receipt,
+				)
+			}
+			if strings.Count(receipt.Message, "task timeout of 50ms") != 1 ||
+				strings.Contains(receipt.Message, "\n") {
+				t.Fatalf("deadline message = %q, want deadline once and no newline", receipt.Message)
+			}
+			meta, err := server.store.Get(receipt.RunID)
+			if err != nil || meta.Status != runstore.StatusSpawnError {
+				t.Fatalf("deadline ledger = %#v, %v, want spawn_error", meta, err)
+			}
+		})
+	}
+}
+
+func TestLaunchSuccessfulBuildAfterRediscoveryDeadline(t *testing.T) {
+	r := &launchBlockingRunner{entered: make(chan struct{}), succeedAfterDeadline: true}
+	server := newRunnerTestServer(t, t.TempDir(), r)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	timeout := int64(50)
+	run, _, receipt := server.startTaskRun(ctx, runTaskInput{
+		ProjectPath:   ".",
+		TaskID:        "fake:echo",
+		TaskTimeoutMS: &timeout,
+	})
+	if run == nil {
+		t.Fatalf("successful build after deadline = %#v, want started process", receipt)
+	}
+	if err := run.Stop(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+//nolint:gocyclo // Each step and cancellation source shares the same ledger assertions.
+func TestLaunchCancellation(t *testing.T) {
+	for _, step := range []string{"rediscovery", "project discovery", "runner version"} {
+		for _, source := range []string{"stop_run", "client"} {
+			t.Run(step+"/"+source, func(t *testing.T) {
+				r := &launchBlockingRunner{
+					entered:   make(chan struct{}),
+					discovery: step == "project discovery",
+					version:   step == "runner version",
+				}
+				server := newRunnerTestServer(t, t.TempDir(), r)
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				launchCtx, cancelLaunch := context.WithCancelCause(ctx)
+				defer cancelLaunch(nil)
+				receipts := make(chan runTaskOutput, 1)
+				go func() {
+					_, _, receipt := server.startTaskRun(launchCtx, runTaskInput{
+						ProjectPath: ".",
+						TaskID:      "fake:echo",
+					})
+					receipts <- receipt
+				}()
+				select {
+				case <-r.entered:
+				case <-ctx.Done():
+					t.Fatal("launch did not enter blocked step")
+				}
+				reason := "client disconnected"
+				if source == "stop_run" {
+					_, listed, err := server.listRuns(ctx, nil, listRunsInput{})
+					if err != nil || len(listed.Runs) != 1 {
+						t.Fatalf("launching runs = %#v, %v", listed, err)
+					}
+					reason = "launch stopped by stop_run"
+					_, stopped, err := server.stopRun(ctx, nil, stopRunInput{RunID: listed.Runs[0].RunID})
+					if err != nil || stopped.Error != nil || stopped.Status != runstore.StatusCancelled ||
+						stopped.AlreadyFinished {
+						t.Fatalf("stop launching run = %#v, %v, want cancelled", stopped, err)
+					}
+				} else {
+					cancelLaunch(errors.New(reason))
+				}
+				select {
+				case receipt := <-receipts:
+					if receipt.Status != runstore.StatusCancelled ||
+						!strings.Contains(receipt.Message, step) ||
+						!strings.Contains(receipt.Message, reason) {
+						t.Fatalf("launch cancellation = %#v, want cancelled naming step and cause", receipt)
+					}
+					meta, err := server.store.Get(receipt.RunID)
+					if err != nil || meta.Status != runstore.StatusCancelled {
+						t.Fatalf("cancelled ledger = %#v, %v", meta, err)
+					}
+				case <-ctx.Done():
+					t.Fatal("launch did not resolve cancellation")
+				}
+			})
+		}
+	}
+}
+
+func TestStartedTaskSurvivesLaunchCancellation(t *testing.T) {
+	server := newTaskTimeoutTestServer(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	run, _, receipt := server.startTaskRun(ctx, runTaskInput{ProjectPath: ".", TaskID: "fake:echo"})
+	if run == nil {
+		t.Fatalf("start task = %#v", receipt)
+	}
+	cancel()
+	select {
+	case <-run.Done():
+		t.Fatalf("started task ended with launch context: %#v", run.Snapshot())
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := run.Stop(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLaunchingTaskHoldsConcurrencySlot(t *testing.T) {
+	r := &launchBlockingRunner{entered: make(chan struct{})}
+	server := newRunnerTestServer(t, t.TempDir(), r)
+	server.manager = runmanager.New(nil, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		server.startTaskRun(ctx, runTaskInput{ProjectPath: ".", TaskID: "fake:echo"})
+	}()
+	select {
+	case <-r.entered:
+	case <-ctx.Done():
+		t.Fatal("launch did not enter rediscovery")
+	}
+	receipts := make(chan runTaskOutput, 1)
+	go func() {
+		_, _, receipt := server.startTaskRun(ctx, runTaskInput{
+			ProjectPath: ".",
+			TaskID:      "fake:echo",
+		})
+		receipts <- receipt
+	}()
+	var receipt runTaskOutput
+	select {
+	case receipt = <-receipts:
+	case <-ctx.Done():
+		t.Fatal("excess launch did not return within the test deadline")
+	}
+	if receipt.Status != runstore.StatusSpawnError ||
+		receipt.Message != "too many concurrent runs: limit is 1" {
+		t.Fatalf("concurrent launch = %#v, want concurrency rejection", receipt)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("cancelled launch retained concurrency slot")
+	}
+	if err := server.manager.Reserve("after-cancellation", func(error) {}); err != nil {
+		t.Fatalf("reserve after cancelled launch: %v", err)
+	}
+	server.manager.Release("after-cancellation")
+}
+
+func TestStopLaunchPromotedToLiveRun(t *testing.T) {
+	server := newTaskTimeoutTestServer(t)
+	handle, err := server.store.Begin(runstore.Meta{TaskID: "fake:echo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelled := make(chan struct{})
+	if reserveErr := server.manager.Reserve(
+		handle.Meta.RunID,
+		func(error) { close(cancelled) },
+	); reserveErr != nil {
+		t.Fatal(reserveErr)
+	}
+	defer server.manager.Release(handle.Meta.RunID)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	stopped := make(chan runStatusOutput, 1)
+	go func() {
+		_, receipt, stopErr := server.stopRun(ctx, nil, stopRunInput{RunID: handle.Meta.RunID})
+		if stopErr != nil {
+			t.Errorf("stop launching run: %v", stopErr)
+		}
+		stopped <- receipt
+	}()
+	select {
+	case <-cancelled:
+	case <-ctx.Done():
+		t.Fatal("stop_run did not cancel reservation")
+	}
+	cmd, err := (taskTimeoutRunner{}).BuildCommand(
+		ctx,
+		handle.WorktreeRoot(),
+		runner.Task{ID: "fake:echo"},
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := executor.Start(cmd, handle, executor.Config{Grace: 5 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.manager.Start(run); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case receipt := <-stopped:
+		if receipt.Status != runstore.StatusCancelled || receipt.AlreadyFinished {
+			t.Fatalf("stop promoted launch = %#v, want cancelled", receipt)
+		}
+	case <-ctx.Done():
+		t.Fatal("stop_run did not stop promoted launch")
+	}
+}

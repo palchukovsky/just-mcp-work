@@ -357,7 +357,12 @@ func (r *Runner) command(ctx context.Context, projectDir string, argv ...string)
 
 // RunnerVersion reports the installed Docker version for run metadata.
 func (r *Runner) RunnerVersion(ctx context.Context) (string, error) {
-	output, err := r.command(ctx, "", "--version").Output()
+	cmd := r.command(ctx, "", "--version")
+	cmd.WaitDelay = runner.DiscoveryWaitDelay
+	output, err := cmd.Output()
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("get Docker version: %w", context.Cause(ctx))
+	}
 	if err != nil {
 		return "", fmt.Errorf("get Docker version: %w", err)
 	}
@@ -495,7 +500,7 @@ func (r *Runner) BuildCommand(
 			argv = append(argv, word)
 		}
 	}
-	return r.command(ctx, projectDir, argv...), nil
+	return r.command(context.WithoutCancel(ctx), projectDir, argv...), nil
 }
 
 // ValidateTaskInput checks the mode and canonical task without discovery or I/O.
@@ -705,7 +710,12 @@ func (r *Runner) listComposeNames(
 	kind string,
 ) ([]string, error) {
 	argv := append(slices.Clone(base), "config", selector)
-	output, err := r.command(ctx, projectDir, argv...).Output()
+	cmd := r.command(ctx, projectDir, argv...)
+	cmd.WaitDelay = runner.DiscoveryWaitDelay
+	output, err := cmd.Output()
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("list Docker Compose %ss: %w", kind, context.Cause(ctx))
+	}
 	if err != nil {
 		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			details := strings.TrimSpace(string(exitErr.Stderr))

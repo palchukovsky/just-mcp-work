@@ -119,7 +119,12 @@ func (*Runner) Name() string { return runnerName }
 // RunnerVersion reports the installed Make version for run metadata.
 func (r *Runner) RunnerVersion(ctx context.Context) (string, error) {
 	// #nosec G204 -- binary is configured locally, never supplied over MCP.
-	output, err := exec.CommandContext(ctx, r.binary, "--version").Output()
+	cmd := exec.CommandContext(ctx, r.binary, "--version")
+	cmd.WaitDelay = runner.DiscoveryWaitDelay
+	output, err := cmd.Output()
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("get Make version: %w", context.Cause(ctx))
+	}
 	if err != nil {
 		return "", fmt.Errorf("get Make version: %w", err)
 	}
@@ -191,7 +196,7 @@ func (r *Runner) BuildCommand(
 	argv := []string{"-f", makefile, "--", target}
 	argv = append(argv, args...)
 	// #nosec G204 -- task and argv come from discovered runner metadata, not a shell.
-	cmd := exec.CommandContext(ctx, r.binary, argv...)
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), r.binary, argv...)
 	cmd.Dir = projectDir
 	return cmd, nil
 }

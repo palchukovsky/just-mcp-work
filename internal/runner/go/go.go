@@ -179,7 +179,12 @@ func (*Runner) Name() string { return runnerName }
 // RunnerVersion reports the installed Go version for run metadata.
 func (r *Runner) RunnerVersion(ctx context.Context) (string, error) {
 	// #nosec G204 -- binary is configured locally, never supplied over MCP.
-	output, err := exec.CommandContext(ctx, r.binary, "version").Output()
+	cmd := exec.CommandContext(ctx, r.binary, "version")
+	cmd.WaitDelay = runner.DiscoveryWaitDelay
+	output, err := cmd.Output()
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("get Go version: %w", context.Cause(ctx))
+	}
 	if err != nil {
 		return "", fmt.Errorf("get Go version: %w", err)
 	}
@@ -232,7 +237,7 @@ func (r *Runner) BuildCommand(
 	}
 	// #nosec G204 -- argv is either fixed table metadata or explicitly authorized
 	// all-mode go:any input; every argument remains separate and no shell is used.
-	cmd := exec.CommandContext(ctx, r.binary, argv...)
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), r.binary, argv...)
 	cmd.Dir = projectDir
 	return cmd, nil
 }

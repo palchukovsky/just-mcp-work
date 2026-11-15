@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -17,6 +18,16 @@ import (
 	gorunner "github.com/palchukovsky/just-mcp-work/internal/runner/go"
 	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
 )
+
+func TestCommandSurvivesCancellation(t *testing.T) {
+	dir := t.TempDir()
+	writeGoMod(t, dir)
+	r := resolvedGoRunner(t, runner.ModeSafe)
+	task := taskID(t, listTasks(t, r, dir), "go:build")
+	runnertest.CommandSurvivesCancellation(t, func(ctx context.Context) (*exec.Cmd, error) {
+		return r.BuildCommand(ctx, dir, task, nil)
+	})
+}
 
 func TestRegistrationDeclaresExactReviewedInitPrompt(t *testing.T) {
 	catalog, err := runner.NewCatalog(gorunner.Registration(""))

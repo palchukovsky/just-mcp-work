@@ -19,6 +19,21 @@ import (
 	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
 )
 
+func TestCommandSurvivesCancellation(t *testing.T) {
+	cmakerunner.RequireCMake(t)
+	dir := t.TempDir()
+	writeConfiguredNinjaTree(t, dir, "greeting")
+	r := resolvedCMakeRunner(t, runner.ModeAll)
+	tasks, err := r.ListTasks(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := cmakerunner.TaskID(t, tasks, "cmake:target:build%2FDebug:greeting")
+	runnertest.CommandSurvivesCancellation(t, func(ctx context.Context) (*exec.Cmd, error) {
+		return r.BuildCommand(ctx, dir, task, nil)
+	})
+}
+
 func TestDetectRecognizesOnlyRegularCMakeLists(t *testing.T) {
 	dir := t.TempDir()
 	r := cmakerunner.New("")

@@ -123,7 +123,12 @@ func (*Runner) Name() string { return runnerName }
 // RunnerVersion reports the installed just version for run metadata.
 func (r *Runner) RunnerVersion(ctx context.Context) (string, error) {
 	// #nosec G204 -- binary is configured locally, never supplied over MCP.
-	output, err := exec.CommandContext(ctx, r.binary, "--version").Output()
+	cmd := exec.CommandContext(ctx, r.binary, "--version")
+	cmd.WaitDelay = runner.DiscoveryWaitDelay
+	output, err := cmd.Output()
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("get just version: %w", context.Cause(ctx))
+	}
 	if err != nil {
 		return "", fmt.Errorf("get just version: %w", err)
 	}
@@ -193,7 +198,11 @@ func (r *Runner) dump(ctx context.Context, projectDir string) (justDump, error) 
 	// #nosec G204 -- binary and justfile are local workspace configuration.
 	cmd := exec.CommandContext(ctx, r.binary, "-f", justfile, "--dump", "--dump-format", "json")
 	cmd.Dir = projectDir
+	cmd.WaitDelay = runner.DiscoveryWaitDelay
 	output, err := cmd.Output()
+	if ctx.Err() != nil {
+		return justDump{}, fmt.Errorf("just dump: %w", context.Cause(ctx))
+	}
 	if err != nil {
 		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			return justDump{}, fmt.Errorf("just dump: %s", strings.TrimSpace(string(exitErr.Stderr)))
@@ -380,7 +389,7 @@ func (r *Runner) BuildCommand(
 	argv := []string{"--one", "-f", justfile, "--", namepath}
 	argv = append(argv, args...)
 	// #nosec G204 -- task and argv come from discovered runner metadata, not a shell.
-	cmd := exec.CommandContext(ctx, r.binary, argv...)
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), r.binary, argv...)
 	cmd.Dir = projectDir
 	return cmd, nil
 }
