@@ -23,4 +23,4 @@ rules:
           }
     paths:
       include:
-        - internal/runner/docker/*_test.go
+        - "/internal/runner/docker/*_test.go"

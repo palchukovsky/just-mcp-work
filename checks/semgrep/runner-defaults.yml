@@ -5,6 +5,18 @@
 # for several runners, so a registry resolved from them is an unrestricted
 # command surface that bypasses the policy. Only tests may build one, through
 # internal/runner/runnertest.
+#
+# resolve-declared-defaults allows exactly one argument shape: the Selections
+# field of any policy.Policy value. Everything else (nil, an empty or nil slice
+# variable, a literal, CanonicalSelections output, another struct's field) can
+# carry the declared defaults into a registry. The rule does not prove that
+# CompleteSelections ran on those selections first; production does that in
+# resolveWorkspacePolicy. The match is by the method name Resolve with one
+# argument, so an unrelated API named Resolve needs a justified suppression.
+# A constructor in package runner that resolves defaults through Resolve is
+# caught by the same rule, because package runner cannot import package policy
+# to produce the allowed shape. registry-built-outside-resolve covers the other
+# route: building the value without calling Resolve.
 
 rules:
   - id: runnertest-imported-by-production
@@ -23,13 +35,42 @@ rules:
 
   - id: resolve-declared-defaults
     message: >-
-      Resolve(nil) enables every runner in its declared default mode and
-      bypasses the runner policy. Resolve the persisted policy selections and
-      refuse to start when there is no policy; tests use runnertest.
+      Resolve must receive the Selections field of a policy.Policy value: any
+      other argument (nil, an empty slice, a literal, a computed list) can
+      enable every runner in its declared default mode and bypasses the runner
+      policy. Resolve the persisted policy selections and refuse to start when
+      there is no policy; tests use runnertest. The rule matches any method
+      named Resolve with one argument; an unrelated API needs a justified
+      suppression.
     severity: ERROR
     languages: [go]
-    pattern: $CATALOG.Resolve(nil)
+    patterns:
+      - pattern: $CATALOG.Resolve($X)
+      - pattern-not: "$CATALOG.Resolve(($POLICY : policy.Policy).Selections)"
     paths:
       exclude:
         - "**/*_test.go"
-        - "internal/runner/runnertest/**"
+        - "/internal/runner/runnertest/**"
+
+  - id: registry-built-outside-resolve
+    message: >-
+      A runner.Registry is built only inside (*Catalog).Resolve, which applies
+      the persisted policy selections. Building one anywhere else in package
+      runner (a literal, new, or a var declaration) can produce a registry the
+      policy never approved.
+    severity: ERROR
+    languages: [go]
+    patterns:
+      - pattern-either:
+          - pattern: Registry{...}
+          - pattern: new(Registry)
+          - pattern: var $R Registry
+      - pattern-not-inside: |
+          func ($C *Catalog) Resolve(...) ($REGISTRY, error) {
+            ...
+          }
+    paths:
+      include:
+        - "/internal/runner/*.go"
+      exclude:
+        - "**/*_test.go"

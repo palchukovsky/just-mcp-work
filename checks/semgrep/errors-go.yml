@@ -22,8 +22,8 @@ rules:
       - pattern-either:
           - pattern: _ = $CALL(...)
           - pattern: _, _ = $CALL(...)
-      # Deferred cleanup: nothing useful can be done with the error there.
-      - pattern-not: defer $X.Close()
+      # The one carve-out: nothing useful can be done with the error of a
+      # direct Close call assigned to the blank identifier.
       - pattern-not: _ = $X.Close()
     paths:
       exclude:
