@@ -30,6 +30,42 @@ func TestTasksFromDumpRejectsInvalidModuleMetadata(t *testing.T) {
 	}
 }
 
+func TestTasksFromDumpUsesRecipeGroupAttributes(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		groups string
+	}{
+		{name: "empty", groups: `[]`},
+		{name: "module", groups: `["extra","tools"]`},
+		{name: "legacy_array", groups: `[{"name":"lint","recipes":["build"]}]`},
+		{name: "legacy_object", groups: `{"lint":["build"]}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rawDump := `{"groups":` + tt.groups + `,"recipes":{
+				"build":{"name":"build"},
+				"check":{"name":"check","attributes":[{"group":"a"},{"group":"b"}]}
+			}}`
+			var dump justDump
+			if err := json.Unmarshal([]byte(rawDump), &dump); err != nil {
+				t.Fatal(err)
+			}
+			tasks, err := tasksFromDump(dump)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(tasks) != 2 {
+				t.Fatalf("tasksFromDump returned %d tasks, want 2", len(tasks))
+			}
+			if got := tasks[0].Meta["group"]; got != "" {
+				t.Errorf("build group = %#v, want empty string", got)
+			}
+			if got := tasks[1].Meta["group"]; got != "a" {
+				t.Errorf("check group = %#v, want %q", got, "a")
+			}
+		})
+	}
+}
+
 func TestUnknownParameterKindIsPreservedAndWarned(t *testing.T) {
 	const rawDump = `{"recipes":{
 		"public":{"name":"public","parameters":[]},

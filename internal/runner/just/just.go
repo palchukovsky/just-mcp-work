@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 
@@ -250,10 +249,6 @@ func tasksFromDump(dump justDump) ([]runner.Task, error) {
 			})
 		}
 
-		group := attributeString(recipe.Attributes, "group")
-		if group == "" {
-			group = groupForRecipe(dump.Groups, recipe.Name)
-		}
 		namepath := recipe.Namepath
 		if namepath == "" {
 			namepath = joinNamepath(dump.ModulePath, recipe.Name)
@@ -261,7 +256,7 @@ func tasksFromDump(dump justDump) ([]runner.Task, error) {
 		metadata := map[string]any{
 			"aliases":  aliases[recipe.Name],
 			"confirm":  hasAttribute(recipe.Attributes, "confirm"),
-			"group":    group,
+			"group":    attributeString(recipe.Attributes, "group"),
 			"modules":  modules,
 			"namepath": namepath,
 		}
@@ -402,12 +397,10 @@ func findJustfile(projectDir string) (string, error) {
 	return path, nil
 }
 
-//nolint:govet // Field order mirrors the just JSON dump for readable decoding.
 type justDump struct {
 	Aliases map[string]struct {
 		Target string `json:"target"`
 	} `json:"aliases"`
-	Groups     json.RawMessage            `json:"groups"`
 	ModulePath string                     `json:"module_path"`
 	Modules    map[string]json.RawMessage `json:"modules"`
 	Recipes    map[string]justRecipe      `json:"recipes"`
@@ -439,29 +432,6 @@ func aliasesByTarget(aliases map[string]struct {
 		sort.Strings(names)
 	}
 	return result
-}
-
-func groupForRecipe(raw json.RawMessage, recipe string) string {
-	var groups []struct {
-		Name    string   `json:"name"`
-		Recipes []string `json:"recipes"`
-	}
-	if json.Unmarshal(raw, &groups) == nil {
-		for _, group := range groups {
-			if slices.Contains(group.Recipes, recipe) {
-				return group.Name
-			}
-		}
-	}
-	var byName map[string]json.RawMessage
-	if json.Unmarshal(raw, &byName) == nil {
-		for name, group := range byName {
-			if strings.Contains(string(group), "\""+recipe+"\"") {
-				return name
-			}
-		}
-	}
-	return ""
 }
 
 func jsonValue(value any) (any, error) {

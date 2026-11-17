@@ -163,6 +163,44 @@ func TestListTasksMapsObjectAttributesFromRealDump(t *testing.T) {
 	}
 }
 
+func TestListTasksUsesRecipeGroupAttributesFromRealDump(t *testing.T) {
+	requireJust(t)
+	dir := t.TempDir()
+	writeJustfile(t, dir, `[group('a')]
+[group('b')]
+grouped:
+    @echo grouped
+
+plain:
+    @echo plain
+
+[group('tools')]
+mod sub
+`)
+	submodule := "check:\n    @echo check\n"
+	if err := os.WriteFile(filepath.Join(dir, "sub.just"), []byte(submodule), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tasks, err := resolvedJustRunner(t, runner.ModeAll).ListTasks(context.Background(), dir)
+	if err != nil {
+		t.Fatalf("ListTasks: %v", err)
+	}
+	for _, tt := range []struct {
+		id    string
+		group string
+	}{
+		{id: "just:grouped", group: "a"},
+		{id: "just:plain", group: ""},
+		{id: "just:sub::check", group: ""},
+	} {
+		task := taskID(t, tasks, tt.id)
+		if got := task.Meta["group"]; got != tt.group {
+			t.Errorf("%s group = %#v, want %q", tt.id, got, tt.group)
+		}
+	}
+}
+
 //nolint:govet // The test keeps each decoded metadata assertion adjacent to its fixture.
 func TestListTasksDiscoversModulesFromRealDump(t *testing.T) {
 	requireJust(t)
