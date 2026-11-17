@@ -1,0 +1,38 @@
+# Fixture for checks/semgrep/tracker-ids.yml, parsed by Semgrep as generic text.
+# An annotation applies to the line after it. All keys here are invented.
+
+# Tracker keys: two to ten capital letters, a hyphen and digits.
+# ruleid: no-tracker-ids-in-code
+fixes PROJ-42 in the parser
+# ruleid: no-tracker-ids-in-code
+fixes AB-1 in the parser
+# ruleid: no-tracker-ids-in-code
+fixes ABCDEFGHIJ-123456 in the parser
+# ruleid: no-tracker-ids-in-code
+(PROJ-42) in parentheses
+# ruleid: no-tracker-ids-in-code
+// see PROJ-42 for the background
+
+# TODO forms with a key inside the parentheses.
+# ruleid: no-tracker-ids-in-code
+// TODO(PROJ-7): remove this
+# ruleid: no-tracker-ids-in-code
+// TODO(alice-7): the owner form matches too
+
+# Encoding names and near misses are allowed.
+# ok: no-tracker-ids-in-code
+the file is UTF-8 encoded
+# ok: no-tracker-ids-in-code
+a UTF-16 byte order mark is a different encoding
+# ok: no-tracker-ids-in-code
+// TODO(alice): no digits after a hyphen
+# ok: no-tracker-ids-in-code
+// TODO: plain todo
+# ok: no-tracker-ids-in-code
+single letter A-1 is not a key
+# ok: no-tracker-ids-in-code
+lowercase proj-42 is not a key
+# ok: no-tracker-ids-in-code
+eleven letters ABCDEFGHIJK-1 are too long
+# ok: no-tracker-ids-in-code
+no digits PROJ-x here

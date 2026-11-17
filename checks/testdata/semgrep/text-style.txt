@@ -1,0 +1,101 @@
+# Fixture for checks/semgrep/text-style.yml, parsed by Semgrep as generic text.
+# An annotation applies to the line after it.
+
+# Invisible characters: both ends of every blocked range.
+# ruleid: no-invisible-characters
+before​after
+# ruleid: no-invisible-characters
+before‏after
+# ruleid: no-invisible-characters
+before⁠after
+# ruleid: no-invisible-characters
+before⁤after
+# ruleid: no-invisible-characters
+before⁦after
+# ruleid: no-invisible-characters
+before⁯after
+# Outside the ranges: hair space, the unassigned gap, superscript zero.
+# ok: no-invisible-characters
+before after
+# ok: no-invisible-characters
+before⁥after
+# ok: no-invisible-characters
+before⁰after
+
+# Emoji: both ends of each blocked range and one point inside.
+# ruleid: no-emoji-in-source
+before🌀after
+# ruleid: no-emoji-in-source
+before😀after
+# ruleid: no-emoji-in-source
+before🫿after
+# ruleid: no-emoji-in-source
+before✀after
+# ruleid: no-emoji-in-source
+before➿after
+# Outside the ranges: just below and above each one, and plain text.
+# ok: no-emoji-in-source
+before🋿after
+# ok: no-emoji-in-source
+before🬀after
+# ok: no-emoji-in-source
+before⛿after
+# ok: no-emoji-in-source
+before⟀after
+# ok: no-emoji-in-source
+plain ascii text :) 100%
+
+# Conversational openers: each alternative, both comment markers.
+# ruleid: no-conversational-comments
+// Note that the value is cached.
+# ruleid: no-conversational-comments
+# Note that the value is cached.
+# ruleid: no-conversational-comments
+//Note that there is no space after the marker.
+# ruleid: no-conversational-comments
+// NOTE THAT matching ignores case.
+# ruleid: no-conversational-comments
+// It's important to close the file.
+# ruleid: no-conversational-comments
+// Its important to close the file.
+# ruleid: no-conversational-comments
+# It is important to close the file.
+# ruleid: no-conversational-comments
+// It is worth noting that this is slow.
+# ruleid: no-conversational-comments
+// This ensures that the lock is held.
+# ruleid: no-conversational-comments
+// Let's retry here.
+# ruleid: no-conversational-comments
+// Lets retry here.
+# ruleid: no-conversational-comments
+// In summary, nothing changes.
+# ruleid: no-conversational-comments
+// Overall, the result is stable.
+# ruleid: no-conversational-comments
+// As we can see, the loop ends.
+# ruleid: no-conversational-comments
+// I cannot reproduce this.
+# ruleid: no-conversational-comments
+// I'm sorry about the delay.
+# ruleid: no-conversational-comments
+// I apologize for the delay.
+# ruleid: no-conversational-comments
+x := 1 // Note that it trails after code.
+# Near misses stay clean.
+# ok: no-conversational-comments
+// The value is cached because the lookup is slow.
+# ok: no-conversational-comments
+// Notes that follow explain the format.
+# ok: no-conversational-comments
+// This ensures the lock is held.
+# ok: no-conversational-comments
+// Overall the result is stable.
+# ok: no-conversational-comments
+// Lettuce is not an opener.
+# ok: no-conversational-comments
+# Summary of the format follows.
+# ok: no-conversational-comments
+Note that without a comment marker is plain prose.
+# ok: no-conversational-comments
+see https://example.com/note that is part of an address

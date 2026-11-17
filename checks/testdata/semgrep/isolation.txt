@@ -1,0 +1,34 @@
+# Fixture for checks/semgrep/isolation.yml, parsed by Semgrep as generic text.
+# An annotation applies to the line after it. All paths here are invented.
+
+# macOS home paths: only Projects, Desktop and Documents are blocked.
+# ruleid: no-internal-document-reference
+see /Users/example/Projects/app/notes.md
+# ruleid: no-internal-document-reference
+see /Users/example/Desktop/notes.md
+# ruleid: no-internal-document-reference
+see /Users/example/Documents/notes.md
+# ruleid: no-internal-document-reference
+see /Users/first.last-1_x/Projects/app
+# ok: no-internal-document-reference
+see /Users/example/Library/notes.md
+# ok: no-internal-document-reference
+see /Users/example/Projects
+# ok: no-internal-document-reference
+see /Users/Shared/data
+
+# Linux home paths: any /home/<name>/ prefix is blocked.
+# ruleid: no-internal-document-reference
+see /home/example/src
+# ruleid: no-internal-document-reference
+see /home/example/src/app/main.go
+# ruleid: no-internal-document-reference
+see /home/example/.config/app
+# ok: no-internal-document-reference
+see /home/example
+# ok: no-internal-document-reference
+see /homework/example/src
+# ok: no-internal-document-reference
+see ~/Projects/app and $HOME/Projects/app
+# ok: no-internal-document-reference
+see ./relative/Projects/app

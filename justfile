@@ -97,9 +97,17 @@ check: fmt-check tidy-check check-dry
 # Run the non-mutating build, lint, and test checks.
 check-dry: lint vet test test-race build check-semgrep
 
-# Run the project-specific invariant rule set.
+# Run the project-specific invariant rule set and prove that every rule has a passing rule test.
+[unix]
 check-semgrep:
     {{ semgrep }} --config checks/semgrep/ --error --quiet .
+    "{{ venv_python }}" scripts/dev.py semgrep-test "{{ semgrep }}"
+
+# Run the project-specific invariant rule set and prove that every rule has a passing rule test.
+[windows]
+check-semgrep:
+    {{ semgrep }} --config checks/semgrep/ --error --quiet .
+    & "{{ venv_python }}" scripts/dev.py semgrep-test "{{ semgrep }}"
 
 # Run all project checks, including the MCP smoke test.
 verify: check

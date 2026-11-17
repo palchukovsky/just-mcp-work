@@ -9,6 +9,7 @@ import json
 import os
 import platform
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -21,6 +22,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = "just-mcp-work.exe" if os.name == "nt" else "just-mcp-work"
+SEMGREP_RULES = ROOT / "checks" / "semgrep"
+SEMGREP_FIXTURES = ROOT / "checks" / "testdata" / "semgrep"
+# The comment prefixes and the optional single space are the ones `semgrep
+# --test` itself accepts; todoruleid and todook never match.
+SEMGREP_ANNOTATION = re.compile(r"(?:#|//|<!--|\(\*) ?(ruleid|ok):(.*)")
 TARGETS = [
     ("linux", "amd64"),
     ("linux", "arm64"),
@@ -53,6 +59,147 @@ def gofmt_check(_: argparse.Namespace) -> None:
     )
     if completed.stdout.strip():
         raise SystemExit("Go files need formatting:\n" + completed.stdout)
+
+
+def semgrep_test(args: argparse.Namespace) -> None:
+    """Fail unless every Semgrep rule is proven by a passing rule test."""
+    try:
+        from ruamel.yaml import YAML
+    except ImportError as error:
+        raise SystemExit(
+            f"semgrep-test: cannot import {error.name}, a Semgrep dependency: {error}"
+        ) from error
+
+    problems: list[str] = []
+    # Semgrep recurses into both directories; this script pairs files by stem
+    # in each one directory only, so anything nested or foreign is refused.
+    # Dot-prefixed names (a Finder .DS_Store) are skipped, as Semgrep's own
+    # config and target selection skips them.
+    rule_files: dict[str, Path] = {}
+    for path in sorted(SEMGREP_RULES.iterdir()):
+        if path.name.startswith("."):
+            continue
+        if path.is_dir() or path.suffix != ".yml":
+            problems.append(
+                f"{path.relative_to(ROOT)}: only .yml rule files belong here"
+            )
+        else:
+            rule_files[path.stem] = path
+    fixtures: dict[str, list[Path]] = {}
+    for path in sorted(SEMGREP_FIXTURES.iterdir()):
+        if path.name.startswith("."):
+            continue
+        if path.is_dir():
+            problems.append(f"{path.relative_to(ROOT)}: subdirectories are not paired")
+        else:
+            fixtures.setdefault(path.stem, []).append(path)
+    for stem, paths in fixtures.items():
+        if stem not in rule_files:
+            problems.append(f"{paths[0].relative_to(ROOT)}: no rule file {stem}.yml")
+        if len(paths) > 1:
+            problems.append(f"fixture stem {stem}: more than one fixture: {paths}")
+
+    # Exit 1 means failing checks, which the JSON reports per rule.
+    report = semgrep_json(
+        args.semgrep,
+        (0, 1),
+        "--test",
+        "--config",
+        str(SEMGREP_RULES),
+        str(SEMGREP_FIXTURES),
+    )
+    for config in report["config_missing_tests"]:
+        problems.append(f"{config}: rule file has no fixture")
+    for config in report["config_with_errors"]:
+        problems.append(f"{config}: rule file has errors")
+    for config, result in report["results"].items():
+        for rule_id, check in result["checks"].items():
+            if check["passed"] and not check["errors"]:
+                continue
+            lines = {
+                Path(fixture).name: lines for fixture, lines in check["matches"].items()
+            }
+            problems.append(
+                f"{config}: rule {rule_id} failed its fixture: "
+                f"{lines} errors={check['errors']}"
+            )
+
+    rules_by_file = {
+        stem: YAML(typ="safe").load(path.read_text(encoding="utf-8"))["rules"]
+        for stem, path in rule_files.items()
+    }
+    for stem, rule_file in rule_files.items():
+        if stem not in fixtures:
+            continue
+        rules = rules_by_file[stem]
+        annotated: dict[str, set[str]] = {"ruleid": set(), "ok": set()}
+        for fixture in fixtures[stem]:
+            for line in fixture.read_text(encoding="utf-8").splitlines():
+                found = SEMGREP_ANNOTATION.search(line)
+                if found:
+                    for rule_id in (
+                        found.group(2).replace("-->", "").replace("*)", "").split(",")
+                    ):
+                        annotated[found.group(1)].add(rule_id.strip())
+        for rule in rules:
+            for kind in ("ruleid", "ok"):
+                if rule["id"] not in annotated[kind]:
+                    problems.append(
+                        f"{rule_file.relative_to(ROOT)}: rule {rule['id']} has no "
+                        f"{kind}: case in its fixture"
+                    )
+
+    # semgrep --test ignores paths.include and .semgrepignore, so the reach of
+    # every rule with an include is proven by a real scan of the tree with that
+    # rule alone: it must scan at least one file.
+    with tempfile.TemporaryDirectory(prefix="semgrep-reach-") as temporary:
+        for stem, rules in rules_by_file.items():
+            rule_file = rule_files[stem]
+            for rule in rules:
+                if "include" not in rule.get("paths", {}):
+                    continue
+                config = Path(temporary) / "rule.yml"
+                # JSON is valid YAML, so a rule file holding one rule needs no dumper.
+                config.write_text(json.dumps({"rules": [rule]}), encoding="utf-8")
+                scan = semgrep_json(args.semgrep, (0,), "--config", str(config), ".")
+                for error in scan["errors"]:
+                    problems.append(f"rule {rule['id']}: scan error: {error}")
+                if not scan["paths"]["scanned"]:
+                    problems.append(
+                        f"{rule_file.relative_to(ROOT)}: rule {rule['id']} scans no "
+                        "file; check its paths.include (an include-only rule over "
+                        "*_test.go also needs .semgrepignore to exist)"
+                    )
+
+    if problems:
+        raise SystemExit("\n".join(problems))
+
+
+def semgrep_json(
+    semgrep: str, accepted: tuple[int, ...], *arguments: str
+) -> dict[str, object]:
+    # pysemgrep reads fixtures with the locale encoding; UTF-8 mode keeps a
+    # Windows code page from failing on the invisible-character fixture bytes.
+    completed = subprocess.run(
+        [semgrep, "--metrics=off", "--json", *arguments],
+        cwd=ROOT,
+        text=True,
+        encoding="utf-8",
+        env={**os.environ, "PYTHONUTF8": "1"},
+        capture_output=True,
+    )
+    if completed.returncode not in accepted:
+        raise SystemExit(
+            f"semgrep {' '.join(arguments)} exited {completed.returncode}, "
+            f"want one of {accepted}:\n{completed.stderr[-2000:]}"
+        )
+    try:
+        return json.loads(completed.stdout)
+    except json.JSONDecodeError as error:
+        raise SystemExit(
+            f"semgrep {' '.join(arguments)} printed no JSON "
+            f"(exit {completed.returncode}):\n{completed.stderr[-2000:]}"
+        ) from error
 
 
 def build(args: argparse.Namespace) -> None:
@@ -801,6 +948,9 @@ def parse_args() -> argparse.Namespace:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("ensure-venv").set_defaults(func=ensure_venv)
     commands.add_parser("gofmt-check").set_defaults(func=gofmt_check)
+    semgrep_parser = commands.add_parser("semgrep-test")
+    semgrep_parser.add_argument("semgrep")
+    semgrep_parser.set_defaults(func=semgrep_test)
     build_parser = commands.add_parser("build")
     build_parser.add_argument("--all-targets", action="store_true")
     build_parser.set_defaults(func=build)

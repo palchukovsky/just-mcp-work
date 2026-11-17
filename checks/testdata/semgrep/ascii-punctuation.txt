@@ -1,0 +1,28 @@
+# Fixture for checks/semgrep/ascii-punctuation.yml, parsed by Semgrep as
+# generic text. An annotation applies to the line after it. This is the one
+# file in the tree where the blocked dashes belong.
+
+# ruleid: ascii-punctuation-only
+em dash — between words
+# ruleid: ascii-punctuation-only
+en dash – between words
+# ruleid: ascii-punctuation-only
+range 1–9 with an en dash
+# ruleid: ascii-punctuation-only
+—leading em dash
+# ruleid: ascii-punctuation-only
+trailing en dash–
+# ruleid: ascii-punctuation-only
+both – kinds — on one line
+
+# Neighbouring code points and the ASCII hyphen are allowed.
+# ok: ascii-punctuation-only
+hyphen - between words and a range 1-9
+# ok: ascii-punctuation-only
+figure dash ‒ U+2012
+# ok: ascii-punctuation-only
+horizontal bar ― U+2015
+# ok: ascii-punctuation-only
+minus sign − U+2212
+# ok: ascii-punctuation-only
+double hyphen -- and underscore_name

@@ -10,19 +10,25 @@ checks.
 
 ```bash
 .venv/bin/semgrep --config checks/semgrep/ --error --quiet .
+.venv/bin/python scripts/dev.py semgrep-test .venv/bin/semgrep
 ```
 
-Wired into the justfile as `check-semgrep`, a prerequisite of `check-dry`, so
-it also runs as part of `check` and `verify`, locally and in CI.
+Both run as the justfile recipe `check-semgrep`, a prerequisite of
+`check-dry`, so they also run as part of `check` and `verify`, locally and in
+CI.
 
 The generic rules (`text-style.yml`, `isolation.yml`, `ascii-punctuation.yml`,
 `tracker-ids.yml`) carry no `paths.include`: they scan every text file Semgrep
 can read across the whole tree (`.go`, `.py`, `.md`, `.yml`, `.json`,
 justfiles, `.gitignore`/`.gitattributes`), not only source files. `errors-go.yml`
-and `runner-defaults.yml` are Go-specific by `languages: [go]`, not by an
-include list. Each rule's own
+and `runner-defaults.yml` are Go-specific by `languages: [go]`; of their rules
+only `registry-built-outside-resolve` also has an include list. Each rule's own
 `paths.exclude` is what narrows it, and every exclusion is documented in the
-rule file it appears in.
+rule file it appears in. Filters that name one repository location are
+anchored with a leading `/` (the `runnertest` exclude, the `internal/runner`
+and `internal/runner/docker` includes). The others match at any depth on
+purpose: `**/*_test.go`, `**/vendor/**`, `dist`, `.tmp`, `.venv`,
+`CHANGELOG.md`.
 
 ## Rules (`semgrep/`)
 
@@ -36,16 +42,44 @@ rule file it appears in.
   the error.
 - `runner-defaults.yml` - no runner registry built from declared defaults in
   production code: `runnertest-imported-by-production` keeps
-  `internal/runner/runnertest` test-only, `resolve-declared-defaults` catches
-  `Resolve(nil)` outside tests and that package.
+  `internal/runner/runnertest` test-only; `resolve-declared-defaults` allows
+  `Resolve` only with the `Selections` of a `policy.Policy` value;
+  `registry-built-outside-resolve` allows a `Registry` to be built only inside
+  `(*Catalog).Resolve` (literal, `new` or `var`), scoped by an include of
+  `/internal/runner/*.go`. `resolve-declared-defaults` matches by the method
+  name `Resolve` with one argument, so an unrelated API of that name needs a
+  justified suppression, and it does not prove `CompleteSelections` ran first.
+- `docker-test-fixtures.yml` - Docker test projects come from `dockerProject`,
+  not an inline Dockerfile and Compose write; scoped by its own
+  `/internal/runner/docker/*_test.go` include.
+
+## Rule tests
+
+`testdata/semgrep/` holds one fixture per rule file, named after it
+(`runner-defaults.yml` is tested by `runner-defaults.go`). Every rule id in the
+file needs at least one `ruleid:` case and one `ok:` case in its fixture.
+`semgrep-test` in `scripts/dev.py` runs `semgrep --test` and fails on a rule
+file without a fixture, a fixture without a rule file, a failing case, a rule
+missing either kind of case, or a subdirectory or non-`.yml` file where files
+are paired by stem. Fixtures are deliberate violations, so `.semgrepignore`
+keeps them out of the tree scan.
+
+`semgrep --test` ignores `paths.include`, `paths.exclude` and
+`.semgrepignore`: the tests prove patterns, not path scope. What `semgrep-test`
+adds is a reach probe: for every rule with `paths.include` it scans the tree
+with that rule alone and fails when no file is scanned. An include-only rule
+over `*_test.go` reaches files only while a `.semgrepignore` file exists (see
+its header). Exclude filters are not proven by any test; the clean tree scan is
+their only check.
 
 ## Documented exceptions
 
-All active rules must pass. `discarded-error` excludes direct `.Close()` calls
-as deferred cleanup. Every other ignored error needs a short rationale and an
-exact `nosemgrep` suppression for that rule. This is reserved for best-effort
-cleanup whose failure cannot change the operation's outcome, not for ordinary
-error handling.
+All active rules must pass. `discarded-error` excludes `_ = x.Close()`: the
+error of a direct Close call has nothing useful to be done with. `defer
+x.Close()` is not an assignment, so the rule never sees it. Every other ignored
+error needs a short rationale and an exact `nosemgrep` suppression for that
+rule. This is reserved for best-effort cleanup whose failure cannot change the
+operation's outcome, not for ordinary error handling.
 
 Mixed-result assignments, such as `value, _ := call(...)` or
 `value, _ = call(...)`, are not matched. All-blank assignments with three or
