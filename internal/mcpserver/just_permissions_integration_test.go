@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -20,6 +21,93 @@ import (
 	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
 	"github.com/palchukovsky/just-mcp-work/internal/runstore"
 )
+
+//nolint:gocyclo // Check the receipt, marker, and run metadata for each version.
+func TestJustVersionAtMCPBoundary(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake just executable requires a POSIX shell")
+	}
+	for _, test := range []struct {
+		name     string
+		version  string
+		messages []string
+	}{
+		{
+			name:     "too old",
+			version:  "just 1.35.0",
+			messages: []string{"just 1.35.0 is too old", "1.36.0"},
+		},
+		{name: "minimum", version: "just 1.36.0"},
+		{
+			name:     "unrecognized",
+			version:  "just version unknown",
+			messages: []string{"unrecognized just version output", `"just version unknown"`},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.WriteFile(filepath.Join(root, "justfile"), []byte("public:\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			binary := filepath.Join(root, "just")
+			script := `#!/bin/sh
+case "$1" in
+    --version) printf '%s\n' '` + test.version + `' ;;
+    --one) : > recipe-marker ;;
+    *) printf '%s\n' '{"recipes":{"public":{"name":"public"}}}' ;;
+esac
+`
+			// #nosec G306 -- the fixed test fixture must be executable.
+			if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			registry, err := runnertest.ResolveRegistry(
+				[]runner.Selection{{Name: "just", Mode: runner.ModeSafe}},
+				justrunner.Registration(binary),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server, store := newPermissionBoundaryServer(t, root, registry, aiprofile.Profile{})
+			wait := int64(-1)
+			_, result, err := server.runTask(context.Background(), nil, runTaskInput{
+				ProjectPath: ".", TaskID: "just:public", MaxWaitMS: &wait,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, markerErr := os.Stat(filepath.Join(root, "recipe-marker"))
+			if len(test.messages) == 0 {
+				if !result.OK || result.ExitCode == nil || *result.ExitCode != 0 {
+					t.Fatalf("recipe with %q did not succeed: %#v", test.version, result)
+				}
+				if markerErr != nil {
+					t.Fatalf("recipe marker missing: %v", markerErr)
+				}
+				return
+			}
+			if result.OK || result.Status != runstore.StatusSpawnError {
+				t.Fatalf("%s: want spawn_error, got status=%s ok=%t, message=%q",
+					test.version, result.Status, result.OK, result.Message)
+			}
+			for _, message := range test.messages {
+				if !strings.Contains(result.Message, message) {
+					t.Fatalf("rejection message = %q, want it to contain %q", result.Message, message)
+				}
+			}
+			if !errors.Is(markerErr, os.ErrNotExist) {
+				t.Fatalf("rejected recipe marker exists or cannot be checked: %v", markerErr)
+			}
+			meta, err := store.Get(result.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if meta.PID != 0 {
+				t.Fatalf("rejected recipe started with PID %d", meta.PID)
+			}
+		})
+	}
+}
 
 //nolint:gocyclo // Each mode exercises one complete recipe authorization and execution boundary.
 func TestJustPermissionModesAtMCPBoundary(t *testing.T) {

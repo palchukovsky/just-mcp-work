@@ -113,9 +113,9 @@ func BenchmarkTasksFromDump(b *testing.B) {
 	})
 }
 
-// BenchmarkBuildCommandFakeJust measures the per-launch rediscovery of
-// BuildCommand: validation, one spawned process that prints a fixed dump, the
-// decode, and the task match. The process is a POSIX shell script.
+// BenchmarkBuildCommandFakeJust measures BuildCommand's per-launch validation,
+// rediscovery, and version check. It spawns a POSIX shell script twice, once
+// for the fixed dump and once for the version.
 func BenchmarkBuildCommandFakeJust(b *testing.B) {
 	if runtime.GOOS == "windows" {
 		b.Skip("fake just executable requires a POSIX shell")
@@ -125,7 +125,13 @@ func BenchmarkBuildCommandFakeJust(b *testing.B) {
 		b.Fatal(err)
 	}
 	binary := filepath.Join(dir, "just")
-	script := "#!/bin/sh\ncat <<'JSON'\n" + benchDumpJSON() + "\nJSON\n"
+	script := `#!/bin/sh
+if [ "$1" = --version ]; then
+    printf '%s\n' 'just 1.36.0'
+    exit 0
+fi
+cat <<'JSON'
+` + benchDumpJSON() + "\nJSON\n"
 	// #nosec G306 -- the fixed benchmark fixture must be executable.
 	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
 		b.Fatal(err)

@@ -16,6 +16,36 @@ import (
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 )
 
+func TestParseJustVersion(t *testing.T) {
+	for _, test := range []struct {
+		output string
+		want   string
+	}{
+		{output: "just 1.36.0", want: "1.36.0"},
+		{output: "just 1.59.0", want: "1.59.0"},
+		{output: ""},
+		{output: "just"},
+		{output: "1.36.0"},
+		{output: "just 1.36"},
+		{output: "just v1.36.0"},
+		{output: "just 1.36.0 extra"},
+		{output: `{"recipes":{}}`},
+	} {
+		t.Run(test.output, func(t *testing.T) {
+			version, err := parseJustVersion(test.output)
+			if test.want == "" {
+				if err == nil {
+					t.Fatalf("parseJustVersion(%q) = %v, want an error", test.output, version)
+				}
+				return
+			}
+			if err != nil || version.String() != test.want {
+				t.Fatalf("parseJustVersion(%q) = %v, %v, want %s", test.output, version, err, test.want)
+			}
+		})
+	}
+}
+
 func TestTasksFromDumpRejectsInvalidModuleMetadata(t *testing.T) {
 	_, err := tasksFromDump(justDump{
 		Modules: map[string]json.RawMessage{

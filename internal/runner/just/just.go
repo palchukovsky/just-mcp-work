@@ -16,14 +16,16 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 )
 
 const runnerName = "just"
 
 const (
-	publicRecipe     = "public"
-	restrictedRecipe = "restricted"
+	minimumJustVersion = "1.36.0"
+	publicRecipe       = "public"
+	restrictedRecipe   = "restricted"
 )
 
 // Runner executes tasks using the installed just binary.
@@ -132,6 +134,20 @@ func (r *Runner) RunnerVersion(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("get just version: %w", err)
 	}
 	return strings.TrimSpace(string(output)), nil
+}
+
+func parseJustVersion(output string) (*semver.Version, error) {
+	fields := strings.Fields(output)
+	if len(fields) == 2 && fields[0] == "just" {
+		version, err := semver.StrictNewVersion(fields[1])
+		if err == nil {
+			return version, nil
+		}
+	}
+	return nil, fmt.Errorf(
+		`unrecognized just version output %q: want "just <major>.<minor>.<patch>"`,
+		output,
+	)
 }
 
 // Detect reports whether a supported justfile exists in projectDir.
@@ -380,7 +396,21 @@ func (r *Runner) BuildCommand(
 	if err != nil {
 		return nil, err
 	}
-	// --one requires just 1.36.0 or newer; older just versions reject every run.
+	output, err := r.RunnerVersion(ctx)
+	if err != nil {
+		return nil, err
+	}
+	version, err := parseJustVersion(output)
+	if err != nil {
+		return nil, err
+	}
+	if version.LessThan(semver.MustParse(minimumJustVersion)) {
+		return nil, fmt.Errorf(
+			"just %s is too old: just-mcp-work runs recipes with --one, which needs just %s or newer",
+			version,
+			minimumJustVersion,
+		)
+	}
 	argv := []string{"--one", "-f", justfile, "--", namepath}
 	argv = append(argv, args...)
 	// #nosec G204 -- task and argv come from discovered runner metadata, not a shell.
