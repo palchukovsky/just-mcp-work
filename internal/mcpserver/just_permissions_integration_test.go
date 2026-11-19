@@ -54,7 +54,7 @@ func TestJustVersionAtMCPBoundary(t *testing.T) {
 case "$1" in
     --version) printf '%s\n' '` + test.version + `' ;;
     --one) : > recipe-marker ;;
-    *) printf '%s\n' '{"recipes":{"public":{"name":"public"}}}' ;;
+    *) printf '%s\n' '{"recipes":{"public":{"name":"public","namepath":"public"}}}' ;;
 esac
 `
 			// #nosec G306 -- the fixed test fixture must be executable.

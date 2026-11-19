@@ -26,8 +26,8 @@ const (
 
 // benchRecipeJSON renders one recipe of a just JSON dump with a documented,
 // grouped recipe shape: a defaulted and a variadic parameter, a group
-// attribute, and every tenth recipe private. namepath is empty inside a module,
-// where tasksFromDump derives it from the module path.
+// attribute, and every tenth recipe private. namepath is the full path just
+// emits, including the module prefix.
 func benchRecipeJSON(name, namepath string, index int) string {
 	return fmt.Sprintf(
 		`{"attributes":[{"group":"group%d"}],"doc":"Runs recipe %d.","name":%q,"namepath":%q,`+
@@ -47,7 +47,7 @@ func benchDumpJSON() string {
 		if i > 0 {
 			module.WriteString(",")
 		}
-		fmt.Fprintf(&module, "%q:%s", name, benchRecipeJSON(name, "", i))
+		fmt.Fprintf(&module, "%q:%s", name, benchRecipeJSON(name, benchModuleName+"::"+name, i))
 	}
 	module.WriteString(`},"source":"/work/sub/mod.just"}`)
 

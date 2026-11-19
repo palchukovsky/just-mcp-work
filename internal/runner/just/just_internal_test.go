@@ -52,7 +52,7 @@ func TestTasksFromDumpRejectsInvalidModuleMetadata(t *testing.T) {
 			"invalid": []byte("{"),
 		},
 		Recipes: map[string]justRecipe{
-			"check": {Name: "check"},
+			"check": {Name: "check", Namepath: "check"},
 		},
 	})
 	if err == nil || !strings.Contains(err.Error(), "encode just modules metadata") {
@@ -72,8 +72,8 @@ func TestTasksFromDumpUsesRecipeGroupAttributes(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			rawDump := `{"groups":` + tt.groups + `,"recipes":{
-				"build":{"name":"build"},
-				"check":{"name":"check","attributes":[{"group":"a"},{"group":"b"}]}
+				"build":{"name":"build","namepath":"build"},
+				"check":{"name":"check","namepath":"check","attributes":[{"group":"a"},{"group":"b"}]}
 			}}`
 			var dump justDump
 			if err := json.Unmarshal([]byte(rawDump), &dump); err != nil {
@@ -96,11 +96,61 @@ func TestTasksFromDumpUsesRecipeGroupAttributes(t *testing.T) {
 	}
 }
 
+func TestTasksFromDumpNamepath(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		rawDump string
+		wantID  string
+		wantErr []string
+	}{
+		{
+			name:    "missing_namepath",
+			rawDump: `{"recipes":{"build":{"name":"build"}}}`,
+			wantErr: []string{"has no namepath", "1.36.0"},
+		},
+		{
+			name: "pre_1_50_module_shape",
+			rawDump: `{"modules":{"sub":{"recipes":{
+				"inner":{"name":"inner","namepath":"sub::inner"}
+			}}},"recipes":{}}`,
+			wantID: "just:sub::inner",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var dump justDump
+			if err := json.Unmarshal([]byte(tt.rawDump), &dump); err != nil {
+				t.Fatal(err)
+			}
+			tasks, err := tasksFromDump(dump)
+			if len(tt.wantErr) > 0 {
+				if err == nil {
+					t.Fatalf("tasksFromDump = %v, want an error", tasks)
+				}
+				for _, want := range tt.wantErr {
+					if !strings.Contains(err.Error(), want) {
+						t.Fatalf("tasksFromDump error = %v, want %q", err, want)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(tasks) != 1 || tasks[0].ID != tt.wantID {
+				t.Fatalf("tasksFromDump = %#v, want one task %q", tasks, tt.wantID)
+			}
+			if got := tasks[0].Meta["namepath"]; got != "sub::inner" {
+				t.Fatalf("namepath metadata = %#v, want sub::inner", got)
+			}
+		})
+	}
+}
+
 func TestUnknownParameterKindIsPreservedAndWarned(t *testing.T) {
 	const rawDump = `{"recipes":{
-		"public":{"name":"public","parameters":[]},
-		"future":{"name":"future","parameters":[{"name":"value","kind":"future"}]},
-		"another":{"name":"another","parameters":[{"name":"value","kind":"another"}]}
+		"public":{"name":"public","namepath":"public","parameters":[]},
+		"future":{"name":"future","namepath":"future","parameters":[{"name":"value","kind":"future"}]},
+		"another":{"name":"another","namepath":"another","parameters":[{"name":"value","kind":"another"}]}
 	}}`
 	var dump justDump
 	if err := json.Unmarshal([]byte(rawDump), &dump); err != nil {

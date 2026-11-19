@@ -265,10 +265,14 @@ func tasksFromDump(dump justDump) ([]runner.Task, error) {
 			})
 		}
 
-		namepath := recipe.Namepath
-		if namepath == "" {
-			namepath = joinNamepath(dump.ModulePath, recipe.Name)
+		if recipe.Namepath == "" {
+			return nil, fmt.Errorf(
+				"just dump recipe %q has no namepath: just-mcp-work needs just %s or newer",
+				recipe.Name,
+				minimumJustVersion,
+			)
 		}
+		namepath := recipe.Namepath
 		metadata := map[string]any{
 			"aliases":  aliases[recipe.Name],
 			"confirm":  hasAttribute(recipe.Attributes, "confirm"),
