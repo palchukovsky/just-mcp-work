@@ -23,7 +23,10 @@ import (
 const runnerName = "just"
 
 const (
-	minimumJustVersion = "1.36.0"
+	// minimumJustVersion is the oldest just with every feature the runner uses:
+	// --one (1.36.0), [private] reflected in the dump's private field (1.37.0),
+	// and the dump's source path, which included-dir discovery reads (1.39.0).
+	minimumJustVersion = "1.39.0"
 	publicRecipe       = "public"
 	restrictedRecipe   = "restricted"
 )
@@ -410,7 +413,7 @@ func (r *Runner) BuildCommand(
 	}
 	if version.LessThan(semver.MustParse(minimumJustVersion)) {
 		return nil, fmt.Errorf(
-			"just %s is too old: just-mcp-work runs recipes with --one, which needs just %s or newer",
+			"just %s is too old: just-mcp-work needs just %s or newer",
 			version,
 			minimumJustVersion,
 		)

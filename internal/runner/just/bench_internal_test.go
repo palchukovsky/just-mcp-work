@@ -127,7 +127,7 @@ func BenchmarkBuildCommandFakeJust(b *testing.B) {
 	binary := filepath.Join(dir, "just")
 	script := `#!/bin/sh
 if [ "$1" = --version ]; then
-    printf '%s\n' 'just 1.36.0'
+    printf '%s\n' 'just 1.39.0'
     exit 0
 fi
 cat <<'JSON'

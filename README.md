@@ -72,7 +72,7 @@ release [`checksums.txt`][checksums-download] verifies the archive. From source:
 go install github.com/palchukovsky/just-mcp-work/cmd/just-mcp-work@latest
 ```
 
-The [Go toolchain](https://go.dev/), [`just`](https://just.systems/) 1.36.0 or
+The [Go toolchain](https://go.dev/), [`just`](https://just.systems/) 1.39.0 or
 newer, [CMake](https://cmake.org/), [Docker](https://www.docker.com/) with the
 [Compose](https://docs.docker.com/compose/) v2 plugin,
 [GNU Make](https://www.gnu.org/software/make/),

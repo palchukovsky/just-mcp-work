@@ -34,10 +34,15 @@ func TestJustVersionAtMCPBoundary(t *testing.T) {
 	}{
 		{
 			name:     "too old",
-			version:  "just 1.35.0",
-			messages: []string{"just 1.35.0 is too old", "1.36.0"},
+			version:  "just 1.38.0",
+			messages: []string{"just 1.38.0 is too old", "1.39.0"},
 		},
-		{name: "minimum", version: "just 1.36.0"},
+		{
+			name:     "too old for private attribute",
+			version:  "just 1.36.0",
+			messages: []string{"just 1.36.0 is too old", "1.39.0"},
+		},
+		{name: "minimum", version: "just 1.39.0"},
 		{
 			name:     "unrecognized",
 			version:  "just version unknown",

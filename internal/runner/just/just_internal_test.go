@@ -106,7 +106,7 @@ func TestTasksFromDumpNamepath(t *testing.T) {
 		{
 			name:    "missing_namepath",
 			rawDump: `{"recipes":{"build":{"name":"build"}}}`,
-			wantErr: []string{"has no namepath", "1.36.0"},
+			wantErr: []string{"has no namepath", "1.39.0"},
 		},
 		{
 			name: "pre_1_50_module_shape",
