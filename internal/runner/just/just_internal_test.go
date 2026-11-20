@@ -151,7 +151,7 @@ func TestUnknownParameterKindIsPreservedAndWarned(t *testing.T) {
 		"public":{"name":"public","namepath":"public","parameters":[]},
 		"future":{"name":"future","namepath":"future","parameters":[{"name":"value","kind":"future"}]},
 		"another":{"name":"another","namepath":"another","parameters":[{"name":"value","kind":"another"}]}
-	}}`
+	},"source":"/work/justfile"}`
 	var dump justDump
 	if err := json.Unmarshal([]byte(rawDump), &dump); err != nil {
 		t.Fatal(err)

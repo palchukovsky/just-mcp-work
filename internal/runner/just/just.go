@@ -232,6 +232,9 @@ func (r *Runner) dump(ctx context.Context, projectDir string) (justDump, error) 
 	if err := json.Unmarshal(output, &dump); err != nil {
 		return justDump{}, fmt.Errorf("decode just dump: %w", err)
 	}
+	if dump.Source == "" {
+		return justDump{}, fmt.Errorf("just dump has no source path: just-mcp-work needs just %s or newer", minimumJustVersion)
+	}
 	return dump, nil
 }
 
