@@ -180,6 +180,11 @@ func TestManagerShutdownStopsRunsAndFinalizesLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 	shutdown(t, manager)
+	assertShutdownRun(t, store, manager, runID)
+}
+
+func assertShutdownRun(t *testing.T, store *runstore.Store, manager *Manager, runID string) {
+	t.Helper()
 	meta, err := store.Get(runID)
 	if err != nil {
 		t.Fatal(err)
@@ -192,6 +197,236 @@ func TestManagerShutdownStopsRunsAndFinalizesLedger(t *testing.T) {
 	}
 	if _, live := manager.Get(runID); live {
 		t.Fatal("stopped run must not stay tracked")
+	}
+}
+
+func TestManagerShutdownCancelsAndWaitsForLaunch(t *testing.T) {
+	manager := New(nil, 0)
+	launchCtx, cancelLaunch := context.WithCancelCause(context.Background())
+	defer cancelLaunch(nil)
+	if err := manager.Reserve("launching", cancelLaunch); err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Release("launching")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		manager.Shutdown(ctx)
+		close(done)
+	}()
+	select {
+	case <-launchCtx.Done():
+	case <-ctx.Done():
+		t.Fatal("shutdown did not cancel launch reservation")
+	}
+	if cause := context.Cause(launchCtx); !errors.Is(cause, ErrServerShutdown) {
+		t.Fatalf("launch cancellation cause = %v, want server shutdown", cause)
+	}
+	select {
+	case <-done:
+		t.Fatal("Shutdown returned before launch reservation was released")
+	case <-time.After(50 * time.Millisecond):
+	}
+	if err := manager.Reserve("after-shutdown", cancelLaunch); err == nil ||
+		!strings.Contains(err.Error(), "server is shutting down") {
+		t.Fatalf("reservation after shutdown = %v, want shutting down rejection", err)
+	}
+	manager.Release("launching")
+	manager.Release("launching")
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("Shutdown did not return after launch reservation was released")
+	}
+}
+
+func TestManagerLaunchGateRefusesAfterShutdown(t *testing.T) {
+	manager := New(nil, 0)
+	shutdown(t, manager)
+	called := false
+	err := manager.WithLaunchGate(func() { called = true })
+	if !errors.Is(err, ErrServerShutdown) || called {
+		t.Fatalf("launch after shutdown = %v, called = %t, want refusal without start", err, called)
+	}
+}
+
+func TestManagerShutdownWaitsForGatedStart(t *testing.T) {
+	store := newStore(t)
+	var finished atomic.Int64
+	manager := New(func() { finished.Add(1) }, 0)
+	handle, err := store.Begin(runstore.Meta{TaskID: "test:sleep"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, cancelLaunch := context.WithCancelCause(context.Background())
+	defer cancelLaunch(nil)
+	if reserveErr := manager.Reserve(handle.Meta.RunID, cancelLaunch); reserveErr != nil {
+		t.Fatal(reserveErr)
+	}
+	defer manager.Release(handle.Meta.RunID)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	entered := make(chan struct{})
+	proceed := make(chan struct{})
+	started := make(chan error, 1)
+	var run *executor.Run
+	go func() {
+		var startErr error
+		gateErr := manager.WithLaunchGate(func() {
+			close(entered)
+			select {
+			case <-proceed:
+			case <-ctx.Done():
+				startErr = ctx.Err()
+				return
+			}
+			// #nosec G204,G702 -- fixed test binary and helper selector.
+			cmd := exec.CommandContext(
+				context.Background(),
+				os.Args[0],
+				"-test.run=TestManagerHelperProcess",
+			)
+			cmd.Env = append(os.Environ(), "JMW_RUNMANAGER_HELPER=sleep")
+			run, startErr = executor.Start(cmd, handle, executor.Config{
+				Timeout: time.Minute,
+				Grace:   10 * time.Millisecond,
+			})
+			if startErr == nil {
+				startErr = manager.Start(run)
+			}
+		})
+		started <- errors.Join(gateErr, startErr)
+	}()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("start did not enter launch gate")
+	}
+	done := make(chan struct{})
+	go func() {
+		manager.Shutdown(ctx)
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Error("Shutdown returned while a process start held the launch gate")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(proceed)
+	select {
+	case startErr := <-started:
+		if startErr != nil {
+			t.Fatalf("gated process start: %v", startErr)
+		}
+		defer stop(t, run)
+	case <-ctx.Done():
+		t.Fatal("gated process start did not finish")
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("Shutdown did not stop gated process start")
+	}
+	assertShutdownRun(t, store, manager, handle.Meta.RunID)
+	waitFor(t, func() bool { return finished.Load() == 1 }, "one completion callback")
+}
+
+func TestManagerShutdownStopsLiveRunWhileLaunchGateBlocked(t *testing.T) {
+	store := newStore(t)
+	manager := New(nil, 0)
+	run, runID := startHelper(t, store, "sleep")
+	defer stop(t, run)
+	if err := manager.Start(run); err != nil {
+		t.Fatal(err)
+	}
+	launchCtx, cancelLaunch := context.WithCancelCause(context.Background())
+	defer cancelLaunch(nil)
+	const launchID = "blocked-start"
+	if err := manager.Reserve(launchID, cancelLaunch); err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	started := make(chan error, 1)
+	go func() {
+		started <- manager.WithLaunchGate(func() {
+			close(entered)
+			<-release
+			manager.Release(launchID)
+		})
+	}()
+	defer func() {
+		close(release)
+		if err := <-started; err != nil {
+			t.Error(err)
+		}
+	}()
+	<-entered
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		manager.Shutdown(ctx)
+		close(done)
+	}()
+	select {
+	case <-run.Done():
+	case <-ctx.Done():
+		t.Fatal("Shutdown did not stop live run while launch gate was blocked")
+	}
+	waitFor(t, func() bool {
+		_, live := manager.Get(runID)
+		return !live
+	}, "stopped live run released")
+	assertShutdownRun(t, store, manager, runID)
+	select {
+	case <-launchCtx.Done():
+		if !errors.Is(context.Cause(launchCtx), ErrServerShutdown) {
+			t.Fatalf("launch cause = %v, want server shutdown", context.Cause(launchCtx))
+		}
+	case <-ctx.Done():
+		t.Fatal("Shutdown did not cancel blocked launch")
+	}
+	select {
+	case <-done:
+		if ctx.Err() == nil {
+			t.Fatal("Shutdown returned before context expired with launch gate blocked")
+		}
+	case <-ctx.Done():
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Shutdown did not return at context expiry with launch gate blocked")
+	}
+}
+
+func TestManagerShutdownReturnsWhenReservationUnresolved(t *testing.T) {
+	manager := New(nil, 0)
+	launchCtx, cancelLaunch := context.WithCancelCause(context.Background())
+	defer cancelLaunch(nil)
+	if err := manager.Reserve("unresolved", cancelLaunch); err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Release("unresolved")
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		manager.Shutdown(ctx)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Shutdown did not return with an unresolved reservation after context expiry")
+	}
+	if ctx.Err() == nil {
+		t.Fatal("Shutdown returned before context expiry with an unresolved reservation")
+	}
+	if cause := context.Cause(launchCtx); !errors.Is(cause, ErrServerShutdown) {
+		t.Fatalf("unresolved launch cause = %v, want server shutdown", cause)
 	}
 }
 

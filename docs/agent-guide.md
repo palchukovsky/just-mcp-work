@@ -595,6 +595,9 @@ same task with any arguments. Both report `runs`, `measured_runs`, `last`,
   `spawn_error` and a message naming the deadline.
 - One server owns at most 32 concurrent runs, including runs still launching;
   further starts are rejected.
+- Shutdown begins when the client disconnects or the server receives an interrupt
+  or termination signal. Runs still launching end `cancelled` with a message naming
+  `server shutdown`. The server refuses new runs once shutdown has begun.
 - `stop_run` works only for runs this server process started. A run owned by
   another process reports its `owner_pid` and is left alone. It also stops a
   run still launching, which ends `cancelled`.

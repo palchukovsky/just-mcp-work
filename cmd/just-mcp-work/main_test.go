@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -806,7 +807,11 @@ func TestServeDisablesShellToolsFromWorkspacePolicy(t *testing.T) {
 	// overrides it.
 	t.Setenv("JMW_SHELL_POLICY", "enabled")
 	ctx, session, finish := startServeMCP(t, root, "")
-	defer finish()
+	defer func() {
+		if diagnostics, err := finish(); err != nil {
+			t.Fatalf("serve helper failed: %v: %s", err, diagnostics)
+		}
+	}()
 	listed, err := session.ListTools(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -838,13 +843,18 @@ func TestServeDisablesShellToolsFromWorkspacePolicy(t *testing.T) {
 func runServeMCP(t *testing.T, root, ai string) (string, string) {
 	t.Helper()
 	_, session, finish := startServeMCP(t, root, ai)
-	return session.InitializeResult().Instructions, finish()
+	diagnostics, err := finish()
+	if err != nil {
+		t.Fatalf("serve helper failed: %v: %s", err, diagnostics)
+	}
+	return session.InitializeResult().Instructions, diagnostics
 }
 
 func startServeMCP(
 	t *testing.T,
 	root, ai string,
-) (context.Context, *mcp.ClientSession, func() string) {
+	signal ...os.Signal,
+) (context.Context, *mcp.ClientSession, func() (string, error)) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	t.Cleanup(cancel)
@@ -886,17 +896,105 @@ func startServeMCP(
 	if err != nil {
 		t.Fatal(err)
 	}
-	finish := func() string {
+	finish := func() (string, error) {
 		defer cancel()
-		if err := stdin.Close(); err != nil {
-			t.Fatal(err)
+		if len(signal) > 0 {
+			if err := command.Process.Signal(signal[0]); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if err := stdin.Close(); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if err := command.Wait(); err != nil {
-			t.Fatalf("serve helper failed: %v: %s", err, stderr.String())
-		}
-		return stderr.String()
+		err := command.Wait()
+		return stderr.String(), err
 	}
 	return ctx, session, finish
+}
+
+//nolint:gocyclo // Both shutdown triggers share the process and ledger assertions.
+func TestServeShutdownCancelsLaunchingTask(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the blocking just fixture requires a POSIX shell and SIGTERM")
+	}
+	for _, trigger := range []string{"disconnect", "signal"} {
+		t.Run(trigger, func(t *testing.T) {
+			root := t.TempDir()
+			initializeWorkspaceMode(t, root, false)
+			if err := os.WriteFile(filepath.Join(root, "justfile"), []byte("blocked:\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			bin := t.TempDir()
+			const script = `#!/bin/sh
+case "$1" in
+--version) printf 'just 1.40.0\n' ;;
+-f) [ "$3" = '--dump' ] || exit 1
+    : > "$JMW_TEST_JUST_ENTERED"
+    exec sleep 60 ;;
+*) exit 1 ;;
+esac
+`
+			// #nosec G306 -- the executable fixture is writable only by its owner.
+			if err := os.WriteFile(filepath.Join(bin, "just"), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			entered := filepath.Join(bin, "entered")
+			t.Setenv("JMW_TEST_JUST_ENTERED", entered)
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			var signal []os.Signal
+			if trigger == "signal" {
+				signal = []os.Signal{syscall.SIGTERM}
+			}
+			ctx, session, finish := startServeMCP(t, root, "", signal...)
+			called := make(chan string, 1)
+			go func() {
+				// The transport may close before the cancelled launch can send its reply.
+				result, callErr := session.CallTool(ctx, &mcp.CallToolParams{
+					Name: "start_task",
+					Arguments: map[string]any{
+						"project_path": ".",
+						"task_id":      "just:blocked",
+					},
+				})
+				called <- fmt.Sprintf("start_task = %#v, %v", result, callErr)
+			}()
+			for {
+				_, err := os.Stat(entered)
+				if err == nil {
+					break
+				}
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+				select {
+				case result := <-called:
+					t.Fatalf("start_task returned before blocking just discovery: %s", result)
+				case <-ctx.Done():
+					t.Fatal("launch did not enter blocking just discovery")
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+			store, err := runstore.NewForWorktree(root, root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			page, err := store.ListRecent(2)
+			if err != nil || len(page.Runs) != 1 ||
+				page.Runs[0].Meta.Status != runstore.StatusRunning {
+				t.Fatalf("launch ledger = %#v, %v, want one pending run", page, err)
+			}
+			diagnostics, err := finish()
+			if err != nil {
+				t.Fatalf("serve helper failed: %v: %s", err, diagnostics)
+			}
+			meta, err := store.Get(page.Runs[0].Meta.RunID)
+			if err != nil || meta.Status != runstore.StatusCancelled ||
+				!strings.Contains(meta.Error, "server shutdown") {
+				t.Fatalf("shutdown launch ledger = %#v, %v, want cancelled by server shutdown", meta, err)
+			}
+		})
+	}
 }
 
 func TestServeContinuesWhenStartupFailureRemovalFails(t *testing.T) {

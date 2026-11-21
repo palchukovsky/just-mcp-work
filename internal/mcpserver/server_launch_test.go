@@ -152,6 +152,83 @@ func (r *launchBlockingRunner) BuildCommand(
 	return nil, fmt.Errorf("build command: %w", ctx.Err())
 }
 
+func TestTaskLaunchAfterShutdownIsRejected(t *testing.T) {
+	server := newRunnerTestServer(t, t.TempDir(), handlerRunner{})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	server.manager.Shutdown(ctx)
+	run, _, receipt := server.startTaskRun(ctx, runTaskInput{
+		ProjectPath: ".",
+		TaskID:      "fake:echo",
+	})
+	if run != nil {
+		defer func() {
+			if err := run.Stop(); err != nil {
+				t.Errorf("stop unexpectedly started run: %v", err)
+			}
+		}()
+	}
+	if run != nil || receipt.Status != runstore.StatusSpawnError ||
+		!strings.Contains(receipt.Message, "server is shutting down") {
+		t.Fatalf("launch after shutdown = %#v, want spawn_error naming shutdown", receipt)
+	}
+	meta, err := server.store.Get(receipt.RunID)
+	if err != nil || meta.Status != runstore.StatusSpawnError || meta.PID != 0 {
+		t.Fatalf("rejected launch ledger = %#v, %v, want spawn_error without process", meta, err)
+	}
+}
+
+func TestStartProcessAfterShutdownIsCancelled(t *testing.T) {
+	server := newRunnerTestServer(t, t.TempDir(), handlerRunner{})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	handle, err := server.store.Begin(runstore.Meta{TaskID: "fake:echo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, cancelLaunch := context.WithCancelCause(ctx)
+	defer cancelLaunch(nil)
+	if reserveErr := server.manager.Reserve(handle.Meta.RunID, cancelLaunch); reserveErr != nil {
+		t.Fatal(reserveErr)
+	}
+	defer server.manager.Release(handle.Meta.RunID)
+	// Expiry lets shutdown return while this launch is still in its last start window.
+	expired, expire := context.WithCancel(ctx)
+	expire()
+	server.manager.Shutdown(expired)
+	cmd, err := (handlerRunner{}).BuildCommand(
+		ctx,
+		handle.WorktreeRoot(),
+		runner.Task{ID: "fake:echo"},
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, _, receipt := server.startRun(handle, cmd, executor.Config{}, nil, nil, nil)
+	if run != nil {
+		defer func() {
+			if stopErr := run.Stop(); stopErr != nil {
+				t.Errorf("stop unexpectedly started process: %v", stopErr)
+			}
+		}()
+	}
+	const message = "start process: server shutdown"
+	if run != nil || cmd.Process != nil ||
+		receipt.Status != runstore.StatusCancelled || receipt.Message != message {
+		t.Fatalf("start after shutdown = %#v, want cancelled without process", receipt)
+	}
+	assertCancelledLaunchLedger(t, server, receipt)
+}
+
+func assertCancelledLaunchLedger(t *testing.T, server *Server, receipt runTaskOutput) {
+	t.Helper()
+	meta, err := server.store.Get(receipt.RunID)
+	if err != nil || meta.Status != runstore.StatusCancelled || meta.Error != receipt.Message {
+		t.Fatalf("cancelled process ledger = %#v, %v, want receipt cancellation", meta, err)
+	}
+}
+
 func TestLaunchCancelledAfterCommandConstruction(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
@@ -252,7 +329,7 @@ func TestLaunchSuccessfulBuildAfterRediscoveryDeadline(t *testing.T) {
 //nolint:gocyclo // Each step and cancellation source shares the same ledger assertions.
 func TestLaunchCancellation(t *testing.T) {
 	for _, step := range []string{"rediscovery", "project discovery", "runner version"} {
-		for _, source := range []string{"stop_run", "client"} {
+		for _, source := range []string{"stop_run", "client", "shutdown"} {
 			t.Run(step+"/"+source, func(t *testing.T) {
 				r := &launchBlockingRunner{
 					entered:   make(chan struct{}),
@@ -278,7 +355,9 @@ func TestLaunchCancellation(t *testing.T) {
 					t.Fatal("launch did not enter blocked step")
 				}
 				reason := "client disconnected"
-				if source == "stop_run" {
+				shutdownDone := make(chan struct{})
+				switch source {
+				case "stop_run":
 					_, listed, err := server.listRuns(ctx, nil, listRunsInput{})
 					if err != nil || len(listed.Runs) != 1 {
 						t.Fatalf("launching runs = %#v, %v", listed, err)
@@ -289,8 +368,14 @@ func TestLaunchCancellation(t *testing.T) {
 						stopped.AlreadyFinished {
 						t.Fatalf("stop launching run = %#v, %v, want cancelled", stopped, err)
 					}
-				} else {
+				case "client":
 					cancelLaunch(errors.New(reason))
+				case "shutdown":
+					reason = "server shutdown"
+					go func() {
+						server.manager.Shutdown(ctx)
+						close(shutdownDone)
+					}()
 				}
 				select {
 				case receipt := <-receipts:
@@ -300,11 +385,19 @@ func TestLaunchCancellation(t *testing.T) {
 						t.Fatalf("launch cancellation = %#v, want cancelled naming step and cause", receipt)
 					}
 					meta, err := server.store.Get(receipt.RunID)
-					if err != nil || meta.Status != runstore.StatusCancelled {
+					if err != nil || meta.Status != runstore.StatusCancelled ||
+						!strings.Contains(meta.Error, reason) {
 						t.Fatalf("cancelled ledger = %#v, %v", meta, err)
 					}
 				case <-ctx.Done():
 					t.Fatal("launch did not resolve cancellation")
+				}
+				if source == "shutdown" {
+					select {
+					case <-shutdownDone:
+					case <-ctx.Done():
+						t.Fatal("shutdown did not finish after launch cancellation")
+					}
 				}
 			})
 		}

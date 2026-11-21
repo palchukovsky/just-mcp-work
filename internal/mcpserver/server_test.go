@@ -42,6 +42,76 @@ import (
 	"github.com/palchukovsky/just-mcp-work/internal/writescope"
 )
 
+func TestIsClientCloseError(t *testing.T) {
+	closingError := fmt.Errorf(
+		"%w: EOF",
+		&jsonrpc.Error{
+			Code:    -32004,
+			Message: "server is closing",
+		},
+	)
+	for _, tc := range []struct {
+		err  error
+		name string
+		eof  bool
+		want bool
+	}{
+		{name: "EOF and closing error", eof: true, err: closingError, want: true},
+		{name: "EOF and transport failure", eof: true, err: errors.New("write failed")},
+		{name: "EOF and another code", eof: true, err: &jsonrpc.Error{Code: -32603}},
+		{name: "closing error without EOF", err: closingError},
+		{name: "EOF and unexpected EOF", eof: true, err: io.ErrUnexpectedEOF},
+		{name: "EOF without error", eof: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isClientCloseError(tc.eof, tc.err); got != tc.want {
+				t.Fatalf("isClientCloseError(%t, %v) = %t, want %t", tc.eof, tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRunWaitsForShutdownOnServerCreationError(t *testing.T) {
+	for _, resolve := range []bool{true, false} {
+		t.Run(fmt.Sprintf("resolve=%t", resolve), func(t *testing.T) {
+			server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
+			server.config.Shell = "invalid"
+			server.config.Grace = time.Millisecond
+			cancelled := make(chan struct{})
+			const runID = "pending-launch"
+			if err := server.manager.Reserve(runID, func(error) { close(cancelled) }); err != nil {
+				t.Fatal(err)
+			}
+			defer server.manager.Release(runID)
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			returned := make(chan error, 1)
+			go func() { returned <- server.Run(ctx) }()
+			select {
+			case <-cancelled:
+			case <-ctx.Done():
+				t.Fatal("Run did not begin shutdown on server creation error")
+			}
+			select {
+			case err := <-returned:
+				t.Fatalf("Run returned before shutdown completed: %v", err)
+			case <-time.After(50 * time.Millisecond):
+			}
+			if resolve {
+				server.manager.Release(runID)
+			}
+			select {
+			case err := <-returned:
+				if err == nil || !strings.Contains(err.Error(), "generate server instructions") {
+					t.Fatalf("Run error = %v, want server creation error", err)
+				}
+			case <-ctx.Done():
+				t.Fatal("Run did not return after shutdown completed or its budget expired")
+			}
+		})
+	}
+}
+
 // TestRunShellCommandDescriptionNamesItsAlternatives keeps the tool description
 // pointing at the cheaper and the fuller option, so the agent can tell when this
 // escape hatch is not the right tool.

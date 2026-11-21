@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -202,21 +203,77 @@ func shutdownBudget(grace time.Duration) time.Duration {
 func (s *Server) Run(ctx context.Context) error {
 	s.updates.Start(ctx)
 	defer s.updates.Close()
+	var once sync.Once
+	done := make(chan struct{})
+	begin := func() {
+		once.Do(func() {
+			go func() {
+				defer close(done)
+				shutdownCtx, cancel := context.WithTimeout(
+					context.Background(),
+					shutdownBudget(s.config.Grace),
+				)
+				defer cancel()
+				s.manager.Shutdown(shutdownCtx)
+			}()
+		})
+	}
+	stop := context.AfterFunc(ctx, begin)
+	defer stop()
 	defer func() {
-		shutdownCtx, cancel := context.WithTimeout(
-			context.Background(),
-			shutdownBudget(s.config.Grace),
-		)
-		defer cancel()
-		s.manager.Shutdown(shutdownCtx)
+		begin()
+		<-done
 	}()
 	server, err := s.newMCPServer()
 	if err != nil {
 		return err
 	}
-	if err = server.Run(ctx, &mcp.StdioTransport{}); err != nil {
+	var stdinEOF atomic.Bool
+	transport := &mcp.IOTransport{
+		Reader: shutdownReader{ReadCloser: os.Stdin, begin: begin, eof: &stdinEOF},
+		Writer: nopCloserWriter{Writer: os.Stdout},
+	}
+	if err = server.Run(ctx, transport); err != nil {
+		if isClientCloseError(stdinEOF.Load(), err) {
+			s.config.Logger.Info("session ended after the client closed its input", "error", err)
+			return nil
+		}
 		return fmt.Errorf("run MCP transport: %w", err)
 	}
+	return nil
+}
+
+func isClientCloseError(stdinEOF bool, err error) bool {
+	// go-sdk v1.6.1 uses this code for jsonrpc2.ErrServerClosing.
+	const serverClosingCode = -32004
+	var wireError *jsonrpc.Error
+	return stdinEOF && errors.As(err, &wireError) && wireError.Code == serverClosingCode
+}
+
+// Wrap the reader because the SDK connection carries unexported hooks.
+type shutdownReader struct {
+	io.ReadCloser
+	begin func()
+	eof   *atomic.Bool
+}
+
+func (r shutdownReader) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	if errors.Is(err, io.EOF) {
+		r.eof.Store(true)
+	}
+	if err != nil {
+		r.begin()
+	}
+	//nolint:wrapcheck // The SDK must receive the original read error unchanged.
+	return n, err
+}
+
+type nopCloserWriter struct {
+	io.Writer
+}
+
+func (nopCloserWriter) Close() error {
 	return nil
 }
 
@@ -1531,11 +1588,17 @@ func (s *Server) startRun(
 			return nil, stats, receiptForHandle(handle, s.reject(handle, err))
 		}
 	}
-	run, startErr := executor.Start(
-		cmd,
-		handle,
-		config,
-	)
+	var run *executor.Run
+	var startErr, manageErr error
+	if err := s.manager.WithLaunchGate(func() {
+		run, startErr = executor.Start(cmd, handle, config)
+		if run != nil {
+			manageErr = s.manager.Start(run)
+		}
+	}); err != nil {
+		reason := fmt.Errorf("start process: %w", err)
+		return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
+	}
 	if run == nil {
 		return nil, stats, runTaskOutput{
 			runDetails: receiptDetails(handle.WorktreeRoot(), handle.Meta.AIProfile, nil),
@@ -1543,7 +1606,7 @@ func (s *Server) startRun(
 		}
 	}
 	if startErr != nil {
-		if manageErr := s.manager.Start(run); manageErr != nil {
+		if manageErr != nil {
 			s.config.Logger.Warn("track failed task run failed", "error", manageErr)
 		}
 		s.config.Logger.Error(
@@ -1555,12 +1618,12 @@ func (s *Server) startRun(
 		)
 		return nil, stats, receiptForHandle(handle, run.Snapshot())
 	}
-	if err := s.manager.Start(run); err != nil {
-		if stopErr := run.StopWithReason(err.Error()); stopErr != nil {
+	if manageErr != nil {
+		if stopErr := run.StopWithReason(manageErr.Error()); stopErr != nil {
 			s.config.Logger.Warn("reject excess asynchronous run failed", "error", stopErr)
 		}
 		result := run.Snapshot()
-		result.Message = err.Error()
+		result.Message = manageErr.Error()
 		return nil, stats, receiptForHandle(handle, result)
 	}
 	return run, stats, runTaskOutput{}

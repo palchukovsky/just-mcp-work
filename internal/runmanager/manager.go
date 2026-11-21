@@ -19,6 +19,9 @@ import (
 // synchronous runs too, because a synchronous run can still be promoted.
 const MaxConcurrentRuns = 32
 
+// ErrServerShutdown is the cancellation cause for launches and runs stopped by shutdown.
+var ErrServerShutdown = errors.New("server shutdown")
+
 // Manager tracks live runs by their durable run IDs.
 //
 //nolint:govet // The mutex deliberately protects the adjacent run map.
@@ -26,11 +29,13 @@ type Manager struct {
 	onFinish func()
 	maxRuns  int
 
-	mu       sync.Mutex
-	runs     map[string]*executor.Run
-	reserved map[string]launchReservation
-	terminal map[string]*executor.Run
-	repairMu sync.Mutex
+	mu         sync.Mutex
+	closing    bool
+	runs       map[string]*executor.Run
+	reserved   map[string]launchReservation
+	terminal   map[string]*executor.Run
+	repairMu   sync.Mutex
+	launchGate sync.RWMutex
 }
 
 type launchReservation struct {
@@ -61,6 +66,9 @@ func (m *Manager) Reserve(runID string, cancel context.CancelCauseFunc) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.closing {
+		return fmt.Errorf("server is shutting down: %w", ErrServerShutdown)
+	}
 	if _, exists := m.runs[runID]; exists {
 		return fmt.Errorf("run %q is already managed", runID)
 	}
@@ -232,27 +240,66 @@ func (m *Manager) RepairTerminals() (int, error) {
 	return repaired, repairErr
 }
 
-// Shutdown terminates all locally owned runs or returns when ctx expires.
+// WithLaunchGate ensures every process started by start is registered before Shutdown
+// finishes waiting for starts, or is never started. Register it before start returns.
+// The start must hold a Reserve reservation until it registers or releases; Shutdown
+// returns immediately when there are no reservations or runs.
+func (m *Manager) WithLaunchGate(start func()) error {
+	m.launchGate.RLock()
+	defer m.launchGate.RUnlock()
+	m.mu.Lock()
+	closing := m.closing
+	m.mu.Unlock()
+	if closing {
+		return ErrServerShutdown
+	}
+	start()
+	return nil
+}
+
+// Shutdown cancels launches and terminates locally owned runs, or returns when ctx expires.
 func (m *Manager) Shutdown(ctx context.Context) {
 	m.mu.Lock()
+	m.closing = true
+	resolved := make([]<-chan struct{}, 0, len(m.reserved))
+	for _, reservation := range m.reserved {
+		reservation.cancel(ErrServerShutdown)
+		resolved = append(resolved, reservation.resolved)
+	}
 	runs := make(map[string]*executor.Run, len(m.runs))
 	maps.Copy(runs, m.runs)
 	m.mu.Unlock()
-	if len(runs) == 0 {
+	if len(runs) == 0 && len(resolved) == 0 {
 		return
 	}
 	done := make(chan struct{})
 	go func() {
 		var wait sync.WaitGroup
-		wait.Add(len(runs))
-		for runID, run := range runs {
+		stop := func(runID string, run *executor.Run) {
+			wait.Add(1)
 			go func(runID string, run *executor.Run) {
 				defer wait.Done()
 				//nolint:errcheck // Shutdown is best-effort; the ledger error is already recorded.
 				// nosemgrep: discarded-error
-				_ = run.StopWithReason("server shutdown")
+				_ = run.StopWithReason(ErrServerShutdown.Error())
 				m.releaseFinishedRun(runID, run)
 			}(runID, run)
+		}
+		for runID, run := range runs {
+			stop(runID, run)
+		}
+		m.launchGate.Lock()
+		//nolint:staticcheck // This barrier waits for admitted starts to register their runs.
+		m.launchGate.Unlock()
+		m.mu.Lock()
+		for runID, run := range m.runs {
+			if _, stopped := runs[runID]; !stopped {
+				stop(runID, run)
+			}
+		}
+		m.mu.Unlock()
+		for _, resolution := range resolved {
+			<-resolution
 		}
 		wait.Wait()
 		close(done)
