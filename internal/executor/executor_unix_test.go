@@ -73,6 +73,57 @@ func TestProcessGroupGoneAcceptsRecycledGroupNumber(t *testing.T) {
 	}
 }
 
+func TestStopReturnsWhenProcessGroupExitsOnSIGTERM(t *testing.T) {
+	const grace = 10 * time.Second
+	if elapsed := stopHelperProcess(t, "sleep", grace); elapsed >= grace/2 {
+		t.Fatalf("stop took %s, want less than %s after SIGTERM", elapsed, grace/2)
+	}
+}
+
+func TestStopWaitsForGraceBeforeSIGKILL(t *testing.T) {
+	const grace = time.Second
+	if elapsed := stopHelperProcess(t, "child", grace); elapsed < grace {
+		t.Fatalf("stop took %s, want at least %s before SIGKILL", elapsed, grace)
+	}
+}
+
+func stopHelperProcess(t *testing.T, mode string, grace time.Duration) time.Duration {
+	t.Helper()
+	root := t.TempDir()
+	store, err := runstore.NewForWorktree(root, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := store.Begin(runstore.Meta{TaskID: "test:stop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pidFile := filepath.Join(root, "helper.pid")
+	run, err := Start(helperCommand(mode, pidFile), handle, Config{Timeout: time.Minute, Grace: grace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cancelAfterFileExists(ready, cancel, pidFile)
+	_, readyErr := os.Stat(pidFile)
+
+	started := time.Now()
+	stopErr := run.StopWithReason("stopped by test")
+	elapsed := time.Since(started)
+	if readyErr != nil {
+		t.Fatalf("helper did not publish its PID: %v", readyErr)
+	}
+	if stopErr != nil {
+		t.Fatal(stopErr)
+	}
+	if status := run.Snapshot().Status; status != runstore.StatusCancelled {
+		t.Fatalf("final status = %s, want %s", status, runstore.StatusCancelled)
+	}
+	requireChildGone(t, pidFile)
+	return elapsed
+}
+
 func executeTree(ctx context.Context, t *testing.T, pidFile string, timeout time.Duration) Result {
 	t.Helper()
 	root := t.TempDir()

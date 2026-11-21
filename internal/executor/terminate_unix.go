@@ -27,30 +27,48 @@ func terminate(cmd *exec.Cmd, grace time.Duration, killTree func() error) error 
 	if killTree != nil {
 		return killTree()
 	}
-	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM); err != nil {
+	pgid := cmd.Process.Pid
+	if err := syscall.Kill(-pgid, syscall.SIGTERM); err != nil {
 		if processGroupGone(err) {
 			return nil
 		}
 		return fmt.Errorf("send SIGTERM to process group: %w", err)
 	}
-	time.Sleep(grace)
-	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
+	gone, probeErr := waitProcessGroupGone(pgid, grace)
+	if probeErr != nil {
+		return fmt.Errorf("probe process group after SIGTERM: %w", probeErr)
+	}
+	if gone {
+		return nil
+	}
+	if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil {
 		if processGroupGone(err) {
 			return nil
 		}
 		return fmt.Errorf("send SIGKILL to process group: %w", err)
 	}
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		if err := syscall.Kill(-cmd.Process.Pid, 0); err != nil {
-			if processGroupGone(err) {
-				return nil
-			}
-			return fmt.Errorf("probe process group after SIGKILL: %w", err)
-		}
-		time.Sleep(10 * time.Millisecond)
+	gone, probeErr = waitProcessGroupGone(pgid, time.Second)
+	if probeErr != nil {
+		return fmt.Errorf("probe process group after SIGKILL: %w", probeErr)
 	}
-	return fmt.Errorf("process group did not exit after SIGKILL")
+	if !gone {
+		return fmt.Errorf("process group did not exit after SIGKILL")
+	}
+	return nil
+}
+
+func waitProcessGroupGone(pgid int, limit time.Duration) (bool, error) {
+	deadline := time.Now().Add(limit)
+	for time.Now().Before(deadline) {
+		if err := syscall.Kill(-pgid, 0); err != nil {
+			if processGroupGone(err) {
+				return true, nil
+			}
+			return false, err //nolint:wrapcheck // The caller adds the signal-specific context.
+		}
+		time.Sleep(min(10*time.Millisecond, time.Until(deadline)))
+	}
+	return false, nil
 }
 
 // processGroupGone reports whether a signal or probe failure means the group

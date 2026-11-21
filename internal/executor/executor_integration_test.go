@@ -144,6 +144,7 @@ func TestExecutorHelperProcess(_ *testing.T) {
 	_, _ = os.Stdout.WriteString("stdout\n")
 	//nolint:errcheck // The helper exits immediately when test output is unavailable.
 	_, _ = os.Stderr.WriteString("stderr\n")
+	pid := os.Getpid()
 	switch mode {
 	case "success":
 		return
@@ -155,26 +156,26 @@ func TestExecutorHelperProcess(_ *testing.T) {
 			os.Exit(2)
 		}
 		return
+	case "sleep":
 	case "child":
 		configureHelperChild()
-		for {
-			time.Sleep(time.Hour)
-		}
 	case "tree":
 		child := helperCommand("child", "")
 		if err := child.Start(); err != nil {
 			os.Exit(2)
 		}
-		if path := os.Getenv("JMW_EXECUTOR_CHILD_PID"); path != "" {
-			if err := writeHelperPID(path, child.Process.Pid); err != nil {
-				os.Exit(2)
-			}
-		}
-		for {
-			time.Sleep(time.Hour)
+		pid = child.Process.Pid
+	default:
+		os.Exit(3)
+	}
+	if path := os.Getenv("JMW_EXECUTOR_CHILD_PID"); path != "" {
+		if err := writeHelperPID(path, pid); err != nil {
+			os.Exit(2)
 		}
 	}
-	os.Exit(3)
+	for {
+		time.Sleep(time.Hour)
+	}
 }
 
 func helperCommand(mode, pidPath string) *exec.Cmd {
@@ -184,10 +185,11 @@ func helperCommand(mode, pidPath string) *exec.Cmd {
 		os.Args[0],
 		"-test.run=TestExecutorHelperProcess",
 	)
-	cmd.Env = append(os.Environ(), "JMW_EXECUTOR_HELPER="+mode)
-	if pidPath != "" {
-		cmd.Env = append(cmd.Env, "JMW_EXECUTOR_CHILD_PID="+pidPath)
-	}
+	cmd.Env = append(
+		os.Environ(),
+		"JMW_EXECUTOR_HELPER="+mode,
+		"JMW_EXECUTOR_CHILD_PID="+pidPath,
+	)
 	return cmd
 }
 
