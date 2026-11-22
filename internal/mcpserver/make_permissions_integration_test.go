@@ -164,36 +164,17 @@ func TestMissingMakeBinaryAtMCPBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := listedTaskIDs(listed.Tasks), []string{"make:hello"}; !slices.Equal(got, want) {
-		t.Fatalf("listed missing-tool IDs = %v, want %v", got, want)
+	if got := listedTaskIDs(listed.Tasks); len(got) != 0 {
+		t.Fatalf("listed missing-tool IDs = %v, want none", got)
 	}
 	if len(listed.Errors) != 0 ||
 		!strings.Contains(listed.Warnings["make"], runner.ErrToolUnavailable.Error()) ||
 		!strings.Contains(listed.Warnings["make"], binary) {
 		t.Fatalf("missing tool errors = %v, warnings = %v", listed.Errors, listed.Warnings)
 	}
-	for _, operation := range []string{"run_task", "start_task"} {
-		t.Run(operation, func(t *testing.T) {
-			var result runTaskOutput
-			var err error
-			if operation == "run_task" {
-				wait := int64(-1)
-				_, result, err = server.runTask(ctx, nil, runTaskInput{
-					ProjectPath: ".", TaskID: "make:hello", MaxWaitMS: &wait,
-				})
-			} else {
-				_, result, err = server.startTask(ctx, nil, startTaskInput{
-					ProjectPath: ".", TaskID: "make:hello",
-				})
-			}
-			assertMakePermissionRejected(
-				t, store, root, result, err, runner.ErrToolUnavailable.Error(),
-			)
-			if !strings.Contains(result.Message, binary) ||
-				strings.Contains(result.Message, "unknown task_id") {
-				t.Fatalf("%s = %#v, %v, want missing tool rejection", operation, result, err)
-			}
-		})
+	assertMissingTaskLaunchRefused(t, server, store, "make", "make:hello", listed.Warnings["make"])
+	if _, err := os.Stat(filepath.Join(root, "hello-marker")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("rejected invocation created hello-marker: %v", err)
 	}
 }
 
@@ -201,6 +182,24 @@ func assertMakePermissionRejected(
 	t *testing.T,
 	store *runstore.Store,
 	root string,
+	rejected runTaskOutput,
+	callErr error,
+	message string,
+) {
+	t.Helper()
+	assertTaskLaunchRejected(t, store, rejected, callErr, message)
+	for _, marker := range []string{
+		"hello-marker", "extra-marker", "value-marker", "order-marker",
+	} {
+		if _, err := os.Stat(filepath.Join(root, marker)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("rejected invocation created %s: %v", marker, err)
+		}
+	}
+}
+
+func assertTaskLaunchRejected(
+	t *testing.T,
+	store *runstore.Store,
 	rejected runTaskOutput,
 	callErr error,
 	message string,
@@ -217,12 +216,5 @@ func assertMakePermissionRejected(
 	if meta.Status != runstore.StatusSpawnError || meta.PID != 0 ||
 		meta.RunnerVersion != "" || meta.EndedAt.IsZero() {
 		t.Fatalf("rejection started a process or lacks terminal metadata: %#v", meta)
-	}
-	for _, marker := range []string{
-		"hello-marker", "extra-marker", "value-marker", "order-marker",
-	} {
-		if _, err := os.Stat(filepath.Join(root, marker)); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("rejected invocation created %s: %v", marker, err)
-		}
 	}
 }

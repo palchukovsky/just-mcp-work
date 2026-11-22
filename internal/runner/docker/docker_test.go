@@ -40,6 +40,20 @@ func TestCommandSurvivesCancellation(t *testing.T) {
 	})
 }
 
+func TestBuildCommandRefusesMissingDockerBinary(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, dockerfileName), []byte("FROM scratch\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	task := listedDockerTask(t, newTestRunner(), dir, dockerBuildTaskID)
+	binary := filepath.Join(dir, "missing-docker")
+	cmd, err := New(binary).BuildCommand(t.Context(), dir, task, nil)
+	if cmd != nil || !errors.Is(err, runner.ErrToolUnavailable) ||
+		!strings.Contains(err.Error(), binary) {
+		t.Fatalf("BuildCommand = %v, %v, want no command and unavailable tool %q", cmd, err, binary)
+	}
+}
+
 // newTestRunner returns a runner whose Docker binary always resolves, so file
 // discovery is tested without depending on the host installation.
 func newTestRunner() *Runner {
@@ -1511,6 +1525,7 @@ func TestDockerValidationAndComposeUpDoNotDiscover(t *testing.T) {
 	if commands != 0 {
 		t.Fatal("input validation constructed a process")
 	}
+	r.lookPath = testLookPath
 	for _, task := range tasks {
 		if task.ID == composeUpTaskID || task.ID == composeServiceID+"web" {
 			if _, err := r.BuildCommand(context.Background(), dir, task, nil); err != nil {

@@ -128,7 +128,6 @@ func newRunner(binary string, mode runner.Mode, table runner.TaskTable[dockerCom
 		mode:           mode,
 		table:          table,
 		commandContext: exec.CommandContext,
-		lookPath:       exec.LookPath,
 	}
 }
 
@@ -362,19 +361,11 @@ func (*Runner) Detect(projectDir string) (bool, error) {
 // The failure is marked as a missing tool, not as a broken project: a checkout
 // that carries a Dockerfile is common on hosts without Docker.
 func (r *Runner) checkInstalled() error {
-	lookPath := r.lookPath
-	if lookPath == nil {
-		lookPath = exec.LookPath
+	if r.lookPath == nil {
+		return runner.LookupTool(r.binary) //nolint:wrapcheck // Keep the tool diagnostic.
 	}
-	if _, err := lookPath(r.binary); err != nil {
-		// The marker already names the binary it failed to find, so the wrapper
-		// names the step instead of repeating "find the binary".
-		return fmt.Errorf(
-			"check the Docker installation: %w",
-			runner.MarkMissingTool(r.binary, err),
-		)
-	}
-	return nil
+	_, err := r.lookPath(r.binary)
+	return runner.MarkMissingTool(r.binary, err) //nolint:wrapcheck // Keep the tool diagnostic.
 }
 
 // ListTasks discovers Dockerfile builds and Docker Compose lifecycle tasks. An
@@ -440,6 +431,9 @@ func (r *Runner) BuildCommand(
 ) (*exec.Cmd, error) {
 	spec, service, err := r.commandSpec(task, args)
 	if err != nil {
+		return nil, err
+	}
+	if err := r.checkInstalled(); err != nil {
 		return nil, err
 	}
 	values := map[string][]string{"<args>": args}

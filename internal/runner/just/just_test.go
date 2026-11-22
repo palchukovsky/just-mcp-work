@@ -663,17 +663,21 @@ required value:
 func TestMissingJustBinaryIsToolUnavailable(t *testing.T) {
 	dir := t.TempDir()
 	writeJustfile(t, dir, "public:\n    @echo public\n")
-	r := resolvedJustRunner(t, runner.ModeSafe, filepath.Join(dir, "missing-just"))
-	if _, err := r.ListTasks(context.Background(), dir); !errors.Is(err, runner.ErrToolUnavailable) {
-		t.Fatalf("ListTasks = %v, want unavailable tool", err)
+	binary := filepath.Join(dir, "missing-just")
+	r := resolvedJustRunner(t, runner.ModeSafe, binary)
+	tasks, err := r.ListTasks(t.Context(), dir)
+	if len(tasks) != 0 || !errors.Is(err, runner.ErrToolUnavailable) ||
+		!strings.Contains(err.Error(), binary) {
+		t.Fatalf("ListTasks = %v, %v, want no tasks and unavailable tool %q", tasks, err, binary)
 	}
 	task := runner.Task{
 		ID: "just:public", Runner: "just", Name: "public",
 		Meta: map[string]any{"namepath": "public", "confirm": false},
 	}
-	_, err := r.BuildCommand(context.Background(), dir, task, nil)
-	if !errors.Is(err, runner.ErrToolUnavailable) {
-		t.Fatalf("BuildCommand = %v, want unavailable tool", err)
+	cmd, err := r.BuildCommand(t.Context(), dir, task, nil)
+	if cmd != nil || !errors.Is(err, runner.ErrToolUnavailable) ||
+		!strings.Contains(err.Error(), binary) {
+		t.Fatalf("BuildCommand = %v, %v, want no command and unavailable tool %q", cmd, err, binary)
 	}
 }
 

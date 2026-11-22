@@ -34,6 +34,33 @@ func TestCommandSurvivesCancellation(t *testing.T) {
 	}
 }
 
+func TestBuildCommandsRefuseMissingAgentBinary(t *testing.T) {
+	dir := t.TempDir()
+	writeGitFile(t, dir)
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed := resolvedAgentRunner(t, executable, executable)
+	task := taskByID(t, installed, "agent:codex")
+	binary := filepath.Join(dir, "missing-codex")
+	r := resolvedAgentRunner(t, binary, executable)
+	for name, build := range map[string]func(
+		context.Context, string, runner.Task, []string,
+	) (*exec.Cmd, error){
+		"BuildCommand":       r.BuildCommand,
+		"BuildScopedCommand": r.BuildScopedCommand,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cmd, err := build(t.Context(), dir, task, []string{"test prompt"})
+			if cmd != nil || !errors.Is(err, runner.ErrToolUnavailable) ||
+				!strings.Contains(err.Error(), binary) {
+				t.Fatalf("command = %v, error = %v, want unavailable tool %q", cmd, err, binary)
+			}
+		})
+	}
+}
+
 func TestRegistrationDeclaresExactReviewedPermissionPrompt(t *testing.T) {
 	catalog, err := runner.NewCatalog(Registration("", "", "", "", ""))
 	if err != nil {
@@ -232,6 +259,7 @@ func TestListTasksDiscoversNewClientsWithoutCodexOrClaude(t *testing.T) {
 }
 
 func TestBuildCommandUsesExactArgv(t *testing.T) {
+	useAgentLookupFixtures(t, "codex", "claude", "grok", "agy")
 	dir := t.TempDir()
 	writeGitFile(t, dir)
 	r := newRunner(taskSpecs("", "", "", "", ""))
@@ -276,6 +304,7 @@ func TestBuildCommandUsesExactArgv(t *testing.T) {
 }
 
 func TestBuildScopedCommandUsesScopedPrefixFromTaskTable(t *testing.T) {
+	useAgentLookupFixtures(t, "codex", "claude")
 	dir := t.TempDir()
 	writeGitFile(t, dir)
 	r := newRunner(taskSpecs("", "", "", "", ""))
@@ -412,6 +441,7 @@ func TestNewAgentsKeepTheirStateInsideTheWriteScope(t *testing.T) {
 }
 
 func TestGrokScopedCommandDisablesTheNestedSandbox(t *testing.T) {
+	useAgentLookupFixtures(t, "grok")
 	dir := t.TempDir()
 	writeGitFile(t, dir)
 	r := newRunner(taskSpecs("", "", "", "", ""))
@@ -424,6 +454,21 @@ func TestGrokScopedCommandDisablesTheNestedSandbox(t *testing.T) {
 	if !reflect.DeepEqual(cmd.Args, want) {
 		t.Fatalf("scoped Grok args = %q, want %q", cmd.Args, want)
 	}
+}
+
+func useAgentLookupFixtures(t *testing.T, binaries ...string) {
+	t.Helper()
+	dir := t.TempDir()
+	for _, binary := range binaries {
+		if runtime.GOOS == "windows" {
+			binary += ".exe"
+		}
+		// #nosec G306 -- these files must be executable to pass lookup during command construction.
+		if err := os.WriteFile(filepath.Join(dir, binary), nil, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir)
 }
 
 func TestCommandRenderingComesFromTaskTable(t *testing.T) {

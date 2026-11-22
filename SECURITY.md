@@ -46,6 +46,10 @@ required `shell` member, makes `serve` refuse to start. Both refusals name the
 file and tell the operator to run `just-mcp-work init`. Deleting the policy
 therefore cannot widen the task surface.
 
+When a runner binary is missing, the runner omits the tasks that need it and
+reports a warning naming the binary. Attempts to run those tasks are refused
+before any process starts, including if the binary disappears after listing.
+
 The reviewed declarations provide these modes:
 
 ### Go
@@ -188,8 +192,9 @@ project's image are refused; the server also refuses an unknown task ID,
 including one for a service no Compose file declares, before a process
 starts.
 
-A missing `docker` binary reports a tool-unavailable warning and lists no
-Docker tasks. A missing Compose plugin also reports a tool-unavailable
+A missing `docker` binary leaves no Docker tasks listed, reports a warning
+naming `docker`, and causes launch to be refused before any process starts.
+A missing Compose plugin also reports a tool-unavailable
 warning, keeps `docker:build` listed when a Dockerfile exists, and lists no
 Compose tasks.
 
@@ -240,10 +245,10 @@ looks like an option stays a preset name. A target runs as
 
 Every run re-discovers the selected task - the preset listing of its kind, or
 the configured tree and its targets - and refuses a task whose ID or metadata
-no longer matches what discovery reports; nothing starts. `ctest` and `cpack`
-are looked up on `PATH`. When one is missing, listing warns that the runner tool
-is unavailable and does not list its presets; a run of one, or of one whose
-tool disappears after listing, is refused before it starts.
+no longer matches what discovery reports. `cmake` is required for discovery.
+When `cmake` is missing, no CMake tasks are listed. The runner looks up `ctest`
+and `cpack` on `PATH` and omits presets for either missing tool. The warning
+names the missing binary, and launch is refused before any process starts.
 
 Runner modes are not a sandbox. In safe mode a preset or target runs the
 project's CMake code, custom commands, tests and packaging scripts as your
@@ -283,9 +288,9 @@ Every run re-reads the Makefile without evaluating it and refuses a task whose
 target is no longer listed or whose metadata no longer matches discovery.
 Forged task IDs and `target` metadata are refused before a process starts.
 
-A missing `make` executable leaves targets listed with a discovery warning
-naming the missing executable. Running one is refused before start with that
-missing-tool reason.
+A missing `make` executable keeps Make targets out of the task list and
+produces a warning naming `make`. Running one is refused before any process
+starts.
 
 Discovery skips the names listed in [the safe Make subset](#the-safe-make-subset).
 Checked against GNU Make 3.81 probes and the GNU Make 4.4.1 source.

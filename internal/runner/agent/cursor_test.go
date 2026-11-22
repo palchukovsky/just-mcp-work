@@ -15,6 +15,7 @@ import (
 )
 
 func TestCursorBuildCommandUsesExactArgv(t *testing.T) {
+	useAgentLookupFixtures(t, "cursor-agent")
 	r := newRunner(taskSpecs("", "", "", "", ""))
 	task := taskByID(t, r, "agent:cursor")
 	dir := t.TempDir()
@@ -70,6 +71,7 @@ func TestCursorBuildCommandUsesExactArgv(t *testing.T) {
 }
 
 func TestCursorCommandScopeAndParameters(t *testing.T) {
+	useAgentLookupFixtures(t, "cursor-agent")
 	r := newRunner(taskSpecs("", "", "", "", ""))
 	task := taskByID(t, r, "agent:cursor")
 	if len(task.Params) != 2 || task.Params[1].Name != "model" {
@@ -110,18 +112,9 @@ func TestCursorCommandScopeAndParameters(t *testing.T) {
 }
 
 func TestCursorMissingExecutableDoesNotUseAgent(t *testing.T) {
-	dir := t.TempDir()
-	name := "agent"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	// #nosec G306 -- the fixture must be executable for discovery.
-	if err := os.WriteFile(filepath.Join(dir, name), []byte("not Cursor"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir)
+	useAgentLookupFixtures(t, "agent")
 	r := newRunner(taskSpecs("", "", "", "", ""))
-	tasks, err := r.ListTasks(context.Background(), dir)
+	tasks, err := r.ListTasks(t.Context(), t.TempDir())
 	assertMissingToolWarning(t, err)
 	if !strings.Contains(err.Error(), "cursor-agent") {
 		t.Fatalf("missing Cursor warning = %v", err)

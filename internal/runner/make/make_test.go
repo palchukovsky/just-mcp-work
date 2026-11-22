@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -661,23 +662,48 @@ func TestBuildCommandRejectsForgedDiscoveredTask(t *testing.T) {
 func TestMissingMakeBinaryIsToolUnavailable(t *testing.T) {
 	dir := t.TempDir()
 	writeMakefile(t, dir, "Makefile")
-	r := makerunner.New(filepath.Join(dir, "missing-make"))
+	binary := filepath.Join(dir, "missing-make")
+	r := makerunner.New(binary)
 	tasks, err := r.ListTasks(context.Background(), dir)
-	if !errors.Is(err, runner.ErrToolUnavailable) {
-		t.Fatalf("ListTasks = %v, want unavailable tool", err)
-	}
-	wantIDs := []string{"make:all", "make:hello", "make:output.txt"}
-	if got := taskIDs(tasks); !reflect.DeepEqual(got, wantIDs) {
-		t.Fatalf("missing tool task IDs = %v, want %v", got, wantIDs)
+	if len(tasks) != 0 || !errors.Is(err, runner.ErrToolUnavailable) ||
+		!strings.Contains(err.Error(), binary) {
+		t.Fatalf("ListTasks = %v, %v, want no tasks and unavailable tool %q", tasks, err, binary)
 	}
 	warning, failure := runner.SplitIssues(err)
 	if failure != nil || !errors.Is(warning, runner.ErrToolUnavailable) {
 		t.Fatalf("SplitIssues = %v, %v, want only unavailable tool warning", warning, failure)
 	}
-	task := taskID(t, tasks, "make:hello")
+	installedTasks, err := makerunner.New(discoveryBinary(t)).ListTasks(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := taskID(t, installedTasks, "make:hello")
 	cmd, err := r.BuildCommand(context.Background(), dir, task, nil)
-	if cmd != nil || !errors.Is(err, runner.ErrToolUnavailable) {
-		t.Fatalf("BuildCommand = %v, %v, want no command and unavailable tool", cmd, err)
+	if cmd != nil || !errors.Is(err, runner.ErrToolUnavailable) ||
+		!strings.Contains(err.Error(), binary) {
+		t.Fatalf("BuildCommand = %v, %v, want no command and unavailable tool %q", cmd, err, binary)
+	}
+}
+
+func TestListTasksPreservesTargetsWhenMakeIsNotExecutable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not use executable permission bits")
+	}
+	dir := t.TempDir()
+	writeMakefile(t, dir, "Makefile")
+	binary := filepath.Join(dir, "make-not-executable")
+	if err := os.WriteFile(binary, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tasks, err := makerunner.New(binary).ListTasks(t.Context(), dir)
+	warning, failure := runner.SplitIssues(err)
+	if errors.Is(err, runner.ErrToolUnavailable) || warning != nil ||
+		!errors.Is(failure, fs.ErrPermission) {
+		t.Fatalf("ListTasks issues = %v, %v, want only a permission failure", warning, failure)
+	}
+	for _, id := range []string{"make:all", "make:hello", "make:output.txt"} {
+		taskID(t, tasks, id)
 	}
 }
 

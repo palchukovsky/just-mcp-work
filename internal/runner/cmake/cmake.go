@@ -272,6 +272,10 @@ func (r *Runner) listTasks(
 	if err != nil {
 		return nil, err
 	}
+	lookupErr := runner.LookupTool(r.binary)
+	if errors.Is(lookupErr, runner.ErrToolUnavailable) {
+		return nil, lookupErr //nolint:wrapcheck // Preserve the exact tool diagnostic.
+	}
 	if hasPresets {
 		presets, listErr := r.listPresets(ctx, projectDir)
 		presetWarning, presetFailure := runner.SplitIssues(listErr)
@@ -287,10 +291,7 @@ func (r *Runner) listTasks(
 	warning = errors.Join(warning, targetWarning)
 	failure = errors.Join(failure, targetFailure)
 	if len(targets) > 0 && !hasPresets {
-		// A missing binary is a warning; a present but unusable binary remains a failure.
-		lookupWarning, lookupFailure := runner.SplitIssues(r.lookupBinary())
-		warning = errors.Join(warning, lookupWarning)
-		failure = errors.Join(failure, lookupFailure)
+		failure = errors.Join(failure, lookupErr)
 	}
 	for _, target := range targets {
 		tasks = append(tasks, buildTargetTask(target))
@@ -311,11 +312,6 @@ func (r *Runner) listTasks(
 		}
 	}
 	return kept, errors.Join(warning, failure)
-}
-
-func (r *Runner) lookupBinary() error {
-	_, err := exec.LookPath(r.binary)
-	return runner.MarkMissingTool(r.binary, err) //nolint:wrapcheck // Already names the binary.
 }
 
 func presetTask(p preset) runner.Task {
@@ -466,6 +462,10 @@ func (r *Runner) BuildCommand(
 	if err != nil {
 		return nil, err
 	}
+	binary := commandBinary(r.binary, spec.Command.tool)
+	if lookupErr := runner.LookupTool(binary); lookupErr != nil {
+		return nil, lookupErr //nolint:wrapcheck // Preserve the exact tool diagnostic.
+	}
 	discovered, err := r.rediscoverTask(ctx, projectDir, task, spec, input)
 	if err != nil {
 		return nil, err
@@ -474,19 +474,11 @@ func (r *Runner) BuildCommand(
 		return nil, fmt.Errorf("task %q does not match its discovered CMake task", task.ID)
 	}
 
-	binary := commandBinary(r.binary, spec.Command.tool)
 	argv := slices.Clone(spec.Command.prefix)
 	if spec.Command.isPreset() {
 		argv = append(argv, "--preset="+input.preset)
 		argv = append(argv, args...)
 	} else {
-		if lookupErr := r.lookupBinary(); lookupErr != nil {
-			return nil, fmt.Errorf(
-				"build command for task %q: %w",
-				task.ID,
-				lookupErr,
-			)
-		}
 		argv = append(argv, filepath.Join(projectDir, filepath.FromSlash(input.target.buildDir)))
 		targetArgs := args
 		var nativeArgs []string
@@ -501,11 +493,7 @@ func (r *Runner) BuildCommand(
 	// #nosec G204 -- task and argv come from discovered runner metadata, not a shell.
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), binary, argv...)
 	if cmd.Err != nil {
-		return nil, fmt.Errorf(
-			"build command for task %q: %w",
-			task.ID,
-			runner.MarkMissingTool(binary, cmd.Err),
-		)
+		return nil, runner.MarkMissingTool(binary, cmd.Err) //nolint:wrapcheck // Keep diagnostic.
 	}
 	cmd.Dir = projectDir
 	return cmd, nil
@@ -1748,10 +1736,11 @@ func (c presetCommand) list(ctx context.Context, projectDir string) ([]preset, e
 				exitErr,
 			)
 		}
-		return nil, fmt.Errorf(
-			"start CMake preset listing: %w",
-			runner.MarkMissingTool(c.binary, err),
-		)
+		missing := runner.MarkMissingTool(c.binary, err)
+		if errors.Is(missing, runner.ErrToolUnavailable) {
+			return nil, missing //nolint:wrapcheck // Preserve the exact tool diagnostic.
+		}
+		return nil, fmt.Errorf("start CMake preset listing: %w", err)
 	}
 	presets, err := parsePresets(string(output))
 	if err != nil {

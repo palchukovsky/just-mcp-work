@@ -296,7 +296,11 @@ func TestListTasksIgnoresBuildTreeForAnotherProject(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tasks, err := cmakerunner.New("jmw-absent-cmake-fixture").ListTasks(
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks, err := cmakerunner.New(binary).ListTasks(
 		context.Background(),
 		dir,
 	)

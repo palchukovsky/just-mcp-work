@@ -302,6 +302,24 @@ func TestListTasksWarnsWhenGoBinaryIsMissing(t *testing.T) {
 	}
 }
 
+func TestBuildCommandRefusesMissingGoBinary(t *testing.T) {
+	dir := t.TempDir()
+	writeGoMod(t, dir)
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed := resolvedGoRunner(t, runner.ModeSafe, executable)
+	task := taskID(t, listTasks(t, installed, dir), "go:build")
+	binary := filepath.Join(dir, "missing-go")
+	r := resolvedGoRunner(t, runner.ModeSafe, binary)
+	cmd, err := r.BuildCommand(t.Context(), dir, task, nil)
+	if cmd != nil || !errors.Is(err, runner.ErrToolUnavailable) ||
+		!strings.Contains(err.Error(), binary) {
+		t.Fatalf("BuildCommand = %v, %v, want no command and unavailable tool %q", cmd, err, binary)
+	}
+}
+
 func resolvedGoRunner(t *testing.T, mode runner.Mode, binary ...string) runner.Runner {
 	t.Helper()
 	configuredBinary := ""

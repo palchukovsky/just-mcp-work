@@ -164,9 +164,9 @@ names, plus a small set of reserved keys that describe the project itself.
   every runner and every task is unaffected, only the `worktree.main_checkout`
   annotation is missing. Either way the project status becomes `error`.
 - `warnings` - the runner cannot work here as usual, but the checkout is fine.
-  The usual cause is a build tool that is not installed on this host. Such a
-  runner lists fewer tasks than usual, none, or tasks that are refused when
-  run. The status stays `ready`.
+  If a binary is missing, the runner omits every task that needs it and names
+  the binary in the warning. A launch is refused before any process starts,
+  including when the binary disappears after listing. The status stays `ready`.
 
 `list_tasks` repeats both maps. With a `runner` filter it drops only the issues
 owned by other runners and keeps the reserved keys, so a listing that returns
@@ -430,8 +430,9 @@ except install and clean; caller arguments are rejected. `all` adds install and
 clean targets and passes caller arguments unchanged to `cmake`, `ctest` and
 `cpack`. A preset runs as `--preset=<name>`, so an option-shaped name stays a
 preset name. Every run re-discovers its task and refuses one that no longer
-matches. `ctest` and `cpack` must be on `PATH`; when one is missing, listing
-warns that the runner tool is unavailable and omits its presets. This reduces
+matches. If `cmake` is missing, listing omits all CMake tasks. If `ctest` or
+`cpack` is missing, listing omits that tool's presets. The warning names the
+missing binary, and launch is refused before any process starts. This reduces
 the command surface, not the trust boundary: presets, targets, and in `all`
 mode caller arguments run project CMake code, custom commands, tests, and
 packaging scripts as the operator. `disabled` does not construct the CMake
@@ -449,8 +450,9 @@ Docker daemon, which is root-equivalent on most hosts.
 In Make `safe` mode, listed literal targets run without caller arguments;
 `all` lists the same targets and forwards arguments after the target as goals
 or variable assignments. Every run re-reads the Makefile without evaluating it
-and refuses a task that no longer matches discovery. A missing `make` leaves
-targets listed with a warning; running one is refused before start. This
+and refuses a task that no longer matches discovery. If `make` is missing,
+listing omits all Make targets and warns that `make` is unavailable. Launch
+is refused before any process starts. This
 reduces the command surface, not the trust boundary: recipes, prerequisites,
 the Makefile's parse-time code (such as `$(shell ...)` calls), and Makefile
 remake rules run as the operator; make also uses the server's environment.

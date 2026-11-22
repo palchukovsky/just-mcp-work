@@ -548,6 +548,11 @@ func TestCMakeMissingToolsRefuseBeforeStart(t *testing.T) {
 	t.Setenv("PATH", binDir)
 	tasks, listingErr := r.ListTasks(t.Context(), dir)
 	for _, task := range []runner.Task{testTask, packageTask} {
+		for _, listed := range tasks {
+			if listed.ID == task.ID {
+				t.Fatalf("ListTasks returned %q without its binary", task.ID)
+			}
+		}
 		tool := "ctest"
 		if task.Meta["kind"] == packagePreset {
 			tool = "cpack"
@@ -579,8 +584,7 @@ func TestCMakeMissingToolsRefuseBeforeStart(t *testing.T) {
 func TestCMakeMissingConfiguredTargetBinary(t *testing.T) {
 	dir := t.TempDir()
 	writeInternalBuildTree(t, dir, ninjaGenerator)
-	// A preset task reaches the missing binary through its re-discovery listing,
-	// a target task through the explicit lookup; both refuse before a command exists.
+	// Both task kinds are refused before either target or preset discovery.
 	for _, task := range []runner.Task{
 		buildTargetTask(buildTarget{buildDir: "build/Debug", name: "app"}),
 		presetTask(preset{kind: configurePreset, name: "debug"}),
@@ -590,13 +594,15 @@ func TestCMakeMissingConfiguredTargetBinary(t *testing.T) {
 			filepath.Join(t.TempDir(), "missing-cmake"),
 		} {
 			r := New(binary)
-			if filepath.IsAbs(binary) {
-				if _, err := r.ListTasks(t.Context(), dir); !errors.Is(err, runner.ErrToolUnavailable) {
-					t.Fatalf("missing absolute cmake listing diagnostic = %v", err)
-				}
+			listed, err := r.ListTasks(t.Context(), dir)
+			want := "find the " + binary + " binary: " + runner.ErrToolUnavailable.Error() + ": "
+			if len(listed) != 0 || !errors.Is(err, runner.ErrToolUnavailable) ||
+				!strings.HasPrefix(err.Error(), want) {
+				t.Fatalf("ListTasks = %v, %v, want no tasks and unavailable tool %q", listed, err, binary)
 			}
 			cmd, buildErr := r.BuildCommand(t.Context(), dir, task, nil)
-			if !errors.Is(buildErr, runner.ErrToolUnavailable) || cmd != nil {
+			if cmd != nil || !errors.Is(buildErr, runner.ErrToolUnavailable) ||
+				!strings.HasPrefix(buildErr.Error(), want) {
 				t.Fatalf(
 					"missing configured binary %q for %s: command=%v, error=%v",
 					binary,

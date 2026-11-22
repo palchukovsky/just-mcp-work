@@ -208,6 +208,9 @@ func (r *Runner) IncludedProjectDirs(ctx context.Context, projectDir string) ([]
 }
 
 func (r *Runner) dump(ctx context.Context, projectDir string) (justDump, error) {
+	if err := runner.LookupTool(r.binary); err != nil {
+		return justDump{}, err //nolint:wrapcheck // Preserve the exact tool diagnostic.
+	}
 	justfile, err := findJustfile(projectDir)
 	if err != nil {
 		return justDump{}, err
@@ -225,7 +228,12 @@ func (r *Runner) dump(ctx context.Context, projectDir string) (justDump, error) 
 		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			return justDump{}, fmt.Errorf("just dump: %s", strings.TrimSpace(string(exitErr.Stderr)))
 		}
-		return justDump{}, fmt.Errorf("start just dump: %w", runner.MarkMissingTool(r.binary, err))
+		if missing := runner.MarkMissingTool(r.binary, err); errors.Is(
+			missing, runner.ErrToolUnavailable,
+		) {
+			return justDump{}, missing //nolint:wrapcheck // Preserve the exact tool diagnostic.
+		}
+		return justDump{}, fmt.Errorf("start just dump: %w", err)
 	}
 
 	var dump justDump

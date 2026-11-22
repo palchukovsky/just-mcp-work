@@ -6,11 +6,31 @@ package runner_test
 
 import (
 	"errors"
+	"os"
 	"os/exec"
+	"strings"
 	"testing"
 
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 )
+
+func TestLookupTool(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lookupErr := runner.LookupTool(executable); lookupErr != nil {
+		t.Fatalf("LookupTool for the test executable = %v", lookupErr)
+	}
+	t.Setenv("PATH", t.TempDir())
+	const binary = "jmw-absent-tool-fixture"
+	err = runner.LookupTool(binary)
+	if !errors.Is(err, runner.ErrToolUnavailable) || !errors.Is(err, exec.ErrNotFound) ||
+		!strings.HasPrefix(err.Error(), "find the "+binary+" binary: "+
+			runner.ErrToolUnavailable.Error()+": ") {
+		t.Fatalf("LookupTool(%q) = %v, want the marked lookup failure", binary, err)
+	}
+}
 
 func TestMarkMissingToolReportsAnAbsentBinary(t *testing.T) {
 	_, err := exec.LookPath("jmw-absent-tool-fixture")

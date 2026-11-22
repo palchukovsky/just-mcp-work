@@ -146,6 +146,10 @@ func (r *Runner) ListTasks(ctx context.Context, projectDir string) ([]runner.Tas
 	if err != nil {
 		return nil, err
 	}
+	lookupErr := runner.LookupTool(r.binary)
+	if errors.Is(lookupErr, runner.ErrToolUnavailable) {
+		return nil, lookupErr //nolint:wrapcheck // Preserve the exact tool diagnostic.
+	}
 	tasks, err := discoverTargets(ctx, makefile)
 	if err != nil {
 		return nil, err
@@ -153,7 +157,7 @@ func (r *Runner) ListTasks(ctx context.Context, projectDir string) ([]runner.Tas
 	if !r.table.Grants(targetRow, r.mode) {
 		tasks = nil
 	}
-	return tasks, r.lookupBinary()
+	return tasks, lookupErr //nolint:wrapcheck // Preserve the tool error alongside discovered tasks.
 }
 
 // ValidateTaskInput checks a discovered target without reading the project or invoking make.
@@ -174,11 +178,11 @@ func (r *Runner) BuildCommand(
 	if err != nil {
 		return nil, err
 	}
+	if lookupErr := runner.LookupTool(r.binary); lookupErr != nil {
+		return nil, lookupErr //nolint:wrapcheck // Preserve the exact tool diagnostic.
+	}
 	makefile, err := findMakefile(projectDir)
 	if err != nil {
-		return nil, err
-	}
-	if err = r.lookupBinary(); err != nil {
 		return nil, err
 	}
 	tasks, err := discoverTargets(ctx, makefile)
@@ -199,15 +203,6 @@ func (r *Runner) BuildCommand(
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), r.binary, argv...)
 	cmd.Dir = projectDir
 	return cmd, nil
-}
-
-func (r *Runner) lookupBinary() error {
-	if _, err := exec.LookPath(r.binary); err != nil {
-		return fmt.Errorf(
-			"locate make executable %q: %w", r.binary, runner.MarkMissingTool(r.binary, err),
-		)
-	}
-	return nil
 }
 
 const maxMakefileLine = 1 << 20

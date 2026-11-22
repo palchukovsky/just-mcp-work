@@ -713,7 +713,7 @@ func TestCollectPresetsSplitsMissingToolAndFailure(t *testing.T) {
 		func(command presetCommand) ([]preset, error) {
 			switch command.kind {
 			case testPreset:
-				return nil, fmt.Errorf("start CMake preset listing: %w", missing)
+				return nil, fmt.Errorf("probe the preset tool: %w", missing)
 			case packagePreset:
 				return nil, commandFailure
 			default:
@@ -725,7 +725,7 @@ func TestCollectPresetsSplitsMissingToolAndFailure(t *testing.T) {
 		},
 	)
 	warning, failure := runner.SplitIssues(err)
-	wantWarning := "start CMake preset listing: " + missing.Error()
+	wantWarning := "probe the preset tool: " + missing.Error()
 	if warning == nil || warning.Error() != wantWarning ||
 		!errors.Is(warning, runner.ErrToolUnavailable) {
 		t.Fatalf("collectPresets warning = %v, want %q", warning, wantWarning)
@@ -767,7 +767,7 @@ func TestCollectPresetsHonorsCancellation(t *testing.T) {
 			called = append(called, command.kind)
 			switch command.kind {
 			case testPreset:
-				return nil, fmt.Errorf("start CMake preset listing: %w", missing)
+				return nil, fmt.Errorf("probe the preset tool: %w", missing)
 			case packagePreset:
 				return nil, map[bool]error{
 					false: commandFailure,
@@ -846,7 +846,7 @@ func TestCollectPresetsPreCallCancellationKeepsIssues(t *testing.T) {
 			called = append(called, command.kind)
 			switch command.kind {
 			case testPreset:
-				return nil, fmt.Errorf("start CMake preset listing: %w", missing)
+				return nil, fmt.Errorf("probe the preset tool: %w", missing)
 			case packagePreset:
 				if command.bestEffort {
 					return nil, bestEffortFailure
@@ -905,7 +905,11 @@ func TestListTasksWarnsForUnsupportedConfiguredGenerator(t *testing.T) {
 	writeInternalCMakeProject(t, dir)
 	writeInternalBuildTree(t, dir, "Unix Makefiles")
 
-	tasks, err := New("jmw-absent-cmake-fixture").ListTasks(
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks, err := New(binary).ListTasks(
 		context.Background(),
 		dir,
 	)
@@ -927,7 +931,7 @@ func TestListTasksWarnsForUnsupportedConfiguredGenerator(t *testing.T) {
 	}
 }
 
-func TestListTasksWarnsWhenConfiguredTargetCannotRun(t *testing.T) {
+func TestListTasksHidesConfiguredTargetWhenCMakeIsMissing(t *testing.T) {
 	dir := t.TempDir()
 	writeInternalCMakeProject(t, dir)
 	writeInternalBuildTree(t, dir, ninjaGenerator)
@@ -939,8 +943,8 @@ func TestListTasksWarnsWhenConfiguredTargetCannotRun(t *testing.T) {
 	if !errors.Is(err, runner.ErrToolUnavailable) {
 		t.Fatalf("ListTasks error = %v, want ErrToolUnavailable", err)
 	}
-	if len(tasks) != 1 || tasks[0].Name != "app" {
-		t.Fatalf("tasks = %#v", tasks)
+	if len(tasks) != 0 {
+		t.Fatalf("tasks = %#v, want none", tasks)
 	}
 }
 
@@ -976,24 +980,28 @@ func TestListTasksKeepsPartialConfiguredTargetsOnTargetFailure(t *testing.T) {
 }
 
 func TestListTasksFailsWhenConfiguredTargetBinaryIsNotExecutable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not use executable permission bits")
+	}
 	dir := t.TempDir()
 	writeInternalCMakeProject(t, dir)
-	writeInternalBuildTree(t, dir, ninjaGenerator)
 	binary := filepath.Join(dir, "cmake-not-executable")
 	if err := os.WriteFile(binary, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, lookupErr := exec.LookPath(binary); !errors.Is(lookupErr, fs.ErrPermission) {
-		t.Skipf("LookPath does not report permission denied on this host: %v", lookupErr)
+
+	r := New(binary)
+	tasks, err := r.ListTasks(t.Context(), dir)
+	if len(tasks) != 0 || err != nil {
+		t.Fatalf("ListTasks without configured targets = %v, %v, want no tasks or error", tasks, err)
 	}
 
-	tasks, err := New(binary).ListTasks(context.Background(), dir)
+	writeInternalBuildTree(t, dir, ninjaGenerator)
+	tasks, err = r.ListTasks(t.Context(), dir)
 	warning, failure := runner.SplitIssues(err)
-	if warning != nil {
-		t.Fatalf("ListTasks warning = %v, want none", warning)
-	}
-	if !errors.Is(failure, fs.ErrPermission) {
-		t.Fatalf("ListTasks failure = %v, want fs.ErrPermission", failure)
+	if errors.Is(err, runner.ErrToolUnavailable) || warning != nil ||
+		!errors.Is(failure, fs.ErrPermission) {
+		t.Fatalf("ListTasks issues = %v, %v, want only a permission failure", warning, failure)
 	}
 	if len(tasks) != 1 || tasks[0].Name != "app" {
 		t.Fatalf("tasks = %#v", tasks)

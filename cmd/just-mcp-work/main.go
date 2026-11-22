@@ -28,12 +28,7 @@ import (
 	"github.com/palchukovsky/just-mcp-work/internal/questionnaire/console"
 	"github.com/palchukovsky/just-mcp-work/internal/questionnaire/form"
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
-	agentrunner "github.com/palchukovsky/just-mcp-work/internal/runner/agent"
-	cmakerunner "github.com/palchukovsky/just-mcp-work/internal/runner/cmake"
-	dockerrunner "github.com/palchukovsky/just-mcp-work/internal/runner/docker"
-	gorunner "github.com/palchukovsky/just-mcp-work/internal/runner/go"
-	justrunner "github.com/palchukovsky/just-mcp-work/internal/runner/just"
-	makerunner "github.com/palchukovsky/just-mcp-work/internal/runner/make"
+	"github.com/palchukovsky/just-mcp-work/internal/runner/builtin"
 	"github.com/palchukovsky/just-mcp-work/internal/runstore"
 	"github.com/palchukovsky/just-mcp-work/internal/version"
 	"github.com/palchukovsky/just-mcp-work/internal/workspace"
@@ -401,14 +396,7 @@ func resolveWorkspaceState(
 // runnerCatalog is the shared production registration boundary used by serve
 // now and by configuration flows that need the same declarations later.
 func runnerCatalog() (*runner.Catalog, error) {
-	catalog, err := runner.NewCatalog(
-		justrunner.Registration(""),
-		agentrunner.Registration("", "", "", "", ""),
-		cmakerunner.Registration(""),
-		dockerrunner.Registration(""),
-		gorunner.Registration(""),
-		makerunner.Registration(""),
-	)
+	catalog, err := runner.NewCatalog(builtin.Registrations()...)
 	if err != nil {
 		return nil, fmt.Errorf("register production runners: %w", err)
 	}

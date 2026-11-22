@@ -300,8 +300,8 @@ func (r *Runner) ListTasks(_ context.Context, _ string) ([]runner.Task, error) {
 	tasks := make([]runner.Task, 0, len(r.table.Tasks))
 	issues := make([]error, 0, len(r.table.Tasks))
 	for _, spec := range r.table.Tasks {
-		if _, err := exec.LookPath(spec.Command.binary); err != nil {
-			issues = append(issues, runner.MarkMissingTool(spec.Command.binary, err))
+		if err := runner.LookupTool(spec.Command.binary); err != nil {
+			issues = append(issues, err)
 			continue
 		}
 		tasks = append(tasks, canonicalTask(spec))
@@ -338,6 +338,9 @@ func (r *Runner) buildCommand(
 	spec, argv, err := r.commandArgs(task, args)
 	if err != nil {
 		return nil, err
+	}
+	if lookupErr := runner.LookupTool(spec.Command.binary); lookupErr != nil {
+		return nil, lookupErr //nolint:wrapcheck // Preserve the exact tool diagnostic.
 	}
 	if scoped {
 		argv = slices.Insert(argv, len(spec.Command.argv), spec.Command.scopedArgvPrefix...)

@@ -205,12 +205,8 @@ func (r *Runner) ListTasks(_ context.Context, projectDir string) ([]runner.Task,
 	if _, err := findModule(projectDir); err != nil {
 		return nil, err
 	}
-	if _, err := exec.LookPath(r.binary); err != nil {
-		return nil, fmt.Errorf(
-			"locate Go executable %q: %w",
-			r.binary,
-			runner.MarkMissingTool(r.binary, err),
-		)
+	if err := runner.LookupTool(r.binary); err != nil {
+		return nil, err //nolint:wrapcheck // Preserve the exact tool diagnostic.
 	}
 	tasks := make([]runner.Task, 0, len(r.table.Tasks))
 	for _, spec := range r.table.Tasks {
@@ -231,6 +227,9 @@ func (r *Runner) BuildCommand(
 	argv, err := r.commandArgs(task, args)
 	if err != nil {
 		return nil, err
+	}
+	if err := runner.LookupTool(r.binary); err != nil {
+		return nil, err //nolint:wrapcheck // Preserve the exact tool diagnostic.
 	}
 	if _, err := findModule(projectDir); err != nil {
 		return nil, err

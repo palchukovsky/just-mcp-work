@@ -128,6 +128,12 @@ func MarkMissingTool(binary string, err error) error {
 	)
 }
 
+// LookupTool checks that binary can be found and marks an absent binary.
+func LookupTool(binary string) error {
+	_, err := exec.LookPath(binary)
+	return MarkMissingTool(binary, err)
+}
+
 // ParamKind describes how a task parameter accepts values.
 type ParamKind string
 
