@@ -7,37 +7,59 @@ package runnertest
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
-	"time"
 )
 
 // CommandSurvivesCancellation checks that build-time cancellation cannot kill
-// the returned command. A missing executable avoids running the task itself.
+// the returned command. A missing working directory prevents it from starting.
 func CommandSurvivesCancellation(
 	t *testing.T,
 	build func(context.Context) (*exec.Cmd, error),
 ) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := checkCommandSurvivesCancellation(t.Context(), t.TempDir(), build); err != nil {
+		t.Fatalf("check command cancellation: %v", err)
+	}
+}
+
+func checkCommandSurvivesCancellation(
+	ctx context.Context,
+	tempDir string,
+	build func(context.Context) (*exec.Cmd, error),
+) error {
+	executable, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("locate test executable: %w", err)
+	}
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd, err := build(ctx)
 	if err != nil {
-		t.Fatalf("build command: %v", err)
+		return fmt.Errorf("build command: %w", err)
 	}
 	cancel()
-	cmd.Path = filepath.Join(t.TempDir(), "missing-executable")
-	// Clear a failed PATH lookup so Start reaches the command's context check.
-	cmd.Err = nil
-	err = cmd.Start()
+	probe := *cmd
+	probe.Path = executable
+	probe.Err = nil
+	probe.Dir = filepath.Join(tempDir, "missing-working-directory")
+	// Without platform attributes, StartProcess checks the directory itself.
+	probe.SysProcAttr = nil
+	err = probe.Start()
 	if err == nil {
-		if waitErr := cmd.Wait(); waitErr != nil {
-			t.Errorf("wait unexpected process: %v", waitErr)
-		}
-		t.Fatal("missing executable unexpectedly started")
+		killErr := probe.Process.Kill()
+		waitErr := probe.Wait()
+		return errors.Join(errors.New("command unexpectedly started"), killErr, waitErr)
 	}
 	if errors.Is(err, context.Canceled) {
-		t.Fatalf("returned command retained build context: %v", err)
+		return fmt.Errorf("returned command retained build context: %w", err)
 	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("start command with missing working directory: %w", err)
+	}
+	return nil
 }
