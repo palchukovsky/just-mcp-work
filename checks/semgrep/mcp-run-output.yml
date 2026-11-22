@@ -1,0 +1,45 @@
+# MCP run responses and test output decoding use shared helpers.
+
+rules:
+  - id: mcp-live-run-snapshot
+    message: >-
+      Use liveRunSnapshot to preserve the recorded terminal reason in run
+      responses. Direct Snapshot or Wait results are reserved for that helper
+      and RunID reads.
+    severity: ERROR
+    languages: [go]
+    patterns:
+      - pattern-either:
+          - pattern: $R.Snapshot()
+          - pattern: $X := $R.Wait($C)
+          - pattern: $X = $R.Wait($C)
+          - pattern: return ..., $R.Wait($C), ...
+      - pattern-not-inside: |
+          func liveRunSnapshot($RUN *executor.Run) executor.Result {
+            ...
+          }
+      - pattern-not-inside: $R.Snapshot().RunID
+    paths:
+      include:
+        - "/internal/mcpserver/*.go"
+      exclude:
+        - "**/*_test.go"
+
+  - id: mcp-test-tool-output-decoder
+    message: >-
+      Decode tool structured output through callToolOutput, requireToolOutput
+      or decodeToolOutput so the map assertion stays in one helper.
+    severity: ERROR
+    languages: [go]
+    patterns:
+      - pattern-either:
+          - pattern: $R.StructuredContent.(map[string]any)
+          - pattern: $R.StructuredContent.(map[string]interface{})
+          - pattern-regex: '\.StructuredContent\s*\.\s*\(\s*type\s*\)'
+      - pattern-not-inside: |
+          func decodeToolOutput(...) map[string]any {
+            ...
+          }
+    paths:
+      include:
+        - "/internal/mcpserver/*_test.go"

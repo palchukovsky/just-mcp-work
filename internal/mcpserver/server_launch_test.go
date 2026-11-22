@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,134 @@ import (
 
 type warningAndFailureRunner struct {
 	handlerRunner
+}
+
+type failedStartRunner struct {
+	handlerRunner
+	executable string
+}
+
+func (candidate failedStartRunner) BuildCommand(
+	ctx context.Context,
+	projectDir string,
+	task runner.Task,
+	args []string,
+) (*exec.Cmd, error) {
+	cmd, err := candidate.handlerRunner.BuildCommand(ctx, projectDir, task, args)
+	if err != nil {
+		return nil, err
+	}
+	cmd.Path = candidate.executable
+	return cmd, nil
+}
+
+func TestLaunchFailureReceiptUsesRecordedReason(t *testing.T) {
+	for _, tool := range []string{"start_task", "run_task", "start_shell_command"} {
+		t.Run(tool, func(t *testing.T) {
+			root := t.TempDir()
+			missing := filepath.Join(root, "missing-executable")
+			server := newRunnerTestServer(t, root, failedStartRunner{executable: missing})
+			withMCPClientSession(t, server, func(session *mcp.ClientSession) {
+				args := map[string]any{"project_path": ".", "task_id": "fake:echo"}
+				if tool == "start_shell_command" {
+					block := callToolOutput(t, session, "define_shell_block", map[string]any{
+						"argv": []string{missing},
+					})
+					args = map[string]any{"block_id": block["block_id"]}
+				}
+				receipt := callToolOutput(t, session, tool, args)
+				if receipt["status"] != string(runstore.StatusSpawnError) {
+					t.Fatalf("%s = %#v, want spawn_error", tool, receipt)
+				}
+				runID, ok := receipt["run_id"].(string)
+				if !ok || runID == "" {
+					t.Fatalf("%s run_id = %#v, want a recorded run", tool, receipt["run_id"])
+				}
+				_, recorded, err := server.getRun(context.Background(), nil, getRunInput{RunID: runID})
+				if err != nil || recorded.Error != nil || !strings.Contains(recorded.Run.Error, missing) {
+					t.Fatalf("launch error in ledger = %#v, %v", recorded, err)
+				}
+				status := callToolOutput(t, session, "get_run_status", map[string]any{"run_id": runID})
+				if receipt["message"] != recorded.Run.Error || receipt["message"] != status["message"] ||
+					receipt["message"] == "Failed to start task" {
+					t.Errorf("%s message = %q, status = %q, recorded error = %q",
+						tool, receipt["message"], status["message"], recorded.Run.Error)
+				}
+			})
+		})
+	}
+}
+
+func TestSyncTaskShutdownReceiptUsesRecordedReason(t *testing.T) {
+	server := newTaskTimeoutTestServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	withMCPClientSession(t, server, func(session *mcp.ClientSession) {
+		var receipt *mcp.CallToolResult
+		var receiptErr error
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			receipt, receiptErr = session.CallTool(ctx, &mcp.CallToolParams{
+				Name: "run_task",
+				Arguments: map[string]any{
+					"project_path": ".",
+					"task_id":      "fake:echo",
+					"max_wait_ms":  -1,
+				},
+			})
+		}()
+		runID := waitForManagedRun(ctx, t, server)
+		select {
+		case <-done:
+			t.Fatal("synchronous task returned before shutdown")
+		default:
+		}
+		server.manager.Shutdown(ctx)
+		if err := ctx.Err(); err != nil {
+			t.Fatalf("shutdown synchronous task: %v", err)
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			t.Fatal("shutdown synchronous task did not return a receipt")
+		}
+		output := requireToolOutput(t, "run_task", receipt, receiptErr)
+		status := callToolOutput(t, session, "get_run_status", map[string]any{"run_id": runID})
+		_, recorded, err := server.getRun(ctx, nil, getRunInput{RunID: runID})
+		if err != nil || recorded.Error != nil || recorded.Run.Error == "" {
+			t.Fatalf("shutdown reason in ledger = %#v, %v", recorded, err)
+		}
+		if output["run_id"] != runID || output["status"] != string(runstore.StatusCancelled) ||
+			output["message"] != recorded.Run.Error || output["message"] != status["message"] ||
+			!strings.Contains(recorded.Run.Error, runmanager.ErrServerShutdown.Error()) {
+			t.Errorf("run_task = %#v, status = %#v, recorded shutdown reason = %q",
+				output, status, recorded.Run.Error)
+		}
+	})
+}
+
+func waitForManagedRun(ctx context.Context, t *testing.T, server *Server) string {
+	t.Helper()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		page, err := server.store.ListRecent(1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Runs) == 1 {
+			runID := page.Runs[0].Meta.RunID
+			if _, live := server.manager.Get(runID); live {
+				return runID
+			}
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatal("synchronous task did not start a live run")
+		}
+	}
 }
 
 func (warningAndFailureRunner) ListTasks(context.Context, string) ([]runner.Task, error) {
@@ -77,26 +206,35 @@ func TestLaunchUnknownTaskIncludesDiscoveryIssue(t *testing.T) {
 				t.Fatalf("list_tasks = %#v, %v; want %d tasks", listed, err, tc.taskCount)
 			}
 			withMCPClientSession(t, server, func(session *mcp.ClientSession) {
-				result, callErr := session.CallTool(
-					context.Background(),
-					&mcp.CallToolParams{
-						Name: "run_task",
-						Arguments: map[string]any{
-							"project_path": ".",
-							"task_id":      tc.taskID,
-						},
+				output := callToolOutput(
+					t,
+					session,
+					"run_task",
+					map[string]any{
+						"project_path": ".",
+						"task_id":      tc.taskID,
 					},
 				)
-				if callErr != nil {
-					t.Fatalf("run_task: %v", callErr)
-				}
-				output, ok := result.StructuredContent.(map[string]any)
-				if !ok || result.IsError || output["status"] != string(runstore.StatusSpawnError) {
-					t.Fatalf("run_task = %#v, want a spawn_error receipt", result)
+				if output["status"] != string(runstore.StatusSpawnError) {
+					t.Fatalf("run_task = %#v, want a spawn_error receipt", output)
 				}
 				want := fmt.Sprintf("unknown task_id %q for project %q", tc.taskID, ".") + tc.suffix
 				if output["message"] != want {
 					t.Fatalf("message = %q, want %q", output["message"], want)
+				}
+				for _, tool := range []string{"get_run_status", "wait_run", "stop_run"} {
+					view := callToolOutput(
+						t,
+						session,
+						tool,
+						map[string]any{"run_id": output["run_id"]},
+					)
+					if view["message"] != want {
+						t.Errorf("%s message = %q, want %q", tool, view["message"], want)
+					}
+					if tool == "stop_run" && view["already_finished"] != true {
+						t.Errorf("stop_run already_finished = %v, want true", view["already_finished"])
+					}
 				}
 			})
 		})
@@ -150,6 +288,95 @@ func (r *launchBlockingRunner) BuildCommand(
 		return nil, fmt.Errorf("build command: %w", context.Cause(ctx))
 	}
 	return nil, fmt.Errorf("build command: %w", ctx.Err())
+}
+
+func TestLaunchCancellationStatusMessages(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		reason string
+	}{
+		{"stop_run", "launch stopped by stop_run"},
+		{"shutdown", "server shutdown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &launchBlockingRunner{entered: make(chan struct{})}
+			server := newRunnerTestServer(t, t.TempDir(), r)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			withMCPClientSession(t, server, func(session *mcp.ClientSession) {
+				var receipt *mcp.CallToolResult
+				var receiptErr error
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					receipt, receiptErr = session.CallTool(ctx, &mcp.CallToolParams{
+						Name: "start_task",
+						Arguments: map[string]any{
+							"project_path": ".",
+							"task_id":      "fake:echo",
+						},
+					})
+				}()
+				select {
+				case <-r.entered:
+				case <-ctx.Done():
+					t.Fatal("launch did not enter rediscovery")
+				}
+
+				want := "rediscovery of task \"fake:echo\": " + tc.reason
+				var runID string
+				if tc.name == "stop_run" {
+					runID = listedLaunchingRunID(t, callToolOutput(t, session, "list_runs", nil))
+					stopped := callToolOutput(t, session, "stop_run", map[string]any{"run_id": runID})
+					if stopped["status"] != string(runstore.StatusCancelled) {
+						t.Fatalf("stop_run = %#v, want cancelled", stopped)
+					}
+					if stopped["message"] != want {
+						t.Errorf("stop_run message = %q, want %q", stopped["message"], want)
+					}
+				} else {
+					server.manager.Shutdown(ctx)
+				}
+				select {
+				case <-done:
+				case <-ctx.Done():
+					t.Fatal("cancelled launch did not return a receipt")
+				}
+				started := requireToolOutput(t, "start_task", receipt, receiptErr)
+				if started["status"] != string(runstore.StatusCancelled) ||
+					started["message"] != want {
+					t.Fatalf("start_task = %#v, want cancelled with message %q", started, want)
+				}
+				if tc.name == "stop_run" && started["run_id"] != runID {
+					t.Fatalf("start_task run_id = %v, want %v", started["run_id"], runID)
+				}
+				args := map[string]any{"run_id": started["run_id"]}
+				for _, tool := range []string{"get_run_status", "wait_run"} {
+					view := callToolOutput(t, session, tool, args)
+					if view["message"] != started["message"] {
+						t.Errorf("%s message = %q, want %q", tool, view["message"], started["message"])
+					}
+				}
+			})
+		})
+	}
+}
+
+func listedLaunchingRunID(t *testing.T, listed map[string]any) string {
+	t.Helper()
+	runs, ok := listed["runs"].([]any)
+	if !ok || len(runs) != 1 {
+		t.Fatalf("list_runs = %#v, want one launching run", listed)
+	}
+	launching, ok := runs[0].(map[string]any)
+	if !ok || launching["status"] != string(runstore.StatusRunning) {
+		t.Fatalf("listed run = %#v, want running", runs[0])
+	}
+	runID, ok := launching["run_id"].(string)
+	if !ok || runID == "" {
+		t.Fatalf("listed run_id = %#v, want a nonempty string", launching["run_id"])
+	}
+	return runID
 }
 
 func TestTaskLaunchAfterShutdownIsRejected(t *testing.T) {

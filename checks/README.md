@@ -9,9 +9,12 @@ checks.
 ## Run it
 
 ```bash
-.venv/bin/semgrep --config checks/semgrep/ --error --quiet .
+.venv/bin/semgrep --config checks/semgrep/ --timeout 0 --error --quiet .
 .venv/bin/python scripts/dev.py semgrep-test .venv/bin/semgrep
 ```
+
+`--timeout 0` prevents a timed-out rule from silently skipping a file without
+failing the gate.
 
 Both run as the justfile recipe `check-semgrep`, a prerequisite of
 `check-dry`, so they also run as part of `check` and `verify`, locally and in
@@ -25,10 +28,10 @@ and `runner-defaults.yml` are Go-specific by `languages: [go]`; of their rules
 only `registry-built-outside-resolve` also has an include list. Each rule's own
 `paths.exclude` is what narrows it, and every exclusion is documented in the
 rule file it appears in. Filters that name one repository location are
-anchored with a leading `/` (the `runnertest` exclude, the `internal/runner`
-and `internal/runner/docker` includes). The others match at any depth on
-purpose: `**/*_test.go`, `**/vendor/**`, `dist`, `.tmp`, `.venv`,
-`CHANGELOG.md`.
+anchored with a leading `/` (the `runnertest` exclude, the `internal/runner`,
+`internal/runner/docker` and `internal/mcpserver` includes). The others match
+at any depth on purpose: `**/*_test.go`, `**/vendor/**`, `dist`, `.tmp`,
+`.venv`, `CHANGELOG.md`.
 
 ## Rules (`semgrep/`)
 
@@ -52,6 +55,10 @@ purpose: `**/*_test.go`, `**/vendor/**`, `dist`, `.tmp`, `.venv`,
 - `docker-test-fixtures.yml` - Docker test projects come from `dockerProject`,
   not an inline Dockerfile and Compose write; scoped by its own
   `/internal/runner/docker/*_test.go` include.
+- `mcp-run-output.yml` - live run responses use `liveRunSnapshot` to carry
+  recorded terminal reasons; MCP tests decode structured tool output through
+  one shared map assertion. Scoped by `/internal/mcpserver/*.go` (tests
+  excluded) and `/internal/mcpserver/*_test.go` includes.
 
 ## Rule tests
 

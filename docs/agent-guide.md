@@ -544,6 +544,12 @@ normal receipt with an explanation in `message`, not as a tool error.
 - **Status calls.** `get_run_status`, `wait_run`, and `stop_run` read tails
   from disk: `tail_bytes` per stream, default 4096 unlike the run tools above,
   maximum 65536, `0` disables them.
+- **Finished-run message.** Once a run has finished, its `message` is the same
+  in the run tools' receipts and in the status calls. It gives the recorded
+  reason for rejection, cancellation, or timeout - for example the operating
+  system's error for a process that failed to start, or `server shutdown` for a
+  run stopped by shutdown - appends a process error to the status text, or
+  gives the plain status text when no reason was recorded.
 - **Write scope.** A scoped receipt carries the effective absolute paths as
   `write_scope`. The same list is persisted in the run's `meta.json`. Unscoped
   runs omit the field.

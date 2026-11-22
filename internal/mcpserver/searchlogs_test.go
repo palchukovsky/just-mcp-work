@@ -158,13 +158,7 @@ func TestSearchRunLogsOffsetRoundTripsThroughGetRunLogs(t *testing.T) {
 				},
 			},
 		)
-		if err != nil || logs.IsError {
-			t.Fatalf("get_run_logs round trip = %#v, %v", logs, err)
-		}
-		logsOutput, ok := logs.StructuredContent.(map[string]any)
-		if !ok {
-			t.Fatalf("get_run_logs structured content = %T", logs.StructuredContent)
-		}
+		logsOutput := requireToolOutput(t, "get_run_logs", logs, err)
 		data, ok := logsOutput["data"].(string)
 		if !ok {
 			t.Fatalf("get_run_logs data = %#v", logsOutput["data"])
@@ -371,10 +365,7 @@ func TestSearchRunLogsRejectsInvalidInputsInBand(t *testing.T) {
 				if err != nil || result == nil || !result.IsError {
 					t.Fatalf("rejection = %#v, %v", result, err)
 				}
-				output, ok := result.StructuredContent.(map[string]any)
-				if !ok {
-					t.Fatalf("rejection structured content = %T", result.StructuredContent)
-				}
+				output := decodeToolOutput(t, "search_run_logs", result)
 				errorObject, ok := output["error"].(map[string]any)
 				if !ok {
 					t.Fatalf("rejection error = %#v", output["error"])
@@ -450,11 +441,7 @@ func callSearchRunLogs(
 	if err != nil || result == nil || result.IsError {
 		t.Fatalf("search_run_logs = %#v, %v", result, err)
 	}
-	output, ok := result.StructuredContent.(map[string]any)
-	if !ok {
-		t.Fatalf("search_run_logs structured content = %T", result.StructuredContent)
-	}
-	return output
+	return requireToolOutput(t, "search_run_logs", result, err)
 }
 
 func searchRunLogStreams(t *testing.T, output map[string]any) []map[string]any {

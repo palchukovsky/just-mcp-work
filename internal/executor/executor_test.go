@@ -53,6 +53,9 @@ func TestAwaitKeepsZeroExitWhenDrainingOutputFails(t *testing.T) {
 	if got := run.Meta().Error; !strings.Contains(got, "WaitDelay") {
 		t.Fatalf("recorded error = %q, want the wait error kept", got)
 	}
+	if got := run.Meta().Error; !strings.Contains(got, "capturing task output failed:") {
+		t.Fatalf("recorded error = %q, want the capture failure named", got)
+	}
 }
 
 func TestRunMetaReturnsDeepCopy(t *testing.T) {

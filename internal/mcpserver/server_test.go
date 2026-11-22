@@ -300,10 +300,7 @@ func TestArgvShellBlockRunsThroughMCPClient(t *testing.T) {
 			}
 			t.Fatalf("define argv shell block through MCP = %#v", defined)
 		}
-		definedOutput, ok := defined.StructuredContent.(map[string]any)
-		if !ok {
-			t.Fatalf("define argv shell block structured content = %T", defined.StructuredContent)
-		}
+		definedOutput := requireToolOutput(t, "define_shell_block", defined, err)
 		blockID, ok := definedOutput["block_id"].(string)
 		if !ok || blockID == "" {
 			t.Fatalf("define argv shell block output = %#v", definedOutput)
@@ -322,11 +319,8 @@ func TestArgvShellBlockRunsThroughMCPClient(t *testing.T) {
 					},
 				},
 			)
-			if callErr != nil || run.IsError {
-				t.Fatalf("run argv shell block through MCP = %#v, %v", run, callErr)
-			}
-			output, isMap := run.StructuredContent.(map[string]any)
-			if !isMap || output["status"] != string(runstore.StatusOK) {
+			output := requireToolOutput(t, "run_shell_command", run, callErr)
+			if output["status"] != string(runstore.StatusOK) {
 				t.Fatalf("run argv shell block structured content = %#v", run.StructuredContent)
 			}
 			if len(run.Content) == 0 {
@@ -367,11 +361,8 @@ func TestArgvShellBlockRunsThroughMCPClient(t *testing.T) {
 				},
 			},
 		)
-		if err != nil || logs.IsError {
-			t.Fatalf("read argv shell block log through MCP = %#v, %v", logs, err)
-		}
-		logsOutput, ok := logs.StructuredContent.(map[string]any)
-		if !ok || logsOutput["data"] != stdout {
+		logsOutput := requireToolOutput(t, "get_run_logs", logs, err)
+		if logsOutput["data"] != stdout {
 			t.Fatalf("argv shell block log content = %#v", logs.StructuredContent)
 		}
 	})
@@ -677,6 +668,41 @@ func withMCPClientSession(t *testing.T, server *Server, test func(*mcp.ClientSes
 		}
 	}()
 	test(clientSession)
+}
+
+func callToolOutput(
+	t *testing.T,
+	session *mcp.ClientSession,
+	name string,
+	args map[string]any,
+) map[string]any {
+	t.Helper()
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: name, Arguments: args,
+	})
+	return requireToolOutput(t, name, result, err)
+}
+
+func requireToolOutput(
+	t *testing.T,
+	name string,
+	result *mcp.CallToolResult,
+	err error,
+) map[string]any {
+	t.Helper()
+	if err != nil || result.IsError {
+		t.Fatalf("%s = %#v, %v", name, result, err)
+	}
+	return decodeToolOutput(t, name, result)
+}
+
+func decodeToolOutput(t *testing.T, name string, result *mcp.CallToolResult) map[string]any {
+	t.Helper()
+	output, ok := result.StructuredContent.(map[string]any)
+	if !ok {
+		t.Fatalf("%s structured content = %#v", name, result.StructuredContent)
+	}
+	return output
 }
 
 // TestListTasksExplainsAnEmptyRunner keeps the reason for a taskless runner in
@@ -2503,8 +2529,8 @@ func TestEarlyRejectionsReachMCPClientWithWorktreeRoot(t *testing.T) {
 				t.Errorf("%s %v = %#v, %v; want a tool error result", tc.tool, tc.args, result, err)
 				continue
 			}
-			output, ok := result.StructuredContent.(map[string]any)
-			if !ok || output["worktree_root"] != server.workspace.WorktreeRoot() {
+			output := decodeToolOutput(t, tc.tool, result)
+			if output["worktree_root"] != server.workspace.WorktreeRoot() {
 				t.Errorf("%s %v structured content = %#v", tc.tool, tc.args, result.StructuredContent)
 				continue
 			}

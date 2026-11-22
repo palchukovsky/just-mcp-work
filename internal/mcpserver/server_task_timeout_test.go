@@ -51,7 +51,7 @@ func TestRunToolsTaskTimeoutOverrides(t *testing.T) {
 					if tc.present {
 						args["task_timeout_ms"] = tc.value
 					}
-					receipt := callTaskTimeoutTool(t, session, tool, args)
+					receipt := callToolOutput(t, session, tool, args)
 					runID := taskTimeoutRunID(t, receipt)
 					assertTaskTimeout(t, receipt, tc.wantMS)
 					meta, err := server.store.Get(runID)
@@ -104,16 +104,16 @@ func TestRunToolsTaskTimeoutExecution(t *testing.T) {
 					if tc.present {
 						args["task_timeout_ms"] = tc.value
 					}
-					receipt := callTaskTimeoutTool(t, session, tool, args)
+					receipt := callToolOutput(t, session, tool, args)
 					runID := taskTimeoutRunID(t, receipt)
 					if tc.want == runstore.StatusRunning {
 						// The inherited 1ms limit must not terminate an overridden run.
 						time.Sleep(20 * time.Millisecond)
-						receipt = callTaskTimeoutTool(t, session, "get_run_status", map[string]any{
+						receipt = callToolOutput(t, session, "get_run_status", map[string]any{
 							"run_id": runID,
 						})
 					} else {
-						receipt = callTaskTimeoutTool(t, session, "wait_run", map[string]any{
+						receipt = callToolOutput(t, session, "wait_run", map[string]any{
 							"run_id":      runID,
 							"max_wait_ms": 5000,
 						})
@@ -147,8 +147,8 @@ func TestRunToolsTaskTimeoutRejectsBeforeRunStart(t *testing.T) {
 					if err != nil || !result.IsError {
 						t.Fatalf("invalid timeout = %#v, %v", result, err)
 					}
-					output, ok := result.StructuredContent.(map[string]any)
-					if !ok || output["worktree_root"] != server.workspace.WorktreeRoot() {
+					output := decodeToolOutput(t, tool, result)
+					if output["worktree_root"] != server.workspace.WorktreeRoot() {
 						t.Fatalf("invalid timeout structured content = %#v", result.StructuredContent)
 					}
 					toolErr, ok := output["error"].(map[string]any)
@@ -175,16 +175,16 @@ func TestTaskTimeoutOverrideIsIsolatedFromConcurrentRuns(t *testing.T) {
 	withMCPClientSession(t, server, func(session *mcp.ClientSession) {
 		args := taskTimeoutArguments("start_task")
 		args["task_timeout_ms"] = 0
-		unlimited := callTaskTimeoutTool(t, session, "start_task", args)
-		inherited := callTaskTimeoutTool(t, session, "start_shell_command",
+		unlimited := callToolOutput(t, session, "start_task", args)
+		inherited := callToolOutput(t, session, "start_shell_command",
 			taskTimeoutArguments("start_shell_command"))
-		finished := callTaskTimeoutTool(t, session, "wait_run", map[string]any{
+		finished := callToolOutput(t, session, "wait_run", map[string]any{
 			"run_id": inherited["run_id"], "max_wait_ms": 5000,
 		})
 		if finished["status"] != string(runstore.StatusTimeout) {
 			t.Fatalf("inherited timeout = %#v", finished)
 		}
-		stillRunning := callTaskTimeoutTool(t, session, "get_run_status", map[string]any{
+		stillRunning := callToolOutput(t, session, "get_run_status", map[string]any{
 			"run_id": unlimited["run_id"],
 		})
 		if stillRunning["status"] != string(runstore.StatusRunning) {
@@ -201,7 +201,7 @@ func TestSynchronousTaskTimeoutIsIndependentFromWait(t *testing.T) {
 			args := taskTimeoutArguments(tool)
 			args["task_timeout_ms"] = 1
 			args["max_wait_ms"] = -1
-			finished := callTaskTimeoutTool(t, session, tool, args)
+			finished := callToolOutput(t, session, tool, args)
 			if finished["status"] != string(runstore.StatusTimeout) {
 				t.Fatalf("synchronous overridden timeout = %#v", finished)
 			}
@@ -225,26 +225,6 @@ func taskTimeoutArguments(tool string) map[string]any {
 		args["max_wait_ms"] = 0
 	}
 	return args
-}
-
-func callTaskTimeoutTool(
-	t *testing.T,
-	session *mcp.ClientSession,
-	name string,
-	args map[string]any,
-) map[string]any {
-	t.Helper()
-	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
-		Name: name, Arguments: args,
-	})
-	if err != nil || result.IsError {
-		t.Fatalf("%s = %#v, %v", name, result, err)
-	}
-	output, ok := result.StructuredContent.(map[string]any)
-	if !ok {
-		t.Fatalf("%s structured content = %#v", name, result.StructuredContent)
-	}
-	return output
 }
 
 func assertTaskTimeout(t *testing.T, receipt map[string]any, wantMS int64) {

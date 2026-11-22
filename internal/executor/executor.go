@@ -234,7 +234,7 @@ func (r *Run) await() {
 	// it stays out of the status and is reported as what it is.
 	var exitErr *exec.ExitError
 	if waitErr != nil && exited && !errors.As(waitErr, &exitErr) {
-		errText = joinErrorText(errText, waitErr)
+		errText = joinErrorText(errText, fmt.Errorf("capturing task output failed: %w", waitErr))
 		if status == runstore.StatusOK {
 			message = "Task exited with a zero status; capturing its output failed: " +
 				waitErr.Error()

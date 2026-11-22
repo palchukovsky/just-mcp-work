@@ -920,6 +920,12 @@ func TestStatusRepairsFailedFinalMetadata(t *testing.T) {
 	if err != nil || stored.Run.Status != runstore.StatusCancelled {
 		t.Fatalf("repaired terminal metadata = %#v, %v", stored, err)
 	}
+	if stored.Run.Error != "server shutdown" {
+		t.Fatalf("repaired terminal error = %q, want server shutdown", stored.Run.Error)
+	}
+	if status.Message != stored.Run.Error {
+		t.Errorf("repaired terminal status message = %q, want %q", status.Message, stored.Run.Error)
+	}
 }
 
 func TestListRunsRepairsFailedFinalMetadata(t *testing.T) {
@@ -981,7 +987,7 @@ func failedTerminalRun(t *testing.T) (*Server, string, string) {
 	if !live {
 		t.Fatal("started run is not locally managed")
 	}
-	if stopErr := run.Stop(); stopErr == nil {
+	if stopErr := run.StopWithReason("server shutdown"); stopErr == nil {
 		t.Fatal("terminal metadata write must fail while the run directory is read-only")
 	}
 	deadline := time.Now().Add(time.Second)
@@ -1006,14 +1012,38 @@ func failedTerminalRun(t *testing.T) (*Server, string, string) {
 	return server, started.RunID, command
 }
 
-func TestTimeoutStatusUsesPersistedDiagnostic(t *testing.T) {
-	meta := runstore.Meta{
-		RunID:  "019f7ac4-0000-7000-8000-000000000000",
-		Status: runstore.StatusTimeout,
-		Error:  "Task exceeded configured timeout of 15m0s; adjust --timeout or JMW_TIMEOUT.",
-	}
-	if result := resultForMeta(meta); result.Message != meta.Error {
-		t.Fatalf("timeout status result = %#v", result)
+func TestStatusUsesPersistedDiagnostic(t *testing.T) {
+	const timeout = "Task exceeded configured timeout of 15m0s; adjust --timeout or JMW_TIMEOUT."
+	const stopped = "rediscovery of task \"fake:echo\": launch stopped by stop_run"
+	const rejected = "unknown task_id \"fake:missing\" for project \".\""
+	for _, tc := range []struct {
+		status       runstore.Status
+		diagnostic   string
+		plainMessage string
+		errorMessage string
+	}{
+		{runstore.StatusRunning, "metadata write failed", "Task is running", "Task is running"},
+		{runstore.StatusOK, "capture failed", "OK", "OK: capture failed"},
+		{
+			runstore.StatusNonzero,
+			"exit status 2",
+			"Task exited with a non-zero status",
+			"Task exited with a non-zero status: exit status 2",
+		},
+		{runstore.StatusTimeout, timeout, "Task timed out", timeout},
+		{runstore.StatusCancelled, stopped, "Task cancelled", stopped},
+		{runstore.StatusSpawnError, rejected, "Failed to start task", rejected},
+	} {
+		t.Run(string(tc.status), func(t *testing.T) {
+			meta := runstore.Meta{Status: tc.status}
+			if got := resultForMeta(meta).Message; got != tc.plainMessage {
+				t.Errorf("message without diagnostic = %q, want %q", got, tc.plainMessage)
+			}
+			meta.Error = tc.diagnostic
+			if got := resultForMeta(meta).Message; got != tc.errorMessage {
+				t.Errorf("message with diagnostic = %q, want %q", got, tc.errorMessage)
+			}
+		})
 	}
 }
 
