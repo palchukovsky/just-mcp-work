@@ -115,7 +115,7 @@ func newRunner(binary string, mode runner.Mode, specs []taskSpec) *Runner {
 	return &Runner{
 		binary: binary,
 		mode:   mode,
-		table:  taskTable(specs).Clone(slices.Clone[[]string]),
+		table:  taskTable(specs).Clone(slices.Clone),
 	}
 }
 
