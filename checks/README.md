@@ -9,12 +9,15 @@ checks.
 ## Run it
 
 ```bash
-.venv/bin/semgrep --config checks/semgrep/ --timeout 0 --error --quiet .
+.venv/bin/python scripts/dev.py semgrep-scan .venv/bin/semgrep
 .venv/bin/python scripts/dev.py semgrep-test .venv/bin/semgrep
 ```
 
-`--timeout 0` prevents a timed-out rule from silently skipping a file without
-failing the gate.
+Any finding or Semgrep error at any level fails the gate. Errors such as a
+partially parsed file, a rule parse error, an invalid config, or a timeout
+name the file or rule and the error type. Rewrite constructs Semgrep cannot
+parse to keep their files in the scan. The tree scan uses `--timeout 0` so
+rules can finish on slow machines.
 
 Both run as the justfile recipe `check-semgrep`, a prerequisite of
 `check-dry`, so they also run as part of `check` and `verify`, locally and in

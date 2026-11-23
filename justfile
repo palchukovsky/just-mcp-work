@@ -97,18 +97,18 @@ check: fmt-check tidy-check check-dry
 # Run the non-mutating build, lint, and test checks.
 check-dry: lint vet test test-race build check-semgrep
 
-# Disable timeouts: a timed-out rule silently skips the file without failing the gate.
-# Run the project-specific invariant rule set and prove that every rule has a passing rule test.
+# The gate fails on any finding or Semgrep error.
+# Run the project-specific invariant rules and verify that every rule has a passing test.
 [unix]
 check-semgrep:
-    {{ semgrep }} --config checks/semgrep/ --timeout 0 --error --quiet .
+    "{{ venv_python }}" scripts/dev.py semgrep-scan "{{ semgrep }}"
     "{{ venv_python }}" scripts/dev.py semgrep-test "{{ semgrep }}"
 
-# Disable timeouts: a timed-out rule silently skips the file without failing the gate.
-# Run the project-specific invariant rule set and prove that every rule has a passing rule test.
+# The gate fails on any finding or Semgrep error.
+# Run the project-specific invariant rules and verify that every rule has a passing test.
 [windows]
 check-semgrep:
-    {{ semgrep }} --config checks/semgrep/ --timeout 0 --error --quiet .
+    & "{{ venv_python }}" scripts/dev.py semgrep-scan "{{ semgrep }}"
     & "{{ venv_python }}" scripts/dev.py semgrep-test "{{ semgrep }}"
 
 # Run all project checks, including the MCP smoke test.

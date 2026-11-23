@@ -61,6 +61,33 @@ def gofmt_check(_: argparse.Namespace) -> None:
         raise SystemExit("Go files need formatting:\n" + completed.stdout)
 
 
+def semgrep_scan(args: argparse.Namespace) -> None:
+    """Fail on any finding or Semgrep error in the tree scan."""
+    # A rule timeout is a gate error; disable it so slow machines can finish.
+    report = semgrep_json(
+        args.semgrep, (0,), "--config", str(SEMGREP_RULES), "--timeout", "0", "."
+    )
+    if not isinstance(report, dict):
+        raise SystemExit(f"semgrep-scan: expected a JSON object, got {report!r}")
+    problems: list[str] = []
+    errors = report.get("errors")
+    if isinstance(errors, list):
+        problems.extend(format_semgrep_error(error) for error in errors)
+    else:
+        problems.append(f"semgrep-scan: expected an errors list, got {errors!r}")
+    results = report.get("results")
+    if isinstance(results, list):
+        for result in results:
+            message = " ".join(result["extra"]["message"].splitlines())
+            problems.append(
+                f"{result['path']}:{result['start']['line']}: {result['check_id']}: {message}"
+            )
+    else:
+        problems.append(f"semgrep-scan: expected a results list, got {results!r}")
+    if problems:
+        raise SystemExit("\n".join(problems))
+
+
 def semgrep_test(args: argparse.Namespace) -> None:
     """Fail unless every Semgrep rule is proven by a passing rule test."""
     try:
@@ -175,6 +202,56 @@ def semgrep_test(args: argparse.Namespace) -> None:
         raise SystemExit("\n".join(problems))
 
 
+def format_semgrep_error(error: object) -> str:
+    unexpected = f"Semgrep error: unexpected entry {error!r}"
+    if not isinstance(error, dict):
+        return unexpected
+
+    kind = error.get("type")
+    positions = error.get("spans", [])
+    position_file = "file"
+    if isinstance(kind, list) and kind:
+        if kind[0] == "PartialParsing":
+            if len(kind) != 2:
+                return unexpected
+            positions = kind[1]
+            position_file = "path"
+        kind = kind[0]
+
+    level = error.get("level")
+    if not isinstance(kind, str) or not isinstance(level, str):
+        return unexpected
+    path, rule, message = (error.get(key) for key in ("path", "rule_id", "message"))
+    if any(
+        value is not None and not isinstance(value, str)
+        for value in (path, rule, message)
+    ):
+        return unexpected
+    if not isinstance(positions, list):
+        return unexpected
+
+    locations = []
+    for position in positions:
+        try:
+            file = position[position_file]
+            start = position["start"]["line"]
+            end = position["end"]["line"]
+        except (KeyError, TypeError):
+            return unexpected
+        if not isinstance(file, str) or type(start) is not int or type(end) is not int:
+            return unexpected
+        lines = f"{start}-{end}" if start != end else str(start)
+        locations.append(f"{file}:{lines}")
+    if not positions and path:
+        locations.append(path)
+    if rule:
+        locations.append(f"rule {rule}")
+    parts = [f"Semgrep {level}: {kind}", *dict.fromkeys(locations)]
+    if message:
+        parts.append(message.splitlines()[0])
+    return ": ".join(parts)
+
+
 def semgrep_json(
     semgrep: str, accepted: tuple[int, ...], *arguments: str
 ) -> dict[str, object]:
@@ -188,18 +265,25 @@ def semgrep_json(
         env={**os.environ, "PYTHONUTF8": "1"},
         capture_output=True,
     )
+    try:
+        report = json.loads(completed.stdout)
+    except json.JSONDecodeError as error:
+        if completed.returncode in accepted:
+            raise SystemExit(
+                f"semgrep {' '.join(arguments)} printed no JSON "
+                f"(exit {completed.returncode}):\n{completed.stderr[-2000:]}"
+            ) from error
+        report = None
     if completed.returncode not in accepted:
+        errors = report.get("errors") if isinstance(report, dict) else None
+        detail = completed.stderr[-2000:]
+        if isinstance(errors, list) and errors:
+            detail = "\n".join(format_semgrep_error(error) for error in errors)
         raise SystemExit(
             f"semgrep {' '.join(arguments)} exited {completed.returncode}, "
-            f"want one of {accepted}:\n{completed.stderr[-2000:]}"
+            f"want one of {accepted}:\n{detail}"
         )
-    try:
-        return json.loads(completed.stdout)
-    except json.JSONDecodeError as error:
-        raise SystemExit(
-            f"semgrep {' '.join(arguments)} printed no JSON "
-            f"(exit {completed.returncode}):\n{completed.stderr[-2000:]}"
-        ) from error
+    return report
 
 
 def build(args: argparse.Namespace) -> None:
@@ -948,6 +1032,9 @@ def parse_args() -> argparse.Namespace:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("ensure-venv").set_defaults(func=ensure_venv)
     commands.add_parser("gofmt-check").set_defaults(func=gofmt_check)
+    scan_parser = commands.add_parser("semgrep-scan")
+    scan_parser.add_argument("semgrep")
+    scan_parser.set_defaults(func=semgrep_scan)
     semgrep_parser = commands.add_parser("semgrep-test")
     semgrep_parser.add_argument("semgrep")
     semgrep_parser.set_defaults(func=semgrep_test)
