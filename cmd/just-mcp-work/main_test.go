@@ -1664,6 +1664,22 @@ func initSnippetArgs(t *testing.T, output string) []string {
 	return snippet.Servers["just-mcp-work"].Args
 }
 
+func writeLinkedWorktreeMarkers(t *testing.T, entryDir, worktreeDir string) {
+	t.Helper()
+	worktreeGit := filepath.Join(worktreeDir, ".git")
+	for path, contents := range map[string]string{
+		filepath.Join(entryDir, "gitdir"): worktreeGit + "\n",
+		worktreeGit:                       "gitdir: " + entryDir + "\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestInitSnippetPinsSelectedLinkedWorktreeWhenCWDIsDifferent(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -1674,17 +1690,7 @@ func TestInitSnippetPinsSelectedLinkedWorktreeWhenCWDIsDifferent(t *testing.T) {
 	worktreeDir := filepath.Join(base, "linked")
 	selectedDir := filepath.Join(worktreeDir, "nested")
 	entryDir := filepath.Join(mainDir, ".git", "worktrees", "feature")
-	for path, contents := range map[string]string{
-		filepath.Join(entryDir, "gitdir"):  filepath.Join(worktreeDir, ".git") + "\n",
-		filepath.Join(worktreeDir, ".git"): "gitdir: " + entryDir + "\n",
-	} {
-		if mkdirErr := os.MkdirAll(filepath.Dir(path), 0o750); mkdirErr != nil {
-			t.Fatal(mkdirErr)
-		}
-		if writeErr := os.WriteFile(path, []byte(contents), 0o600); writeErr != nil {
-			t.Fatal(writeErr)
-		}
-	}
+	writeLinkedWorktreeMarkers(t, entryDir, worktreeDir)
 	for _, path := range []string{callerDir, selectedDir} {
 		if mkdirErr := os.MkdirAll(path, 0o750); mkdirErr != nil {
 			t.Fatal(mkdirErr)
@@ -3447,17 +3453,7 @@ func TestResolveServeRootAnchorsOnlyImplicitLinkedWorktree(t *testing.T) {
 	worktreeDir := filepath.Join(base, "linked")
 	nested := filepath.Join(worktreeDir, "nested")
 	entryDir := filepath.Join(mainDir, ".git", "worktrees", "feature")
-	for path, contents := range map[string]string{
-		filepath.Join(entryDir, "gitdir"):  filepath.Join(worktreeDir, ".git") + "\n",
-		filepath.Join(worktreeDir, ".git"): "gitdir: " + entryDir + "\n",
-	} {
-		if mkdirErr := os.MkdirAll(filepath.Dir(path), 0o750); mkdirErr != nil {
-			t.Fatal(mkdirErr)
-		}
-		if writeErr := os.WriteFile(path, []byte(contents), 0o600); writeErr != nil {
-			t.Fatal(writeErr)
-		}
-	}
+	writeLinkedWorktreeMarkers(t, entryDir, worktreeDir)
 	if mkdirErr := os.MkdirAll(nested, 0o750); mkdirErr != nil {
 		t.Fatal(mkdirErr)
 	}
@@ -5110,7 +5106,87 @@ func TestInitReportsWorkspaceChangesOutsideDir(t *testing.T) {
 			}
 			assertInitOutsideDirPaths(t, root, project, output, tt.pathPrefix, listing)
 			if tt.dryRun {
-				assertInitScopeReportDryRunDidNotWrite(t, root, project, anchor)
+				if info, err := os.Lstat(project); err != nil || !info.IsDir() {
+					t.Fatalf("dry run did not preserve the project directory: %v, %v", info, err)
+				}
+				assertInitScopeReportDryRunDidNotWrite(
+					t,
+					root,
+					[]string{root, anchor, project},
+					map[string]string{anchor: "{}\n"},
+				)
+			}
+		})
+	}
+}
+
+func TestInitReportsSymlinkedInstructionDestinationOutsideDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation may require elevated privileges on Windows")
+	}
+	for _, tt := range []struct {
+		name   string
+		header string
+		dryRun bool
+	}{
+		{"apply", "Files written outside --dir:", false},
+		{"dry-run", "Files to be written outside --dir:", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			project := filepath.Join(root, "project")
+			shared := filepath.Join(root, "shared")
+			for _, dir := range []string{project, shared} {
+				if err := os.Mkdir(dir, 0o750); err != nil {
+					t.Fatal(err)
+				}
+			}
+			anchor := filepath.Join(root, ".mcp.json")
+			instruction := filepath.Join(shared, "AGENTS.md")
+			originals := map[string]string{anchor: "{}\n", instruction: "# Shared instructions\n"}
+			for path, contents := range originals {
+				if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			link := filepath.Join(project, "AGENTS.md")
+			linkTarget := filepath.Join("..", "shared", "AGENTS.md")
+			if err := os.Symlink(linkTarget, link); err != nil {
+				t.Fatal(err)
+			}
+			canonicalRoot, err := filepath.EvalSymlinks(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := append(
+				initArgsWithRunnerModesWithoutAI(project), "--instructions-target", "project",
+			)
+			_, diagnostics := runInitForScopeReport(t, args, tt.dryRun)
+			_, listing, _ := strings.Cut(diagnostics, "\n"+tt.header+"\n")
+			wantLine := "  " + filepath.Join(canonicalRoot, "shared", "AGENTS.md") + "\n"
+			if !strings.Contains(listing, wantLine) {
+				t.Errorf(
+					"missing resolved destination %q under %q:\n%s", wantLine, tt.header, diagnostics,
+				)
+			}
+			if got, readErr := os.Readlink(link); readErr != nil || got != linkTarget {
+				t.Fatalf("instruction symlink = %q, %v, want %q", got, readErr, linkTarget)
+			}
+			if tt.dryRun {
+				assertInitScopeReportDryRunDidNotWrite(
+					t,
+					root,
+					[]string{root, anchor, project, link, shared, instruction},
+					originals,
+				)
+				return
+			}
+			got, err := os.ReadFile(instruction)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) == originals[instruction] {
+				t.Error("apply did not update the shared instruction")
 			}
 		})
 	}
@@ -5130,6 +5206,40 @@ func TestInitOmitsWorkspaceChangeReportAtScopeRoot(t *testing.T) {
 			if strings.Contains(diagnostics, "The workspace root is") ||
 				strings.Contains(diagnostics, "outside --dir") {
 				t.Fatalf("unexpected workspace report when --dir is the scope root:\n%s", diagnostics)
+			}
+		})
+	}
+}
+
+func TestInitOmitsWorkspaceChangeReportAtSymlinkedWorktreeRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation may require elevated privileges on Windows")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	worktree := filepath.Join(root, "linked")
+	entry := filepath.Join(root, "main", ".git", "worktrees", "linked")
+	writeLinkedWorktreeMarkers(t, entry, worktree)
+	link := filepath.Join(root, "alias")
+	if err := os.Symlink(worktree, link); err != nil {
+		t.Fatal(err)
+	}
+	want := "Agent instructions target workspace resolves to directory " + worktree + ".\n" +
+		"The instruction files are not in the directory --dir named (" + link + ").\n"
+	for _, tt := range []struct {
+		name   string
+		dryRun bool
+	}{
+		{"dry-run", true},
+		{"apply", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			args := initArgsWithRunnerModesWithoutAI(link)
+			_, diagnostics := runInitForScopeReport(t, args, tt.dryRun)
+			if diagnostics != want {
+				t.Errorf("init diagnostics = %q, want %q", diagnostics, want)
 			}
 		})
 	}
@@ -5201,29 +5311,27 @@ func assertInitOutsideDirPaths(
 	}
 }
 
-func assertInitScopeReportDryRunDidNotWrite(t *testing.T, root, project, anchor string) {
+func assertInitScopeReportDryRunDidNotWrite(
+	t *testing.T,
+	root string,
+	wantEntries []string,
+	originals map[string]string,
+) {
 	t.Helper()
-	rootEntries, err := os.ReadDir(root)
-	if err != nil {
+	var entries []string
+	if err := filepath.WalkDir(root, func(path string, _ os.DirEntry, err error) error {
+		entries = append(entries, path)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if len(rootEntries) != 2 || rootEntries[0].Name() != ".mcp.json" ||
-		rootEntries[1].Name() != "project" {
-		t.Fatalf("dry run changed workspace entries: %v", rootEntries)
+	if !slices.Equal(entries, wantEntries) {
+		t.Errorf("dry-run workspace entries = %v, want %v", entries, wantEntries)
 	}
-	projectEntries, err := os.ReadDir(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(projectEntries) != 0 {
-		t.Fatalf("dry run changed project entries: %v", projectEntries)
-	}
-	contents, err := os.ReadFile(anchor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(contents) != "{}\n" {
-		t.Fatalf("dry run changed workspace anchor: %q", contents)
+	for path, want := range originals {
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Errorf("dry run changed %s: got %q, %v, want %q", path, got, err, want)
+		}
 	}
 }
 
