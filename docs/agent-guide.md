@@ -623,7 +623,13 @@ same task with any arguments. Both report `runs`, `measured_runs`, `last`,
   `server shutdown`. The server refuses new runs once shutdown has begun.
 - `stop_run` works only for runs this server process started. A run owned by
   another process reports its `owner_pid` and is left alone. It also stops a
-  run still launching, which ends `cancelled`.
+  run still launching, which ends `cancelled`. After cancelling a launch,
+  `stop_run` waits at most twice the configured shutdown grace period plus one
+  second (the shutdown budget), or until the request is cancelled. If the launch
+  does not resolve in that budget, it returns a tool error naming the run and
+  the bound:
+  `launch of run "<id>" did not stop within <duration>
+  after stop_run cancelled it`.
 - When the client sends a progress token, a synchronous run emits progress
   notifications every 10 seconds.
 

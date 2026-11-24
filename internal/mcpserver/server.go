@@ -2239,10 +2239,20 @@ func (s *Server) stopRun(
 		fmt.Errorf("launch stopped by stop_run"),
 	)
 	if launching {
+		budget := shutdownBudget(s.config.Grace)
+		timer := time.NewTimer(budget)
+		defer timer.Stop()
 		select {
 		case <-resolved:
 		case <-ctx.Done():
 			return toolErrorResult(context.Cause(ctx)), s.rejectedStatus(context.Cause(ctx)), nil
+		case <-timer.C:
+			err := fmt.Errorf(
+				"launch of run %q did not stop within %s after stop_run cancelled it",
+				input.RunID,
+				budget,
+			)
+			return toolErrorResult(err), s.rejectedStatus(err), nil
 		}
 	}
 	run, live := s.manager.Get(input.RunID)

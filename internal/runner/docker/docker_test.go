@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
@@ -898,6 +899,60 @@ func dockerProject(t *testing.T) string {
 		}
 	}
 	return dir
+}
+
+func TestComposeCacheCancelledWaiter(t *testing.T) {
+	dir := dockerProject(t)
+	r := newTestRunner()
+	stub := stubCompose(t, r, nil, []string{"api"})
+	cache := r.caches.Entry(dir)
+	if err := cache.Lock(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer cache.Unlock()
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	cause := errors.New("compose step cancelled")
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.discoverCompose(ctx, dir, []string{"compose.yaml"})
+		done <- err
+	}()
+	cancel(cause)
+	select {
+	case err := <-done:
+		if !errors.Is(err, cause) || !strings.Contains(err.Error(), "wait for compose discovery") ||
+			!strings.Contains(err.Error(), dir) {
+			t.Fatalf("compose cache wait = %v, want wait naming directory and cause", err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("cancelled compose discovery waited for held cache entry")
+	}
+	if len(stub.calls) != 0 || cache.Valid {
+		t.Fatalf("cancelled wait ran listing or cached a result: calls=%v, valid=%v", stub.calls, cache.Valid)
+	}
+}
+
+func TestComposeCacheRejectsCancelledHit(t *testing.T) {
+	dir := dockerProject(t)
+	r := newTestRunner()
+	stub := stubCompose(t, r, nil, []string{"api"})
+	files := []string{"compose.yaml"}
+	if _, err := r.discoverCompose(t.Context(), dir, files); err != nil {
+		t.Fatal(err)
+	}
+	calls := len(stub.calls)
+	cause := errors.New("compose step expired")
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cancel(cause)
+	for range 128 {
+		if _, err := r.discoverCompose(ctx, dir, files); !errors.Is(err, cause) {
+			t.Fatalf("cancelled compose cache hit = %v, want %v", err, cause)
+		}
+	}
+	if len(stub.calls) != calls {
+		t.Fatal("cancelled compose cache hit ran listing")
+	}
 }
 
 func TestDockerTaskTable(t *testing.T) {

@@ -245,6 +245,8 @@ func TestLaunchUnknownTaskIncludesDiscoveryIssue(t *testing.T) {
 type launchBlockingRunner struct {
 	handlerRunner
 	entered              chan struct{}
+	cache                *runner.DirCacheEntry[bool]
+	release              <-chan struct{}
 	cancelOnBuild        context.CancelCauseFunc
 	discovery            bool
 	version              bool
@@ -412,6 +414,17 @@ func (r *launchBlockingRunner) BuildCommand(
 		return (taskTimeoutRunner{handlerRunner: r.handlerRunner}).BuildCommand(ctx, dir, task, args)
 	}
 	close(r.entered)
+	if r.cache != nil {
+		if err := r.cache.Lock(ctx); err != nil {
+			return nil, fmt.Errorf("wait for discovery cache: %w", err)
+		}
+		defer r.cache.Unlock()
+		return r.handlerRunner.BuildCommand(ctx, dir, task, args)
+	}
+	if r.release != nil {
+		<-r.release
+		return nil, fmt.Errorf("wait for launch release: %w", context.Cause(ctx))
+	}
 	<-ctx.Done()
 	if r.succeedAfterDeadline {
 		return (taskTimeoutRunner{handlerRunner: r.handlerRunner}).BuildCommand(ctx, dir, task, args)
@@ -1213,5 +1226,123 @@ func TestStopLaunchPromotedToLiveRun(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("stop_run did not stop promoted launch")
+	}
+}
+
+func TestStopLaunchCacheWait(t *testing.T) {
+	var cache runner.DirCache[bool]
+	entry := cache.Entry(t.TempDir())
+	if err := entry.Lock(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer entry.Unlock()
+	r := &launchBlockingRunner{entered: make(chan struct{}), cache: entry}
+	server := newRunnerTestServer(t, t.TempDir(), r)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	receipts := make(chan runTaskOutput, 1)
+	go func() {
+		_, _, receipt := server.startTaskRun(ctx, runTaskInput{
+			ProjectPath: ".",
+			TaskID:      "fake:echo",
+		})
+		receipts <- receipt
+	}()
+	select {
+	case <-r.entered:
+	case <-ctx.Done():
+		t.Fatal("launch did not reach cache wait")
+	}
+	_, listed, err := server.listRuns(ctx, nil, listRunsInput{})
+	if err != nil || len(listed.Runs) != 1 {
+		t.Fatalf("launching runs = %#v, %v", listed, err)
+	}
+	runID := listed.Runs[0].RunID
+	stopped := make(chan runStatusOutput, 1)
+	go func() {
+		_, output, stopErr := server.stopRun(ctx, nil, stopRunInput{RunID: runID})
+		if stopErr != nil {
+			t.Errorf("stop cache-blocked launch: %v", stopErr)
+		}
+		stopped <- output
+	}()
+	select {
+	case output := <-stopped:
+		if output.Error != nil || output.Status != runstore.StatusCancelled ||
+			!strings.Contains(output.Message, "launch stopped by stop_run") {
+			t.Fatalf("stop cache-blocked launch = %#v, want cancelled with stop_run cause", output)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("stop_run did not cancel launch while cache entry was held")
+	}
+	select {
+	case receipt := <-receipts:
+		if receipt.Status != runstore.StatusCancelled {
+			t.Fatalf("cache-blocked launch = %#v, want cancelled with stop_run cause", receipt)
+		}
+		assertCancelledLaunchLedger(t, server, receipt)
+	case <-ctx.Done():
+		t.Fatal("cache-blocked launch did not resolve")
+	}
+}
+
+func TestStopLaunchResolutionBound(t *testing.T) {
+	release := make(chan struct{})
+	r := &launchBlockingRunner{entered: make(chan struct{}), release: release}
+	server := newRunnerTestServer(t, t.TempDir(), r)
+	server.config.Grace = 5 * time.Millisecond
+	budget := shutdownBudget(server.config.Grace)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	receipts := make(chan runTaskOutput, 1)
+	go func() {
+		_, _, receipt := server.startTaskRun(ctx, runTaskInput{
+			ProjectPath: ".",
+			TaskID:      "fake:echo",
+		})
+		receipts <- receipt
+	}()
+	defer func() {
+		close(release)
+		select {
+		case <-receipts:
+		case <-ctx.Done():
+			t.Error("released launch did not resolve")
+		}
+	}()
+	select {
+	case <-r.entered:
+	case <-ctx.Done():
+		t.Fatal("launch did not enter uncancellable wait")
+	}
+	_, listed, err := server.listRuns(ctx, nil, listRunsInput{})
+	if err != nil || len(listed.Runs) != 1 {
+		t.Fatalf("launching runs = %#v, %v", listed, err)
+	}
+	runID := listed.Runs[0].RunID
+	want := fmt.Sprintf(
+		"launch of run %q did not stop within %s after stop_run cancelled it",
+		runID,
+		budget,
+	)
+	stopped := make(chan runStatusOutput, 1)
+	started := time.Now()
+	go func() {
+		result, output, stopErr := server.stopRun(ctx, nil, stopRunInput{RunID: runID})
+		if stopErr != nil || result == nil || !result.IsError {
+			t.Errorf("stop unresolved launch = %#v, %v, want tool error", result, stopErr)
+		}
+		stopped <- output
+	}()
+	select {
+	case output := <-stopped:
+		if output.Error == nil || output.Error.Message != want {
+			t.Fatalf("stop unresolved launch = %#v, want %q", output, want)
+		}
+		if elapsed := time.Since(started); elapsed < budget {
+			t.Fatalf("stop_run returned after %s, before launch resolution budget %s", elapsed, budget)
+		}
+	case <-time.After(budget + 500*time.Millisecond):
+		t.Fatal("stop_run exceeded launch resolution budget")
 	}
 }
