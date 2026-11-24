@@ -1207,10 +1207,11 @@ func (s *Server) startTaskRun(
 	}
 	defer s.manager.Release(handle.Meta.RunID)
 	d := discoveryTimeout(config)
+	deadline := runner.Deadline{Timeout: d, TaskTimeout: d < discoveryDeadline}
 	project, err := s.workspace.Find(
 		launchCtx,
 		input.ProjectPath,
-		runner.Deadline{Timeout: d, TaskTimeout: d < discoveryDeadline},
+		deadline,
 	)
 	if launchCtx.Err() != nil {
 		reason := fmt.Errorf("project discovery: %w", context.Cause(launchCtx))
@@ -1272,18 +1273,18 @@ func (s *Server) startTaskRun(
 		versionCtx, cancelVersion := runner.CallContext(
 			launchCtx,
 			fmt.Sprintf("launch-time %s version query for task %q", runnerName, task.ID),
-			runner.Deadline{Timeout: d, TaskTimeout: d < discoveryDeadline},
+			deadline,
 		)
 		defer cancelVersion()
 		runnerVersion, versionErr := versionProvider.RunnerVersion(versionCtx)
+		versionErr = runner.AttachCause(versionCtx, versionErr)
 		if launchCtx.Err() != nil {
 			reason := fmt.Errorf("runner version for task %q: %w", task.ID, context.Cause(launchCtx))
 			return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
 		}
 		if versionErr == nil {
 			handle.Meta.RunnerVersion = runnerVersion
-		} else if errors.Is(versionCtx.Err(), context.DeadlineExceeded) {
-			versionErr = runner.AttachCause(versionCtx, versionErr)
+		} else if runner.CallDeadlineExceeded(versionCtx) {
 			return nil, stats, receiptForHandle(handle, s.reject(handle, versionErr))
 		}
 	}
@@ -1301,7 +1302,7 @@ func (s *Server) startTaskRun(
 	buildCtx, cancelBuild := runner.CallContext(
 		launchCtx,
 		fmt.Sprintf("launch-time rediscovery of task %q", task.ID),
-		runner.Deadline{Timeout: d, TaskTimeout: d < discoveryDeadline},
+		deadline,
 	)
 	defer cancelBuild()
 	var cmd *exec.Cmd
@@ -1319,8 +1320,8 @@ func (s *Server) startTaskRun(
 		reason := fmt.Errorf("rediscovery of task %q: %w", task.ID, context.Cause(launchCtx))
 		return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
 	}
+	err = runner.AttachCause(buildCtx, err)
 	if err != nil {
-		err = runner.AttachCause(buildCtx, err)
 		return nil, stats, receiptForHandle(handle, s.reject(handle, err))
 	}
 	return s.startRun(handle, cmd, config, stats, input.WriteScope, runnerWriteScope)

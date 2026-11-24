@@ -35,8 +35,12 @@ type discoveryCallRecord struct {
 type deadlineFakeJustRunner struct {
 	fakeJustRunner
 	t                    *testing.T
+	listErr              error
+	includedErr          error
+	failDir              string
 	calls                []discoveryCallRecord
 	delay                time.Duration
+	blockList            bool
 	blockIncluded        bool
 	wrapCause            bool
 	succeedAfterDeadline bool
@@ -67,15 +71,33 @@ func (r *deadlineFakeJustRunner) ListTasks(ctx context.Context, dir string) ([]r
 	if err := r.recordCall(ctx); err != nil {
 		return nil, err
 	}
-	return r.fakeJustRunner.ListTasks(ctx, dir)
+	tasks, err := r.fakeJustRunner.ListTasks(ctx, dir)
+	if r.failDir == "" || r.failDir == dir {
+		if r.blockList {
+			<-ctx.Done()
+			if !r.succeedAfterDeadline {
+				return tasks, fmt.Errorf("list tasks: %w", ctx.Err())
+			}
+		}
+		if r.listErr != nil {
+			return tasks, r.listErr
+		}
+	}
+	return tasks, err
 }
 
 func (r *deadlineFakeJustRunner) IncludedProjectDirs(
 	ctx context.Context,
-	_ string,
+	dir string,
 ) ([]string, error) {
 	if err := r.recordCall(ctx); err != nil {
 		return nil, err
+	}
+	if r.failDir != "" && r.failDir != dir {
+		return nil, nil
+	}
+	if r.includedErr != nil {
+		return nil, r.includedErr
 	}
 	if r.blockIncluded {
 		<-ctx.Done()
@@ -136,17 +158,109 @@ func TestDiscoverIncludedProjectDeadline(t *testing.T) {
 					CallDeadline: runner.Deadline{Timeout: 50 * time.Millisecond},
 				})
 				deadline := "just included-project discovery for . exceeded its 50ms deadline"
-				want := deadline + ": included projects: context deadline exceeded"
+				want := deadline + "\nincluded projects: context deadline exceeded"
 				if wrapCause {
 					want = "included projects: " + deadline
 				}
 				if lateSuccess {
 					want = deadline
 				}
-				if ctx.Err() != nil || err == nil || err.Error() != want || len(projects) != 0 {
+				if ctx.Err() != nil || err != nil || len(projects) != 1 {
 					t.Fatalf("included discovery = %v, projects=%+v, want %q", err, projects, want)
 				}
+				if project := projects[0]; project.Status != "error" || project.Errors["just"] != want {
+					t.Fatalf("included discovery project = %+v, want error with %q", project, want)
+				}
 			})
+		}
+	}
+}
+
+//nolint:gocyclo // One matrix checks isolation across runner outcomes, steps and worktrees.
+func TestDiscoverRunnerFailureIsIsolated(t *testing.T) {
+	for _, step := range []string{"task discovery", "included-project discovery"} {
+		for _, outcome := range []string{"failure", "hang", "late success"} {
+			for _, affected := range []string{"project", "project/.wt/feature"} {
+				t.Run(step+"/"+outcome+"/"+affected, func(t *testing.T) {
+					root := canonicalTempDir(t)
+					mainDir := filepath.Join(root, "project")
+					worktreeDir := filepath.Join(mainDir, ".wt", "feature")
+					for _, path := range []string{"project", "project/.wt/feature", "healthy"} {
+						writeFile(t, filepath.Join(root, path, "justfile"), "fixture")
+						writeFile(t, filepath.Join(root, path, "Makefile"), "fixture")
+					}
+					writeWorktreeMarkers(t, mainDir, worktreeDir, "feature")
+					candidate := &deadlineFakeJustRunner{
+						t: t, failDir: filepath.Join(root, filepath.FromSlash(affected)),
+						succeedAfterDeadline: outcome == "late success",
+					}
+					want := "just " + step + " for " + affected
+					if outcome == "failure" {
+						want += ": runner failed"
+						if step == "task discovery" {
+							candidate.listErr = errors.New(want)
+						} else {
+							candidate.includedErr = errors.New("runner failed")
+						}
+					} else {
+						want += " exceeded its 20ms deadline"
+						candidate.blockList = step == "task discovery"
+						candidate.blockIncluded = step == "included-project discovery"
+					}
+					runners, err := runnertest.NewRegistry(
+						testRegistration(candidate), testRegistration(fakeMakeRunner{}),
+					)
+					if err != nil {
+						t.Fatal(err)
+					}
+					registry, err := NewRegistry(root, runners, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					defer cancel()
+					deadline := runner.Deadline{Timeout: 20 * time.Millisecond}
+					projects, _, err := registry.Discover(ctx, Filter{CallDeadline: deadline, MaxDepth: 1})
+					if err != nil || ctx.Err() != nil {
+						t.Fatalf("runner failure aborted discovery: %v, parent=%v", err, ctx.Err())
+					}
+					if got := projectPaths(projects); !reflect.DeepEqual(got, []string{
+						"healthy", "project", "project/.wt/feature",
+					}) {
+						t.Fatalf("runner failure removed projects: %v", got)
+					}
+					for _, project := range projects {
+						if len(project.Tasks["make"]) != 1 {
+							t.Fatalf("runner failure removed healthy runner tasks: %+v", project)
+						}
+						if project.RelPath != affected {
+							if project.Status != "ready" || len(project.Tasks["just"]) != 1 {
+								t.Fatalf("runner failure changed healthy project: %+v", project)
+							}
+							continue
+						}
+						if project.Status != "error" || !strings.Contains(project.Errors["just"], want) {
+							t.Fatalf("runner issue = %+v, want error containing %q", project, want)
+						}
+						wantTasks := 1
+						if step == "task discovery" && outcome != "failure" {
+							wantTasks = 0
+						}
+						if len(project.Tasks["just"]) != wantTasks {
+							t.Fatalf("affected runner tasks = %v, want %d", project.Tasks["just"], wantTasks)
+						}
+					}
+					if projectAt(t, projects, "project/.wt/feature").Worktree == nil {
+						t.Fatal("runner failure removed registered worktree identity")
+					}
+					for _, path := range []string{"project", "project/.wt/feature", "healthy"} {
+						project, findErr := registry.Find(ctx, path, deadline)
+						if findErr != nil || project.RelPath != path || len(project.Tasks["make"]) != 1 {
+							t.Fatalf("Find(%q) = %+v, %v, want project with healthy runner", path, project, findErr)
+						}
+					}
+				})
+			}
 		}
 	}
 }

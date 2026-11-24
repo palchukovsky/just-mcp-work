@@ -27,20 +27,40 @@ func CallContext(
 	step string,
 	d Deadline,
 ) (context.Context, context.CancelFunc) {
-	deadline := fmt.Errorf("%s exceeded its %s deadline", step, d.Timeout)
+	message := fmt.Sprintf("%s exceeded its %s deadline", step, d.Timeout)
 	if d.TaskTimeout {
-		deadline = fmt.Errorf("%s exceeded its task timeout of %s", step, d.Timeout)
+		message = fmt.Sprintf("%s exceeded its task timeout of %s", step, d.Timeout)
 	}
-	return context.WithTimeoutCause(ctx, d.Timeout, deadline)
+	cause := &callDeadlineError{message: message}
+	callCtx, cancel := context.WithTimeoutCause(ctx, d.Timeout, cause)
+	return context.WithValue(callCtx, callDeadlineKey{}, cause), cancel
 }
 
-// AttachCause attaches the context's cause unless err already wraps it.
+type callDeadlineError struct {
+	message string
+}
+
+func (e *callDeadlineError) Error() string { return e.message }
+
+type callDeadlineKey struct{}
+
+// CallDeadlineExceeded reports whether this call's own deadline expired.
+// The per-call marker distinguishes a propagated parent deadline from this call's.
+func CallDeadlineExceeded(ctx context.Context) bool {
+	var cause *callDeadlineError
+	return errors.As(context.Cause(ctx), &cause) && ctx.Value(callDeadlineKey{}) == cause
+}
+
+// AttachCause treats this call's deadline expiry as an error, including late success.
 func AttachCause(ctx context.Context, err error) error {
+	if !CallDeadlineExceeded(ctx) {
+		return err
+	}
 	cause := context.Cause(ctx)
 	if err == nil {
 		return cause //nolint:wrapcheck // The cause already names the step and its deadline.
 	}
-	if cause != nil && !errors.Is(err, cause) {
+	if !errors.Is(err, cause) {
 		return fmt.Errorf("%w: %w", cause, err)
 	}
 	return err
