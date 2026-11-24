@@ -858,23 +858,29 @@ func otherShellInstructionBlockDigest(
 	recorded managedManifest,
 	shell policy.Shell,
 ) (string, error) {
+	return otherShellModeDigest(shell, func(mode policy.Shell) (string, error) {
+		return instructionBlockDigest(recorded.BetaTest, recorded.InstructionsPointer, mode)
+	})
+}
+
+// otherShellModeDigest returns the other mode's digest only when it differs.
+func otherShellModeDigest(
+	shell policy.Shell,
+	digest func(policy.Shell) (string, error),
+) (string, error) {
 	other, err := otherShellMode(shell)
 	if err != nil {
 		return "", fmt.Errorf("validate shell mode: %w", err)
 	}
-	current, err := instructionBlockDigest(recorded.BetaTest, recorded.InstructionsPointer, shell)
+	otherDigest, err := digest(other)
 	if err != nil {
 		return "", err
 	}
-	otherDigest, err := instructionBlockDigest(
-		recorded.BetaTest,
-		recorded.InstructionsPointer,
-		other,
-	)
+	currentDigest, err := digest(shell)
 	if err != nil {
 		return "", err
 	}
-	if otherDigest == current {
+	if otherDigest == currentDigest {
 		return "", nil
 	}
 	return otherDigest, nil
@@ -896,19 +902,15 @@ func otherShellPermissionDigest(
 	surface manifestSurface,
 	antigravityServerName string,
 ) (string, error) {
-	other, err := otherShellMode(shell)
-	if err != nil {
-		return "", fmt.Errorf("validate shell mode: %w", err)
-	}
-	enabledPermission, err := recordedEnabledShellPermission(recorded.ShellPermission)
-	if err != nil {
-		return "", fmt.Errorf(
-			"read shell permission from managed manifest %s: %w",
-			manifestPath,
-			err,
-		)
-	}
-	digest := func(mode policy.Shell) (string, error) {
+	enabledPermission, permissionErr := recordedEnabledShellPermission(recorded.ShellPermission)
+	return otherShellModeDigest(shell, func(mode policy.Shell) (string, error) {
+		if permissionErr != nil {
+			return "", fmt.Errorf(
+				"read shell permission from managed manifest %s: %w",
+				manifestPath,
+				permissionErr,
+			)
+		}
 		var permission ShellPermission
 		if mode == policy.ShellEnabled {
 			permission = enabledPermission
@@ -927,19 +929,7 @@ func otherShellPermissionDigest(
 			return "", generationErr
 		}
 		return generated.SHA256, nil
-	}
-	otherDigest, err := digest(other)
-	if err != nil {
-		return "", err
-	}
-	currentDigest, err := digest(shell)
-	if err != nil {
-		return "", err
-	}
-	if otherDigest == currentDigest {
-		return "", nil
-	}
-	return otherDigest, nil
+	})
 }
 
 func appendManifestSurface(
