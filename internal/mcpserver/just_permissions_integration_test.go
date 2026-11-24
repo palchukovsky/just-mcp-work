@@ -7,6 +7,7 @@ package mcpserver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -23,118 +24,22 @@ import (
 	"github.com/palchukovsky/just-mcp-work/internal/runstore"
 )
 
-//nolint:gocyclo // Check the receipt, marker, and run metadata for each version.
 func TestJustVersionAtMCPBoundary(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("fake just executable requires a POSIX shell")
-	}
-	for _, test := range []struct {
-		name     string
-		version  string
-		messages []string
-	}{
-		{
-			name:     "too old",
-			version:  "just 1.38.0",
-			messages: []string{"just 1.38.0 is too old", "1.39.0"},
-		},
-		{
-			name:     "too old for private attribute",
-			version:  "just 1.36.0",
-			messages: []string{"just 1.36.0 is too old", "1.39.0"},
-		},
-		{name: "minimum", version: "just 1.39.0"},
-		{
-			name:     "unrecognized",
-			version:  "just version unknown",
-			messages: []string{"unrecognized just version output", `"just version unknown"`},
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			root := t.TempDir()
-			if err := os.WriteFile(filepath.Join(root, "justfile"), []byte("public:\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			binary := filepath.Join(root, "just")
-			script := `#!/bin/sh
+	const script = `#!/bin/sh
 case "$1" in
-    --version) printf '%s\n' '` + test.version + `' ;;
-    --one) : > recipe-marker ;;
-    *) printf '%s\n' '{"recipes":{"public":{"name":"public","namepath":"public"}},"source":"'"$PWD"'/justfile"}' ;;
+    --version)
+        printf 'version\n' >> "${0%/*}/versions"
+        printf 'just 1.39.0\n' ;;
+    --one) : > "$5-marker" ;;
+    *) printf '%s\n' '{"source":"'"$PWD"'/justfile","recipes":{
+        "public":{"name":"public","namepath":"public","private":false},
+        "hidden":{"name":"hidden","namepath":"hidden","private":true}}}' ;;
 esac
 `
-			// #nosec G306 -- the fixed test fixture must be executable.
-			if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			registry, err := runnertest.ResolveRegistry(
-				[]runner.Selection{{Name: "just", Mode: runner.ModeSafe}},
-				justrunner.Registration(binary),
-			)
-			if err != nil {
-				t.Fatal(err)
-			}
-			server, store := newPermissionBoundaryServer(t, root, registry, aiprofile.Profile{})
-			wait := int64(-1)
-			_, result, err := server.runTask(context.Background(), nil, runTaskInput{
-				ProjectPath: ".", TaskID: "just:public", MaxWaitMS: &wait,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, markerErr := os.Stat(filepath.Join(root, "recipe-marker"))
-			if len(test.messages) == 0 {
-				if !result.OK || result.ExitCode == nil || *result.ExitCode != 0 {
-					t.Fatalf("recipe with %q did not succeed: %#v", test.version, result)
-				}
-				if markerErr != nil {
-					t.Fatalf("recipe marker missing: %v", markerErr)
-				}
-				return
-			}
-			if result.OK || result.Status != runstore.StatusSpawnError {
-				t.Fatalf("%s: want spawn_error, got status=%s ok=%t, message=%q",
-					test.version, result.Status, result.OK, result.Message)
-			}
-			for _, message := range test.messages {
-				if !strings.Contains(result.Message, message) {
-					t.Fatalf("rejection message = %q, want it to contain %q", result.Message, message)
-				}
-			}
-			if !errors.Is(markerErr, os.ErrNotExist) {
-				t.Fatalf("rejected recipe marker exists or cannot be checked: %v", markerErr)
-			}
-			meta, err := store.Get(result.RunID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if meta.PID != 0 {
-				t.Fatalf("rejected recipe started with PID %d", meta.PID)
-			}
-		})
-	}
-}
-
-// A just older than 1.39.0 dumps no source path and marks no [private] recipe
-// as private, so discovery must refuse it instead of listing the recipe.
-func TestJustDumpWithoutSourceIsRefusedAtMCPBoundary(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("fake just executable requires a POSIX shell")
-	}
+	binary := fakeJust(t, script)
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "justfile"), []byte("[private]\nhidden:\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	binary := filepath.Join(root, "just")
-	script := `#!/bin/sh
-case "$1" in
-    --version) printf '%s\n' 'just 1.36.0' ;;
-    --one) : > recipe-marker ;;
-    *) printf '%s\n' '{"recipes":{"hidden":{"name":"hidden","namepath":"hidden","private":false}}}' ;;
-esac
-`
-	// #nosec G306 -- the fixed test fixture must be executable.
-	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+	const justfile = "public:\n\n[private]\nhidden:\n"
+	if err := os.WriteFile(filepath.Join(root, "justfile"), []byte(justfile), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	registry, err := runnertest.ResolveRegistry(
@@ -150,34 +55,129 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := listedTaskIDs(listed.Tasks); len(got) != 0 {
-		t.Fatalf("listed just IDs = %v, want none", got)
-	}
-	message := strings.Join(slices.Collect(maps.Values(listed.Errors)), "\n")
-	for _, want := range []string{"has no source path", "1.39.0"} {
-		if !strings.Contains(message, want) {
-			t.Fatalf("listing errors = %v, want %q", listed.Errors, want)
-		}
+	if got := listedTaskIDs(listed.Tasks); !slices.Equal(got, []string{"just:public"}) {
+		t.Fatalf("listed just IDs = %v, want [just:public]", got)
 	}
 	wait := int64(-1)
 	_, result, err := server.runTask(ctx, nil, runTaskInput{
-		ProjectPath: ".", TaskID: "just:hidden", MaxWaitMS: &wait,
+		ProjectPath: ".", TaskID: "just:public", MaxWaitMS: &wait,
 	})
+	if err != nil || !result.OK || result.ExitCode == nil || *result.ExitCode != 0 {
+		t.Fatalf("public recipe = %#v, %v", result, err)
+	}
+	if _, markerErr := os.Stat(filepath.Join(root, "public-marker")); markerErr != nil {
+		t.Fatalf("public recipe did not run: %v", markerErr)
+	}
+	versions, err := os.ReadFile(filepath.Join(filepath.Dir(binary), "versions"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.OK || result.Status != runstore.StatusSpawnError {
-		t.Fatalf("run = status %s ok=%t message=%q, want spawn_error", result.Status, result.OK, result.Message)
+	if got := strings.Count(string(versions), "version\n"); got != 1 {
+		t.Fatalf("just --version calls = %d, want 1 for a successful launch", got)
 	}
-	if _, markerErr := os.Stat(filepath.Join(root, "recipe-marker")); !errors.Is(markerErr, os.ErrNotExist) {
-		t.Fatalf("rejected recipe marker exists or cannot be checked: %v", markerErr)
+	assertJustRunRejected(t, server, store, filepath.Join(root, "hidden-marker"), runTaskInput{
+		ProjectPath: ".", TaskID: "just:hidden", MaxWaitMS: &wait,
+	}, "unknown task_id")
+}
+
+// A just older than 1.39.0 dumps no source path; only before 1.37.0 does it
+// also mark a [private] recipe as public. Discovery must refuse both shapes.
+func TestJustDumpWithoutSourceIsRefusedAtMCPBoundary(t *testing.T) {
+	for _, test := range []struct {
+		version string
+		private bool
+	}{
+		{version: "1.36.0", private: false},
+		{version: "1.38.0", private: true},
+	} {
+		t.Run(test.version, func(t *testing.T) {
+			const script = `#!/bin/sh
+case "$1" in
+    --version) printf 'just %s\n' ;;
+    --one) : > "$5-marker" ;;
+    *) printf '%%s\n' '{"recipes":{
+        "public":{"name":"public","namepath":"public","private":false},
+        "hidden":{"name":"hidden","namepath":"hidden","private":%t}}}' ;;
+esac
+`
+			binary := fakeJust(t, fmt.Sprintf(script, test.version, test.private))
+			root := t.TempDir()
+			const justfile = "public:\n\n[private]\nhidden:\n"
+			if err := os.WriteFile(filepath.Join(root, "justfile"), []byte(justfile), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			registry, err := runnertest.ResolveRegistry(
+				[]runner.Selection{{Name: "just", Mode: runner.ModeSafe}},
+				justrunner.Registration(binary),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server, store := newPermissionBoundaryServer(t, root, registry, aiprofile.Profile{})
+			_, listed, err := server.listTasks(
+				context.Background(),
+				nil,
+				listTasksInput{ProjectPath: "."},
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := listedTaskIDs(listed.Tasks); len(got) != 0 {
+				t.Fatalf("listed just IDs = %v, want none", got)
+			}
+			message := strings.Join(slices.Collect(maps.Values(listed.Errors)), "\n")
+			for _, want := range []string{"has no source path", "1.39.0"} {
+				if !strings.Contains(message, want) {
+					t.Fatalf("listing errors = %v, want %q", listed.Errors, want)
+				}
+			}
+			wait := int64(-1)
+			for _, name := range []string{"hidden", "public"} {
+				assertJustRunRejected(t, server, store, filepath.Join(root, name+"-marker"), runTaskInput{
+					ProjectPath: ".", TaskID: "just:" + name, MaxWaitMS: &wait,
+				}, "has no source path")
+			}
+		})
 	}
-	meta, err := store.Get(result.RunID)
+}
+
+func fakeJust(t *testing.T, script string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("fake just executable requires a POSIX shell")
+	}
+	binary := filepath.Join(t.TempDir(), "just")
+	// #nosec G306 -- the fixed just test fixture must be executable.
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return binary
+}
+
+func assertJustRunRejected(
+	t *testing.T,
+	server *Server,
+	store *runstore.Store,
+	marker string,
+	input runTaskInput,
+	message string,
+) {
+	t.Helper()
+	_, rejected, err := server.runTask(context.Background(), nil, input)
+	if err != nil || rejected.OK || rejected.Status != runstore.StatusSpawnError ||
+		rejected.RunID == "" || !strings.Contains(rejected.Message, message) {
+		t.Fatalf("%s rejection = %#v, %v, want %q", input.TaskID, rejected, err, message)
+	}
+	meta, err := store.Get(rejected.RunID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if meta.PID != 0 {
-		t.Fatalf("rejected recipe started with PID %d", meta.PID)
+	if meta.Status != runstore.StatusSpawnError || meta.PID != 0 ||
+		meta.RunnerVersion != "" || meta.EndedAt.IsZero() {
+		t.Fatalf("rejection started a process or lacks terminal metadata: %#v", meta)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("rejected %s marker exists or cannot be checked: %v", input.TaskID, err)
 	}
 }
 
@@ -197,6 +197,10 @@ recipe value:
 
 _secret:
     @echo secret > secret-marker
+
+[private]
+hidden:
+    @echo hidden > hidden-marker
 
 [confirm]
 confirm:
@@ -220,7 +224,13 @@ confirm:
 			}
 			wantIDs := []string{"just:public"}
 			if mode == runner.ModeAll {
-				wantIDs = []string{"just:_secret", "just:confirm", "just:public", "just:recipe"}
+				wantIDs = []string{
+					"just:_secret",
+					"just:confirm",
+					"just:hidden",
+					"just:public",
+					"just:recipe",
+				}
 			}
 			if got := listedTaskIDs(listed.Tasks); !slices.Equal(got, wantIDs) {
 				t.Fatalf("listed just IDs = %v, want %v", got, wantIDs)
@@ -246,6 +256,7 @@ confirm:
 				}{
 					{id: "just:public", args: []string{"_secret"}, message: "does not accept arguments"},
 					{id: "just:_secret", message: "unknown task_id"},
+					{id: "just:hidden", message: "unknown task_id"},
 				} {
 					_, rejected, err := server.runTask(ctx, nil, runTaskInput{
 						ProjectPath: ".", TaskID: test.id, Arguments: test.args, MaxWaitMS: &wait,
@@ -264,6 +275,9 @@ confirm:
 				}
 				if _, err := os.Stat(filepath.Join(root, "public-marker")); !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("rejected public recipe ran: %v", err)
+				}
+				if _, err := os.Stat(filepath.Join(root, "hidden-marker")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("rejected [private] recipe ran: %v", err)
 				}
 			} else {
 				_, requiredResult, err := server.runTask(ctx, nil, runTaskInput{

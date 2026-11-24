@@ -16,36 +16,6 @@ import (
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 )
 
-func TestParseJustVersion(t *testing.T) {
-	for _, test := range []struct {
-		output string
-		want   string
-	}{
-		{output: "just 1.36.0", want: "1.36.0"},
-		{output: "just 1.59.0", want: "1.59.0"},
-		{output: ""},
-		{output: "just"},
-		{output: "1.36.0"},
-		{output: "just 1.36"},
-		{output: "just v1.36.0"},
-		{output: "just 1.36.0 extra"},
-		{output: `{"recipes":{}}`},
-	} {
-		t.Run(test.output, func(t *testing.T) {
-			version, err := parseJustVersion(test.output)
-			if test.want == "" {
-				if err == nil {
-					t.Fatalf("parseJustVersion(%q) = %v, want an error", test.output, version)
-				}
-				return
-			}
-			if err != nil || version.String() != test.want {
-				t.Fatalf("parseJustVersion(%q) = %v, %v, want %s", test.output, version, err, test.want)
-			}
-		})
-	}
-}
-
 func TestTasksFromDumpRejectsInvalidModuleMetadata(t *testing.T) {
 	_, err := tasksFromDump(justDump{
 		Modules: map[string]json.RawMessage{
@@ -163,19 +133,11 @@ func TestUnknownParameterKindIsPreservedAndWarned(t *testing.T) {
 	if got := tasks[1].Params[0].Kind; got != "future" {
 		t.Fatalf("raw parameter kind = %q, want future", got)
 	}
-	if runtime.GOOS == "windows" {
-		t.Skip("fake just executable requires a POSIX shell")
-	}
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "justfile"), []byte("public:\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	binary := filepath.Join(dir, "just")
-	script := "#!/bin/sh\ncat <<'JSON'\n" + rawDump + "\nJSON\n"
-	// #nosec G306 -- the fixed test fixture must be executable.
-	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	binary := fakeJust(t, rawDump)
 	for _, mode := range []runner.Mode{runner.ModeSafe, runner.ModeAll} {
 		t.Run(string(mode), func(t *testing.T) {
 			tasks, err := newRunner(binary, mode).ListTasks(context.Background(), dir)
@@ -193,6 +155,51 @@ func TestUnknownParameterKindIsPreservedAndWarned(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBuildCommandRejectsDumpWithoutSource(t *testing.T) {
+	const rawDump = `{"source":"/work/justfile","recipes":{
+		"public":{"name":"public","namepath":"public"}}}`
+	binary := fakeJust(t, rawDump)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "justfile"), []byte("public:\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	tasks, err := newRunner(binary, runner.ModeSafe).ListTasks(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tasks) != 1 || tasks[0].ID != "just:public" {
+		t.Fatalf("listed tasks = %#v, want just:public", tasks)
+	}
+	oldBinary := fakeJust(t, strings.Replace(rawDump, `"source":"/work/justfile",`, "", 1))
+	cmd, err := newRunner(oldBinary, runner.ModeSafe).BuildCommand(ctx, dir, tasks[0], nil)
+	if cmd != nil {
+		t.Error("BuildCommand returned a command for a dump without source")
+	}
+	if err == nil {
+		t.Fatal("BuildCommand error = nil, want missing source refusal")
+	}
+	for _, want := range []string{"has no source path", "1.39.0"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("BuildCommand error = %v, want %q", err, want)
+		}
+	}
+}
+
+func fakeJust(tb testing.TB, rawDump string) string {
+	tb.Helper()
+	if runtime.GOOS == "windows" {
+		tb.Skip("fake just executable requires a POSIX shell")
+	}
+	binary := filepath.Join(tb.TempDir(), "just")
+	script := "#!/bin/sh\ncat <<'JSON'\n" + rawDump + "\nJSON\n"
+	// #nosec G306 -- the fixed test fixture must be executable.
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		tb.Fatal(err)
+	}
+	return binary
 }
 
 func TestTaskTableIsValid(t *testing.T) {

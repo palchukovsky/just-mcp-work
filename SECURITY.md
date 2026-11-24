@@ -123,12 +123,10 @@ parameters, so they can appear in safe mode.
 
 just 1.39.0 or newer is required: the runner launches recipes with `--one` and
 relies on the dump marking `[private]` recipes as private and reporting each
-justfile's source path. Before each run, the just runner reads `just --version`
-and refuses older versions, naming the installed and minimum versions. It also
-refuses unrecognized version output and reports what `just --version` returned.
-Discovery refuses a dump without a source path, which only a just older than
-1.39.0 produces, and names the minimum version, so an unsupported just lists no
-tasks.
+justfile's source path. Discovery, performed for every listing and every run,
+refuses a dump without a source path, which only a just older than 1.39.0
+produces. The refusal names the minimum version, so an unsupported just lists
+and runs no recipe.
 
 Runner modes are not a sandbox. A recipe runs the justfile's shell code, its
 dependencies (including private recipes), and the justfile's backtick
