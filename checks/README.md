@@ -66,15 +66,16 @@ The others match at any depth on purpose: `**/*_test.go`, `**/vendor/**`,
   recorded terminal reasons; MCP tests decode structured tool output through
   one shared map assertion. Scoped by `/internal/mcpserver/*.go` (tests
   excluded) and `/internal/mcpserver/*_test.go` includes.
-- `discovery-deadline.yml` - each runner subprocess call in the MCP server and
-  workspace registry uses a context bound by `runner.CallContext`, scoped to
+- `discovery-deadline.yml` - checks for a `runner.CallContext` binding before
+  runner subprocess calls in the MCP server and workspace registry, scoped to
   `/internal/mcpserver/**` and `/internal/workspace/**` with tests excluded;
   tested by `discovery-deadline.go`. Runner method names match any receiver,
   so unrelated matches and helpers receiving bounded contexts need a binding
   or justified suppression. `Discover` and `Find` pass deadlines into the
   registry and are not matched. A binding covers later calls in its block or
-  nested blocks; reassignment, shadowing, the deadline's value and expiry
-  handling through `runner.AttachCause` are not checked.
+  nested blocks. One binding shared by two calls passes; a fresh deadline for
+  each call, reassignment, shadowing, the deadline's value and expiry handling
+  through `runner.AttachCause` are not checked.
 
 ## Rule tests
 

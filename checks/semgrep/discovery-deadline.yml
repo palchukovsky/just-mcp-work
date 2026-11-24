@@ -1,4 +1,4 @@
-# Each call gets its own runner.CallContext deadline. Wired into check-semgrep.
+# Runner calls require a preceding runner.CallContext binding. Wired into check-semgrep.
 #
 # A hung runner process can hold list_tasks, list_projects or a launch with no
 # deadline. runner.CallContext bounds each subprocess call, not the whole scan.
@@ -10,9 +10,10 @@
 # names in internal/mcpserver or internal/workspace need justified suppressions.
 # A binding covers calls after it in the same block or in blocks nested inside it.
 # A helper receiving an already-bounded context is still reported: bind inside
-# it or suppress with a reason. Reassigning or shadowing the bound variable is
-# not detected. The rule enforces the binding, not expiry handling after the
-# call through runner.AttachCause or the deadline's value.
+# it or suppress with a reason. One binding shared by two calls passes.
+# Reassigning or shadowing the bound variable is not detected. The rule checks
+# the binding, not a fresh deadline for each call, the deadline's value, or
+# expiry handling after the call through runner.AttachCause.
 
 rules:
   - id: discovery-without-deadline
