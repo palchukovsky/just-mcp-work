@@ -106,6 +106,8 @@ type Server struct {
 
 	shellBlocks   map[string]shellBlock
 	shellBlocksMu sync.Mutex
+	// listDiscoveryTimeout bounds each runner call in list_tasks and list_projects.
+	listDiscoveryTimeout time.Duration
 }
 
 // New creates an MCP server facade.
@@ -174,14 +176,15 @@ func New(
 	}
 	stats := runstats.New(store)
 	return &Server{
-		workspace:   workspaceRegistry,
-		runners:     runners,
-		store:       store,
-		manager:     runmanager.New(stats.Invalidate, runmanager.MaxConcurrentRuns),
-		stats:       stats,
-		updates:     config.Updates,
-		config:      config,
-		shellBlocks: make(map[string]shellBlock),
+		workspace:            workspaceRegistry,
+		runners:              runners,
+		store:                store,
+		manager:              runmanager.New(stats.Invalidate, runmanager.MaxConcurrentRuns),
+		stats:                stats,
+		updates:              config.Updates,
+		config:               config,
+		shellBlocks:          make(map[string]shellBlock),
+		listDiscoveryTimeout: discoveryDeadline,
 	}, nil
 }
 
@@ -499,6 +502,7 @@ func (s *Server) listProjects(
 	input listProjectsInput,
 ) (*mcp.CallToolResult, listProjectsOutput, error) {
 	filter, applied := projectFilter(input)
+	filter.CallDeadline = runner.Deadline{Timeout: s.listDiscoveryTimeout}
 	projects, pruned, err := s.workspace.Discover(ctx, filter)
 	if err != nil {
 		return toolErrorResult(err), listProjectsOutput{Error: newToolError(err)}, nil
@@ -681,7 +685,11 @@ func (s *Server) listTasks(
 		}, nil
 	}
 	s.repairTerminalMetadata()
-	project, err := s.workspace.Find(ctx, input.ProjectPath)
+	project, err := s.workspace.Find(
+		ctx,
+		input.ProjectPath,
+		runner.Deadline{Timeout: s.listDiscoveryTimeout},
+	)
 	if err != nil {
 		return toolErrorResult(err), listTasksOutput{
 			AppliedFilter: applied,
@@ -1156,13 +1164,15 @@ func (s *Server) validateWriteScope(declared []string) error {
 	return nil
 }
 
-const launchRediscoveryTimeout = 30 * time.Second
+// discoveryDeadline bounds each runner subprocess call made for discovery
+// or before a task starts.
+const discoveryDeadline = 30 * time.Second
 
-func rediscoveryTimeout(config executor.Config) time.Duration {
-	if !config.TimeoutUnlimited && config.Timeout < launchRediscoveryTimeout {
+func discoveryTimeout(config executor.Config) time.Duration {
+	if !config.TimeoutUnlimited && config.Timeout < discoveryDeadline {
 		return config.Timeout
 	}
-	return launchRediscoveryTimeout
+	return discoveryDeadline
 }
 
 //nolint:gocyclo // The task launch sequence keeps each rejection path explicit.
@@ -1196,7 +1206,12 @@ func (s *Server) startTaskRun(
 		return nil, stats, receiptForHandle(handle, s.reject(handle, reserveErr))
 	}
 	defer s.manager.Release(handle.Meta.RunID)
-	project, err := s.workspace.Find(launchCtx, input.ProjectPath)
+	d := discoveryTimeout(config)
+	project, err := s.workspace.Find(
+		launchCtx,
+		input.ProjectPath,
+		runner.Deadline{Timeout: d, TaskTimeout: d < discoveryDeadline},
+	)
 	if launchCtx.Err() != nil {
 		reason := fmt.Errorf("project discovery: %w", context.Cause(launchCtx))
 		return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
@@ -1254,8 +1269,22 @@ func (s *Server) startTaskRun(
 		}
 	}
 	if versionProvider, ok := candidate.(runner.VersionProvider); ok {
-		if runnerVersion, versionErr := versionProvider.RunnerVersion(launchCtx); versionErr == nil {
+		versionCtx, cancelVersion := runner.CallContext(
+			launchCtx,
+			fmt.Sprintf("launch-time %s version query for task %q", runnerName, task.ID),
+			runner.Deadline{Timeout: d, TaskTimeout: d < discoveryDeadline},
+		)
+		defer cancelVersion()
+		runnerVersion, versionErr := versionProvider.RunnerVersion(versionCtx)
+		if launchCtx.Err() != nil {
+			reason := fmt.Errorf("runner version for task %q: %w", task.ID, context.Cause(launchCtx))
+			return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
+		}
+		if versionErr == nil {
 			handle.Meta.RunnerVersion = runnerVersion
+		} else if errors.Is(versionCtx.Err(), context.DeadlineExceeded) {
+			versionErr = runner.AttachCause(versionCtx, versionErr)
+			return nil, stats, receiptForHandle(handle, s.reject(handle, versionErr))
 		}
 	}
 	if launchCtx.Err() != nil {
@@ -1269,20 +1298,11 @@ func (s *Server) startTaskRun(
 		reason := fmt.Errorf("prepare task %q: %w", task.ID, context.Cause(launchCtx))
 		return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
 	}
-	d := rediscoveryTimeout(config)
-	deadline := fmt.Errorf(
-		"launch-time rediscovery of task %q exceeded its %s deadline",
-		task.ID,
-		d,
+	buildCtx, cancelBuild := runner.CallContext(
+		launchCtx,
+		fmt.Sprintf("launch-time rediscovery of task %q", task.ID),
+		runner.Deadline{Timeout: d, TaskTimeout: d < discoveryDeadline},
 	)
-	if d < launchRediscoveryTimeout {
-		deadline = fmt.Errorf(
-			"launch-time rediscovery of task %q exceeded its task timeout of %s",
-			task.ID,
-			d,
-		)
-	}
-	buildCtx, cancelBuild := context.WithTimeoutCause(launchCtx, d, deadline)
 	defer cancelBuild()
 	var cmd *exec.Cmd
 	if providesWriteScope && input.WriteScope != nil {
@@ -1300,9 +1320,7 @@ func (s *Server) startTaskRun(
 		return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
 	}
 	if err != nil {
-		if cause := context.Cause(buildCtx); cause != nil && !errors.Is(err, cause) {
-			err = fmt.Errorf("%w: %w", cause, err)
-		}
+		err = runner.AttachCause(buildCtx, err)
 		return nil, stats, receiptForHandle(handle, s.reject(handle, err))
 	}
 	return s.startRun(handle, cmd, config, stats, input.WriteScope, runnerWriteScope)

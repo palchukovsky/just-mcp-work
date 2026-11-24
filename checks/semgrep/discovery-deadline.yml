@@ -1,0 +1,39 @@
+# Each call gets its own runner.CallContext deadline. Wired into check-semgrep.
+#
+# A hung runner process can hold list_tasks, list_projects or a launch with no
+# deadline. runner.CallContext bounds each subprocess call, not the whole scan.
+# Tests are excluded because they drive discovery with fake runners and their
+# own short deadlines on purpose (see server_launch_test.go and workspace_test.go).
+#
+# RunnerVersion, BuildCommand, BuildScopedCommand, ListTasks and
+# IncludedProjectDirs match on any receiver, so unrelated methods with these
+# names in internal/mcpserver or internal/workspace need justified suppressions.
+# A binding covers calls after it in the same block or in blocks nested inside it.
+# A helper receiving an already-bounded context is still reported: bind inside
+# it or suppress with a reason. Reassigning or shadowing the bound variable is
+# not detected. The rule enforces the binding, not expiry handling after the
+# call through runner.AttachCause or the deadline's value.
+
+rules:
+  - id: discovery-without-deadline
+    message: >-
+      Use runner.CallContext for runner subprocess discovery; otherwise a hung
+      runner process can hold the call with no deadline.
+    severity: ERROR
+    languages: [go]
+    patterns:
+      - pattern-either:
+          - pattern: $X.RunnerVersion($CTX)
+          - pattern: $X.BuildCommand($CTX, ...)
+          - pattern: $X.BuildScopedCommand($CTX, ...)
+          - pattern: $X.ListTasks($CTX, ...)
+          - pattern: $X.IncludedProjectDirs($CTX, ...)
+      - pattern-not-inside: |
+          $CTX, $CANCEL := runner.CallContext(...)
+          ...
+    paths:
+      include:
+        - "/internal/mcpserver/**"
+        - "/internal/workspace/**"
+      exclude:
+        - "**/*_test.go"

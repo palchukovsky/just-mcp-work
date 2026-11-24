@@ -47,6 +47,8 @@ const worktreeIssue = "worktree"
 //
 //nolint:govet // Field order follows the public filter request shape.
 type Filter struct {
+	// CallDeadline bounds each runner subprocess call independently.
+	CallDeadline runner.Deadline
 	// Path is the workspace-relative scan base and defaults to the root.
 	Path string
 	// MaxDepth counts directory levels below Path, where Path itself is zero.
@@ -172,6 +174,9 @@ func (r *Registry) WorktreeRoot() string { return r.worktreeRoot }
 //
 //nolint:gocyclo // Each independent scan-pruning rule must remain explicit.
 func (r *Registry) Discover(ctx context.Context, filter Filter) ([]Project, Pruned, error) {
+	if filter.CallDeadline.Timeout <= 0 {
+		return nil, Pruned{}, fmt.Errorf("CallDeadline.Timeout must be positive")
+	}
 	if filter.Path == "" {
 		filter.Path = "."
 	}
@@ -202,7 +207,7 @@ func (r *Registry) Discover(ctx context.Context, filter Filter) ([]Project, Prun
 			return nil
 		}
 		inspected[dir] = struct{}{}
-		project, found, inspectErr := r.inspect(ctx, dir, resolver)
+		project, found, inspectErr := r.inspect(ctx, dir, resolver, filter.CallDeadline)
 		if inspectErr != nil {
 			return inspectErr
 		}
@@ -270,7 +275,7 @@ func (r *Registry) Discover(ctx context.Context, filter Filter) ([]Project, Prun
 	projects = filtered
 	included := make(map[includedProject]struct{})
 	for _, project := range projects {
-		if err := r.markIncluded(ctx, project, included); err != nil {
+		if err := r.markIncluded(ctx, project, included, filter.CallDeadline); err != nil {
 			return nil, Pruned{}, err
 		}
 	}
@@ -294,6 +299,7 @@ func (r *Registry) markIncluded(
 	ctx context.Context,
 	project Project,
 	included map[includedProject]struct{},
+	deadline runner.Deadline,
 ) error {
 	for _, name := range project.Runners {
 		if _, failed := project.Errors[name]; failed {
@@ -310,7 +316,18 @@ func (r *Registry) markIncluded(
 		if !ok {
 			continue
 		}
-		dirs, err := provider.IncludedProjectDirs(ctx, project.Dir)
+		callCtx, cancelCall := runner.CallContext(
+			ctx,
+			fmt.Sprintf("%s included-project discovery for %s", name, project.RelPath),
+			deadline,
+		)
+		dirs, err := provider.IncludedProjectDirs(callCtx, project.Dir)
+		if ctx.Err() == nil && errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+			err = runner.AttachCause(callCtx, err)
+			cancelCall()
+			return err //nolint:wrapcheck // The cause already names the runner call and deadline.
+		}
+		cancelCall()
 		if err != nil {
 			return fmt.Errorf("find included projects for %s: %w", project.RelPath, err)
 		}
@@ -358,7 +375,11 @@ func suppressIncluded(project *Project, included map[includedProject]struct{}) b
 }
 
 // Find discovers projects and looks up one relative project path.
-func (r *Registry) Find(ctx context.Context, relPath string) (Project, error) {
+func (r *Registry) Find(
+	ctx context.Context,
+	relPath string,
+	deadline runner.Deadline,
+) (Project, error) {
 	// The rejection carries the whole contract: a caller that sent an absolute
 	// path learns the expected form here instead of looking it up in the guide.
 	if issue := relPathIssue(relPath); issue != "" {
@@ -380,7 +401,7 @@ func (r *Registry) Find(ctx context.Context, relPath string) (Project, error) {
 	// project exposed by that scoped list must keep the same task surface here.
 	projects, _, err := r.Discover(
 		ctx,
-		Filter{Path: relPath, MaxDepth: 0, IncludeHidden: true},
+		Filter{Path: relPath, MaxDepth: 0, IncludeHidden: true, CallDeadline: deadline},
 	)
 	if err != nil {
 		return Project{}, err
@@ -455,10 +476,12 @@ func (r *Registry) ResolveDir(relPath string) (string, error) {
 	return path, nil
 }
 
+//nolint:gocyclo // Runner issues, parent cancellation and call expiry have separate outcomes.
 func (r *Registry) inspect(
 	ctx context.Context,
 	dir string,
 	resolver *pathResolver,
+	deadline runner.Deadline,
 ) (Project, bool, error) {
 	rel, err := filepath.Rel(r.root, dir)
 	if err != nil {
@@ -485,8 +508,28 @@ func (r *Registry) inspect(
 		// A runner may report the tasks it did discover together with the
 		// failure of the rest, so the usable part of a project survives one
 		// unusable task file.
-		tasks, listErr := candidate.ListTasks(ctx, dir)
+		callCtx, cancelCall := runner.CallContext(
+			ctx,
+			fmt.Sprintf("%s task discovery for %s", candidate.Name(), project.RelPath),
+			deadline,
+		)
+		tasks, listErr := candidate.ListTasks(callCtx, dir)
+		if ctx.Err() == nil && errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+			listErr = runner.AttachCause(callCtx, listErr)
+			cancelCall()
+			// The cause already names the runner call and deadline.
+			return Project{}, false, listErr //nolint:wrapcheck
+		}
+		cancelCall()
 		if listErr != nil {
+			if ctx.Err() != nil {
+				return Project{}, false, fmt.Errorf(
+					"%s task discovery for %s: %w",
+					candidate.Name(),
+					project.RelPath,
+					listErr,
+				)
+			}
 			project.addIssue(candidate.Name(), listErr)
 		}
 		if listErr == nil || len(tasks) > 0 {

@@ -26,15 +26,19 @@ CI.
 The generic rules (`text-style.yml`, `isolation.yml`, `ascii-punctuation.yml`,
 `tracker-ids.yml`) carry no `paths.include`: they scan every text file Semgrep
 can read across the whole tree (`.go`, `.py`, `.md`, `.yml`, `.json`,
-justfiles, `.gitignore`/`.gitattributes`), not only source files. `errors-go.yml`
-and `runner-defaults.yml` are Go-specific by `languages: [go]`; of their rules
-only `registry-built-outside-resolve` also has an include list. Each rule's own
+justfiles, `.gitignore`/`.gitattributes`), not only source files.
+`errors-go.yml`, `runner-defaults.yml`, `docker-test-fixtures.yml`,
+`mcp-run-output.yml` and `discovery-deadline.yml` are Go-specific by
+`languages: [go]`; `registry-built-outside-resolve`,
+`docker-test-project-fixture`, both `mcp-run-output.yml` rules and
+`discovery-without-deadline` also have include lists. Each rule's own
 `paths.exclude` is what narrows it, and every exclusion is documented in the
 rule file it appears in. Filters that name one repository location are
 anchored with a leading `/` (the `runnertest` exclude, the `internal/runner`,
-`internal/runner/docker` and `internal/mcpserver` includes). The others match
-at any depth on purpose: `**/*_test.go`, `**/vendor/**`, `dist`, `.tmp`,
-`.venv`, `CHANGELOG.md`.
+`internal/runner/docker`, `internal/mcpserver` and `internal/workspace`
+includes).
+The others match at any depth on purpose: `**/*_test.go`, `**/vendor/**`,
+`dist`, `.tmp`, `.venv`, `CHANGELOG.md`.
 
 ## Rules (`semgrep/`)
 
@@ -62,6 +66,15 @@ at any depth on purpose: `**/*_test.go`, `**/vendor/**`, `dist`, `.tmp`,
   recorded terminal reasons; MCP tests decode structured tool output through
   one shared map assertion. Scoped by `/internal/mcpserver/*.go` (tests
   excluded) and `/internal/mcpserver/*_test.go` includes.
+- `discovery-deadline.yml` - each runner subprocess call in the MCP server and
+  workspace registry uses a context bound by `runner.CallContext`, scoped to
+  `/internal/mcpserver/**` and `/internal/workspace/**` with tests excluded;
+  tested by `discovery-deadline.go`. Runner method names match any receiver,
+  so unrelated matches and helpers receiving bounded contexts need a binding
+  or justified suppression. `Discover` and `Find` pass deadlines into the
+  registry and are not matched. A binding covers later calls in its block or
+  nested blocks; reassignment, shadowing, the deadline's value and expiry
+  handling through `runner.AttachCause` are not checked.
 
 ## Rule tests
 

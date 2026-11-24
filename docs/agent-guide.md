@@ -598,9 +598,18 @@ same task with any arguments. Both report `runs`, `measured_runs`, `last`,
   the selected limit; unlimited runs omit the timeout and countdown fields.
 - On timeout or cancellation the whole child process tree is terminated,
   best-effort. A task that deliberately daemonizes can survive.
-- Task rediscovery before process startup has a 30-second deadline, lowered
-  to the task timeout when smaller. Exceeding it ends the run with
-  `spawn_error` and a message naming the deadline.
+- Each runner subprocess call before a task starts has its own 30-second
+  deadline, lowered to the task timeout when smaller: task discovery and
+  included-project discovery for each runner in the project, the runner version
+  query, and task rediscovery. Exceeding one ends the run with `spawn_error`
+  and a message naming the runner call and its deadline. A successful version
+  query or task rediscovery after its deadline still proceeds; a successful
+  discovery call after its deadline does not.
+  For `list_tasks` and `list_projects`, each runner discovery call has its own
+  30-second deadline. The scan as a whole has none, so a large tree completes.
+  A hung call returns a call error naming the runner, project and deadline,
+  for example `scan workspace: just task discovery for app exceeded its 30s
+  deadline: ...`. The runner may embed the cause in its own error instead.
 - One server owns at most 32 concurrent runs, including runs still launching;
   further starts are rejected.
 - Shutdown begins when the client disconnects or the server receives an interrupt
@@ -897,6 +906,14 @@ preflight refuses and names the files and the widened selection.
   another spelling of a real project, such as `./nested` for `nested`, lands
   here too. Send the `rel_path` verbatim, and re-run `list_projects` with a
   wider `path` or `max_depth` when the project is absent from the list.
+- `<runner> task discovery for <path> exceeded its 30s deadline` - the named
+  runner's task discovery hung on that project. Check its task file or the
+  service it waits on. The call error may embed the deadline in the runner's
+  own error (see the deadline rule above).
+- `<runner> included-project discovery for <path> exceeded its 30s deadline` -
+  the named runner's included-project discovery hung on that project. Check
+  its task file or the service it waits on. The deadline bounds that call,
+  regardless of the size of the tree.
 - `unknown task_id "..." for project "..."` - a wrong ID, or a runner mode
   withheld the task. Check `list_tasks` with `names`, read the project
   warnings, and do not rebuild the task in a shell. If the task's runner

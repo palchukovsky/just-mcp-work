@@ -2605,12 +2605,16 @@ func newShellTestServer(t testing.TB, root string, shell policy.Shell) *Server {
 	return server
 }
 
-func newRunnerTestServer(t *testing.T, root string, candidate runner.Runner) *Server {
+func newRunnerTestServer(t *testing.T, root string, candidates ...runner.Runner) *Server {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(root, "justfile"), []byte("fixture"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	runners, err := runnertest.NewRegistry(testRegistration(candidate))
+	registrations := make([]runner.Registration, 0, len(candidates))
+	for _, candidate := range candidates {
+		registrations = append(registrations, testRegistration(candidate))
+	}
+	runners, err := runnertest.NewRegistry(registrations...)
 	if err != nil {
 		t.Fatal(err)
 	}

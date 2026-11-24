@@ -16,10 +16,179 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
 )
+
+func testCallDeadline() runner.Deadline {
+	return runner.Deadline{Timeout: 30 * time.Second}
+}
+
+type discoveryCallRecord struct {
+	ctx      context.Context
+	started  time.Time
+	deadline time.Time
+}
+
+type deadlineFakeJustRunner struct {
+	fakeJustRunner
+	t                    *testing.T
+	calls                []discoveryCallRecord
+	delay                time.Duration
+	blockIncluded        bool
+	wrapCause            bool
+	succeedAfterDeadline bool
+}
+
+func (r *deadlineFakeJustRunner) recordCall(ctx context.Context) error {
+	r.t.Helper()
+	started := time.Now()
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		r.t.Fatal("runner call has no deadline")
+	}
+	if len(r.calls) > 0 && r.calls[len(r.calls)-1].ctx.Err() == nil {
+		r.t.Fatal("previous runner call context was not cancelled")
+	}
+	r.calls = append(r.calls, discoveryCallRecord{ctx: ctx, started: started, deadline: deadline})
+	timer := time.NewTimer(r.delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("test discovery call: %w", ctx.Err())
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (r *deadlineFakeJustRunner) ListTasks(ctx context.Context, dir string) ([]runner.Task, error) {
+	if err := r.recordCall(ctx); err != nil {
+		return nil, err
+	}
+	return r.fakeJustRunner.ListTasks(ctx, dir)
+}
+
+func (r *deadlineFakeJustRunner) IncludedProjectDirs(
+	ctx context.Context,
+	_ string,
+) ([]string, error) {
+	if err := r.recordCall(ctx); err != nil {
+		return nil, err
+	}
+	if r.blockIncluded {
+		<-ctx.Done()
+		if r.succeedAfterDeadline {
+			return nil, nil
+		}
+		if r.wrapCause {
+			return nil, fmt.Errorf("included projects: %w", context.Cause(ctx))
+		}
+		return nil, fmt.Errorf("included projects: %w", ctx.Err())
+	}
+	return nil, nil
+}
+
+func TestDiscoverRejectsMissingCallDeadline(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "justfile"), "fixture")
+	calls := 0
+	runners, err := runnertest.NewRegistry(testRegistration(countingFakeJustRunner{calls: &calls}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := NewRegistry(root, runners, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, timeout := range []time.Duration{0, -time.Second} {
+		projects, _, discoverErr := registry.Discover(context.Background(), Filter{
+			CallDeadline: runner.Deadline{Timeout: timeout},
+		})
+		if discoverErr == nil || discoverErr.Error() != "CallDeadline.Timeout must be positive" ||
+			len(projects) != 0 || calls != 0 {
+			t.Fatalf("invalid deadline = %v, projects=%+v, calls=%d", discoverErr, projects, calls)
+		}
+	}
+}
+
+func TestDiscoverIncludedProjectDeadline(t *testing.T) {
+	for _, wrapCause := range []bool{false, true} {
+		for _, lateSuccess := range []bool{false, true} {
+			t.Run(fmt.Sprintf("wrapCause=%t/lateSuccess=%t", wrapCause, lateSuccess), func(t *testing.T) {
+				root := t.TempDir()
+				writeFile(t, filepath.Join(root, "justfile"), "fixture")
+				candidate := &deadlineFakeJustRunner{
+					t: t, blockIncluded: true, wrapCause: wrapCause, succeedAfterDeadline: lateSuccess,
+				}
+				runners, err := runnertest.NewRegistry(testRegistration(candidate))
+				if err != nil {
+					t.Fatal(err)
+				}
+				registry, err := NewRegistry(root, runners, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				projects, _, err := registry.Discover(ctx, Filter{
+					CallDeadline: runner.Deadline{Timeout: 50 * time.Millisecond},
+				})
+				deadline := "just included-project discovery for . exceeded its 50ms deadline"
+				want := deadline + ": included projects: context deadline exceeded"
+				if wrapCause {
+					want = "included projects: " + deadline
+				}
+				if lateSuccess {
+					want = deadline
+				}
+				if ctx.Err() != nil || err == nil || err.Error() != want || len(projects) != 0 {
+					t.Fatalf("included discovery = %v, projects=%+v, want %q", err, projects, want)
+				}
+			})
+		}
+	}
+}
+
+func TestDiscoverGivesEachRunnerCallFreshDeadline(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"a", "b", "c"} {
+		writeFile(t, filepath.Join(root, dir, "justfile"), "fixture")
+	}
+	candidate := &deadlineFakeJustRunner{t: t, delay: 250 * time.Millisecond}
+	runners, err := runnertest.NewRegistry(testRegistration(candidate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := NewRegistry(root, runners, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	timeout := time.Second
+	started := time.Now()
+	projects, _, err := registry.Discover(ctx, Filter{
+		MaxDepth: 1, CallDeadline: runner.Deadline{Timeout: timeout},
+	})
+	if err != nil || len(projects) != 3 || len(candidate.calls) != 6 {
+		t.Fatalf("fresh deadlines = %d projects, %d calls, err=%v",
+			len(projects), len(candidate.calls), err)
+	}
+	for i, call := range candidate.calls {
+		remaining := call.deadline.Sub(call.started)
+		if remaining < timeout-100*time.Millisecond || remaining > timeout {
+			t.Errorf("call %d deadline is %s after entry, want about %s", i, remaining, timeout)
+		}
+		if call.ctx.Err() == nil {
+			t.Errorf("call %d context was not cancelled", i)
+		}
+	}
+	if candidate.calls[len(candidate.calls)-1].started.Sub(started) <= timeout {
+		t.Fatal("last call did not start after the scan exceeded one call deadline")
+	}
+}
 
 func TestDiscoverProjectsAndSurfaceInvalidJustfile(t *testing.T) {
 	root := t.TempDir()
@@ -38,7 +207,7 @@ func TestDiscoverProjectsAndSurfaceInvalidJustfile(t *testing.T) {
 	}
 	projects, _, err := registry.Discover(
 		context.Background(),
-		Filter{Path: ".", MaxDepth: -1, IncludeHidden: true},
+		Filter{CallDeadline: testCallDeadline(), Path: ".", MaxDepth: -1, IncludeHidden: true},
 	)
 	if err != nil {
 		t.Fatalf("Discover: %v", err)
@@ -59,7 +228,7 @@ func TestDiscoverProjectsAndSurfaceInvalidJustfile(t *testing.T) {
 		t.Fatalf("invalid project runners = %#v", invalid.Runners)
 	}
 	foundProject := projectAt(t, projects, "nested")
-	found, err := registry.Find(context.Background(), foundProject.RelPath)
+	found, err := registry.Find(context.Background(), foundProject.RelPath, testCallDeadline())
 	if err != nil || found.RelPath != "nested" {
 		t.Fatalf("Find = %#v, %v", found, err)
 	}
@@ -84,7 +253,13 @@ func TestDiscoverReportsMissingToolAsWarning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	projects, _, err := registry.Discover(context.Background(), Filter{Path: "."})
+	projects, _, err := registry.Discover(
+		context.Background(),
+		Filter{
+			CallDeadline: testCallDeadline(),
+			Path:         ".",
+		},
+	)
 	if err != nil {
 		t.Fatalf("Discover: %v", err)
 	}
@@ -213,7 +388,13 @@ func TestDiscoverKeepsProjectWithOnlyWarnings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	projects, _, err := registry.Discover(context.Background(), Filter{Path: "."})
+	projects, _, err := registry.Discover(
+		context.Background(),
+		Filter{
+			CallDeadline: testCallDeadline(),
+			Path:         ".",
+		},
+	)
 	if err != nil {
 		t.Fatalf("Discover: %v", err)
 	}
@@ -245,7 +426,13 @@ func TestDiscoverKeepsPartiallyDiscoveredTasks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	projects, _, err := registry.Discover(context.Background(), Filter{Path: "."})
+	projects, _, err := registry.Discover(
+		context.Background(),
+		Filter{
+			CallDeadline: testCallDeadline(),
+			Path:         ".",
+		},
+	)
 	if err != nil {
 		t.Fatalf("Discover: %v", err)
 	}
@@ -282,7 +469,7 @@ func TestFindRejectsAndExplainsUnusablePaths(t *testing.T) {
 		{name: "empty", path: "", reason: "the path is empty"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			_, findErr := registry.Find(context.Background(), testCase.path)
+			_, findErr := registry.Find(context.Background(), testCase.path, testCallDeadline())
 			if findErr == nil {
 				t.Fatalf("Find(%q) was accepted", testCase.path)
 			}
@@ -312,7 +499,7 @@ func TestFindUnknownProject(t *testing.T) {
 	for _, path := range []string{"notes", "missing"} {
 		t.Run(path, func(t *testing.T) {
 			before := *calls
-			_, err := registry.Find(context.Background(), path)
+			_, err := registry.Find(context.Background(), path, testCallDeadline())
 			want := fmt.Sprintf("unknown project_path %q", path)
 			if err == nil || err.Error() != want {
 				t.Errorf("Find(%q) error = %v, want %s", path, err, want)
@@ -325,7 +512,7 @@ func TestFindUnknownProject(t *testing.T) {
 
 	t.Run("hit", func(t *testing.T) {
 		before := *calls
-		project, err := registry.Find(context.Background(), "project-0")
+		project, err := registry.Find(context.Background(), "project-0", testCallDeadline())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -357,7 +544,7 @@ func BenchmarkFindUnknownProject(b *testing.B) {
 			before := *calls
 			ctx := context.Background()
 			for b.Loop() {
-				_, err := registry.Find(ctx, testCase.path)
+				_, err := registry.Find(ctx, testCase.path, testCallDeadline())
 				if (err == nil) != testCase.hit {
 					b.Fatalf("Find(%q) error = %v, want hit = %t", testCase.path, err, testCase.hit)
 				}
@@ -425,7 +612,7 @@ func TestResolveDirErrorsNameCallerPath(t *testing.T) {
 				}
 			}
 			_, resolveErr := registry.ResolveDir(testCase.path)
-			_, findErr := registry.Find(context.Background(), testCase.path)
+			_, findErr := registry.Find(context.Background(), testCase.path, testCallDeadline())
 			for _, result := range []struct {
 				err  error
 				name string
@@ -522,7 +709,7 @@ func TestDiscoverSkipsJustfileIncludedByParentProject(t *testing.T) {
 	}
 	projects, _, err := registry.Discover(
 		context.Background(),
-		Filter{Path: ".", MaxDepth: -1, IncludeHidden: true},
+		Filter{CallDeadline: testCallDeadline(), Path: ".", MaxDepth: -1, IncludeHidden: true},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -536,7 +723,7 @@ func TestDiscoverSkipsJustfileIncludedByParentProject(t *testing.T) {
 	}
 	scoped, _, err := registry.Discover(
 		context.Background(),
-		Filter{Path: "nested", MaxDepth: 0, IncludeHidden: true},
+		Filter{CallDeadline: testCallDeadline(), Path: "nested", MaxDepth: 0, IncludeHidden: true},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -544,7 +731,7 @@ func TestDiscoverSkipsJustfileIncludedByParentProject(t *testing.T) {
 	if got, want := projectPaths(scoped), []string{"nested"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("scoped project paths = %#v, want %#v", got, want)
 	}
-	found, err := registry.Find(context.Background(), "nested")
+	found, err := registry.Find(context.Background(), "nested", testCallDeadline())
 	if err != nil || found.RelPath != "nested" {
 		t.Fatalf("Find scoped project = %#v, %v", found, err)
 	}
@@ -569,7 +756,7 @@ func TestDiscoverSuppressesOnlyIncludedJustRunnerAfterFullScan(t *testing.T) {
 	}
 	projects, _, err := registry.Discover(
 		context.Background(),
-		Filter{Path: ".", MaxDepth: -1, IncludeHidden: true},
+		Filter{CallDeadline: testCallDeadline(), Path: ".", MaxDepth: -1, IncludeHidden: true},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -588,7 +775,7 @@ func TestDiscoverSuppressesOnlyIncludedJustRunnerAfterFullScan(t *testing.T) {
 	if len(sharedProject.Tasks["just"]) != 0 || len(sharedProject.Tasks["make"]) != 1 {
 		t.Fatalf("shared tasks = %#v", sharedProject.Tasks)
 	}
-	found, err := registry.Find(context.Background(), "a/shared")
+	found, err := registry.Find(context.Background(), "a/shared", testCallDeadline())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -626,7 +813,7 @@ func TestDiscoverFilterPrunesBeforeInspection(t *testing.T) {
 	}
 	projects, pruned, err := registry.Discover(
 		context.Background(),
-		Filter{Path: ".", MaxDepth: 1},
+		Filter{CallDeadline: testCallDeadline(), Path: ".", MaxDepth: 1},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -645,7 +832,7 @@ func TestDiscoverFilterPrunesBeforeInspection(t *testing.T) {
 
 	projects, pruned, err = registry.Discover(
 		context.Background(),
-		Filter{Path: "top", MaxDepth: 0},
+		Filter{CallDeadline: testCallDeadline(), Path: "top", MaxDepth: 0},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -659,7 +846,7 @@ func TestDiscoverFilterPrunesBeforeInspection(t *testing.T) {
 
 	projects, _, err = registry.Discover(
 		context.Background(),
-		Filter{Path: ".", MaxDepth: -1, IncludeHidden: true},
+		Filter{CallDeadline: testCallDeadline(), Path: ".", MaxDepth: -1, IncludeHidden: true},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -670,7 +857,7 @@ func TestDiscoverFilterPrunesBeforeInspection(t *testing.T) {
 
 	projects, _, err = registry.Discover(
 		context.Background(),
-		Filter{Path: ".hidden", MaxDepth: 0},
+		Filter{CallDeadline: testCallDeadline(), Path: ".hidden", MaxDepth: 0},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -680,7 +867,7 @@ func TestDiscoverFilterPrunesBeforeInspection(t *testing.T) {
 	}
 	if _, _, discoverErr := registry.Discover(
 		context.Background(),
-		Filter{Path: ".just-mcp-work", MaxDepth: 0},
+		Filter{CallDeadline: testCallDeadline(), Path: ".just-mcp-work", MaxDepth: 0},
 	); discoverErr == nil {
 		t.Fatal("Discover accepted a built-in excluded base")
 	}
@@ -696,13 +883,13 @@ func TestDiscoverFilterPrunesBeforeInspection(t *testing.T) {
 	}
 	if _, _, discoverErr := excludedRegistry.Discover(
 		context.Background(),
-		Filter{Path: "ignored/nested", MaxDepth: 0},
+		Filter{CallDeadline: testCallDeadline(), Path: "ignored/nested", MaxDepth: 0},
 	); discoverErr == nil {
 		t.Fatal("Discover accepted a base below a user-excluded directory")
 	}
 	projects, pruned, err = excludedRegistry.Discover(
 		context.Background(),
-		Filter{Path: ".", MaxDepth: 1},
+		Filter{CallDeadline: testCallDeadline(), Path: ".", MaxDepth: 1},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -733,7 +920,7 @@ func TestDiscoverFilterKeepsProjectDetailsAndValidatesInput(t *testing.T) {
 	}
 	projects, pruned, err := registry.Discover(
 		context.Background(),
-		Filter{Path: ".", MaxDepth: -1, Runners: []string{"just"}},
+		Filter{CallDeadline: testCallDeadline(), Path: ".", MaxDepth: -1, Runners: []string{"just"}},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -746,7 +933,7 @@ func TestDiscoverFilterKeepsProjectDetailsAndValidatesInput(t *testing.T) {
 	}
 	projects, pruned, err = registry.Discover(
 		context.Background(),
-		Filter{Path: ".", MaxDepth: -1, Runners: []string{"make"}},
+		Filter{CallDeadline: testCallDeadline(), Path: ".", MaxDepth: -1, Runners: []string{"make"}},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -759,19 +946,19 @@ func TestDiscoverFilterKeepsProjectDetailsAndValidatesInput(t *testing.T) {
 	}
 	if _, _, err := registry.Discover(
 		context.Background(),
-		Filter{Path: ".", MaxDepth: -2},
+		Filter{CallDeadline: testCallDeadline(), Path: ".", MaxDepth: -2},
 	); err == nil {
 		t.Fatal("Discover accepted max_depth below -1")
 	}
 	if _, _, err := registry.Discover(
 		context.Background(),
-		Filter{Path: ".", MaxDepth: -1, Runners: []string{"missing"}},
+		Filter{CallDeadline: testCallDeadline(), Path: ".", MaxDepth: -1, Runners: []string{"missing"}},
 	); err == nil {
 		t.Fatal("Discover accepted an unknown runner")
 	}
 	if _, _, err := registry.Discover(
 		context.Background(),
-		Filter{Path: "../outside", MaxDepth: -1},
+		Filter{CallDeadline: testCallDeadline(), Path: "../outside", MaxDepth: -1},
 	); err == nil {
 		t.Fatal("Discover accepted a path outside the workspace")
 	}
@@ -875,7 +1062,7 @@ func TestDiscoverDoesNotDescendIntoDirectorySymlink(t *testing.T) {
 	}
 	projects, _, err := registry.Discover(
 		context.Background(),
-		Filter{Path: ".", MaxDepth: -1, IncludeHidden: true},
+		Filter{CallDeadline: testCallDeadline(), Path: ".", MaxDepth: -1, IncludeHidden: true},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -904,7 +1091,7 @@ func TestDiscoverAdmitsRegisteredWorktreeWithoutWideningScan(t *testing.T) {
 	}
 	projects, pruned, err := registry.Discover(
 		context.Background(),
-		Filter{Path: ".", MaxDepth: 1},
+		Filter{CallDeadline: testCallDeadline(), Path: ".", MaxDepth: 1},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -1018,7 +1205,7 @@ func TestActiveWorktreeRootSupportsBareCommonGitDirectory(t *testing.T) {
 			}
 			projects, _, err := discoveryRegistry.Discover(
 				context.Background(),
-				Filter{Path: ".", MaxDepth: 1},
+				Filter{CallDeadline: testCallDeadline(), Path: ".", MaxDepth: 1},
 			)
 			if err != nil {
 				t.Fatal(err)
@@ -1218,7 +1405,7 @@ func TestFindClassifiesCommonGitDirectoryFromConfig(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			project, findErr := registry.Find(context.Background(), "linked")
+			project, findErr := registry.Find(context.Background(), "linked", testCallDeadline())
 			if findErr != nil {
 				t.Fatal(findErr)
 			}
@@ -1265,7 +1452,7 @@ func TestFindRejectsSymlinkedCustomCommonGitDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	project, err := registry.Find(context.Background(), "linked")
+	project, err := registry.Find(context.Background(), "linked", testCallDeadline())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1427,7 +1614,7 @@ func TestFindRedactsConfiguredMainCheckoutResolverError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	project, findErr := registry.Find(context.Background(), "linked")
+	project, findErr := registry.Find(context.Background(), "linked", testCallDeadline())
 	if findErr != nil {
 		t.Fatal(findErr)
 	}
@@ -1501,7 +1688,7 @@ func TestDiscoverSupportsRelativeWorktreeMarkers(t *testing.T) {
 	}
 	projects, _, err := registry.Discover(
 		context.Background(),
-		Filter{Path: ".", MaxDepth: 1},
+		Filter{CallDeadline: testCallDeadline(), Path: ".", MaxDepth: 1},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -1574,7 +1761,7 @@ func TestDiscoverRejectsRegisteredWorktreeOutsideWorkspace(t *testing.T) {
 	}
 	projects, _, err := registry.Discover(
 		context.Background(),
-		Filter{Path: ".", MaxDepth: 1},
+		Filter{CallDeadline: testCallDeadline(), Path: ".", MaxDepth: 1},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -1600,7 +1787,7 @@ func TestDiscoverRejectsWorktreeWithMismatchedBackReference(t *testing.T) {
 	}
 	projects, _, err := registry.Discover(
 		context.Background(),
-		Filter{Path: ".", MaxDepth: 1},
+		Filter{CallDeadline: testCallDeadline(), Path: ".", MaxDepth: 1},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -1633,7 +1820,7 @@ func TestDiscoverRejectsWorktreeBackReferenceThroughSymlinkAlias(t *testing.T) {
 	}
 	projects, _, err := registry.Discover(
 		context.Background(),
-		Filter{Path: ".", MaxDepth: 1},
+		Filter{CallDeadline: testCallDeadline(), Path: ".", MaxDepth: 1},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -1657,7 +1844,12 @@ func TestDiscoverDeduplicatesWalkedAndAdmittedWorktree(t *testing.T) {
 	}
 	projects, _, err := registry.Discover(
 		context.Background(),
-		Filter{Path: ".", MaxDepth: MaxDepthUnlimited, IncludeHidden: true},
+		Filter{
+			CallDeadline:  testCallDeadline(),
+			Path:          ".",
+			MaxDepth:      MaxDepthUnlimited,
+			IncludeHidden: true,
+		},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -1687,7 +1879,12 @@ func TestDiscoverDoesNotAnnotateWalkedWorktreeWithMismatchedBackReference(t *tes
 	}
 	projects, _, err := registry.Discover(
 		context.Background(),
-		Filter{Path: ".", MaxDepth: MaxDepthUnlimited, IncludeHidden: true},
+		Filter{
+			CallDeadline:  testCallDeadline(),
+			Path:          ".",
+			MaxDepth:      MaxDepthUnlimited,
+			IncludeHidden: true,
+		},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -1723,7 +1920,12 @@ func TestDiscoverDoesNotAnnotateCandidateThroughSymlinkAlias(t *testing.T) {
 	}
 	projects, _, err := registry.Discover(
 		context.Background(),
-		Filter{Path: ".", MaxDepth: MaxDepthUnlimited, IncludeHidden: true},
+		Filter{
+			CallDeadline:  testCallDeadline(),
+			Path:          ".",
+			MaxDepth:      MaxDepthUnlimited,
+			IncludeHidden: true,
+		},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -1764,7 +1966,7 @@ func TestDiscoverReportsWorktreeClassificationFailureOnProject(t *testing.T) {
 	}
 	projects, _, err := registry.Discover(
 		context.Background(),
-		Filter{Path: ".", MaxDepth: 1},
+		Filter{CallDeadline: testCallDeadline(), Path: ".", MaxDepth: 1},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -1816,7 +2018,14 @@ func TestDiscoverReturnsWorktreeDirectoryInspectionError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = registry.Discover(context.Background(), Filter{Path: ".", MaxDepth: 1})
+	_, _, err = registry.Discover(
+		context.Background(),
+		Filter{
+			CallDeadline: testCallDeadline(),
+			Path:         ".",
+			MaxDepth:     1,
+		},
+	)
 	if err == nil {
 		t.Fatal("Discover succeeded with an unreadable worktree registry")
 	}
@@ -1855,7 +2064,14 @@ func TestDiscoverReturnsWorktreeMarkerReadError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = registry.Discover(context.Background(), Filter{Path: ".", MaxDepth: 1})
+	_, _, err = registry.Discover(
+		context.Background(),
+		Filter{
+			CallDeadline: testCallDeadline(),
+			Path:         ".",
+			MaxDepth:     1,
+		},
+	)
 	if err == nil {
 		t.Fatal("Discover succeeded with an unreadable registry marker")
 	}
@@ -1893,7 +2109,7 @@ func TestFindReportsWorktreeMarkerReadError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	project, err := registry.Find(context.Background(), "linked")
+	project, err := registry.Find(context.Background(), "linked", testCallDeadline())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1927,7 +2143,7 @@ func TestFindRejectsSymlinkedCommonGitDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	project, err := registry.Find(context.Background(), "linked")
+	project, err := registry.Find(context.Background(), "linked", testCallDeadline())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1962,7 +2178,7 @@ func TestFindRejectsInternalRegistryThroughSymlink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	project, err := registry.Find(context.Background(), "linked")
+	project, err := registry.Find(context.Background(), "linked", testCallDeadline())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1999,7 +2215,12 @@ func TestDiscoverUsesWindowsFilesystemIdentityForWorktreePaths(t *testing.T) {
 	}
 	projects, _, err := registry.Discover(
 		context.Background(),
-		Filter{Path: ".", MaxDepth: MaxDepthUnlimited, IncludeHidden: true},
+		Filter{
+			CallDeadline:  testCallDeadline(),
+			Path:          ".",
+			MaxDepth:      MaxDepthUnlimited,
+			IncludeHidden: true,
+		},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -2142,7 +2363,7 @@ func TestFindRejectsAlternateCaseGitRegistryComponentsOnCaseSensitiveWindows(
 			if err != nil {
 				t.Fatal(err)
 			}
-			project, err := registry.Find(context.Background(), "linked")
+			project, err := registry.Find(context.Background(), "linked", testCallDeadline())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2187,7 +2408,7 @@ func TestDiscoverRejectsAlternateCaseWorktreeMarkerOnCaseSensitiveWindows(
 	}
 	projects, _, err := registry.Discover(
 		context.Background(),
-		Filter{Path: "main", MaxDepth: 0},
+		Filter{CallDeadline: testCallDeadline(), Path: "main", MaxDepth: 0},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -2209,7 +2430,7 @@ func TestFindAnnotatesWorktreeWhoseMainCheckoutIsOutsideWorkspace(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	project, err := registry.Find(context.Background(), "linked")
+	project, err := registry.Find(context.Background(), "linked", testCallDeadline())
 	if err != nil {
 		t.Fatal(err)
 	}
