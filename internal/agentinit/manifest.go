@@ -302,7 +302,7 @@ func planManifest(
 					strings.Join(requiredNames, ","),
 				)
 			}
-			permissionShellChanged := false
+			changedPermissionPaths := make(map[string]string)
 			for _, config := range permissionAgents {
 				if _, isSelected := selected[config.agent]; isSelected {
 					continue
@@ -327,8 +327,9 @@ func planManifest(
 					if otherDigestErr != nil {
 						return nil, nil, otherDigestErr
 					}
-					permissionShellChanged = permissionShellChanged ||
-						(otherShellDigest != "" && carriedSurface.SHA256 == otherShellDigest)
+					if otherShellDigest != "" && carriedSurface.SHA256 == otherShellDigest {
+						changedPermissionPaths[config.agent] = carriedSurface.Path
+					}
 					surfaces = append(surfaces, *carriedSurface)
 					// The disabled shell mode has no shell permission to record.
 					if shell == policy.ShellEnabled && recordedShellPermission == "" {
@@ -343,20 +344,25 @@ func planManifest(
 			if existingShellPermission == "" {
 				existingShellPermission = ShellPermissionAsk
 			}
-			if permissionShellChanged || (recordedShellPermission != "" &&
-				existingShellPermission != ShellPermission(recordedShellPermission)) {
+			permissionShellChanged := len(changedPermissionPaths) > 0
+			permissionChanged := recordedShellPermission != "" &&
+				existingShellPermission != ShellPermission(recordedShellPermission)
+			if permissionShellChanged || permissionChanged {
 				var missingPaths []string
 				missingAgents := make(map[string]struct{})
 				for _, config := range permissionAgents {
 					if _, isSelected := selected[config.agent]; isSelected {
 						continue
 					}
+					changedPath, modeChanged := changedPermissionPaths[config.agent]
 					for _, recordedSurface := range recorded.Surfaces {
 						if recordedSurface.Kind != config.kind ||
-							slices.Contains(missingPaths, recordedSurface.Path) {
+							(!permissionChanged && (!modeChanged || recordedSurface.Path != changedPath)) {
 							continue
 						}
-						missingPaths = append(missingPaths, recordedSurface.Path)
+						if !slices.Contains(missingPaths, recordedSurface.Path) {
+							missingPaths = append(missingPaths, recordedSurface.Path)
+						}
 						missingAgents[config.agent] = struct{}{}
 					}
 				}
