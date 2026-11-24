@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -302,6 +303,172 @@ func TestFindRejectsAndExplainsUnusablePaths(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestFindUnknownProject(t *testing.T) {
+	registry, calls := setupFindUnknownProject(t, 3)
+
+	for _, path := range []string{"notes", "missing"} {
+		t.Run(path, func(t *testing.T) {
+			before := *calls
+			_, err := registry.Find(context.Background(), path)
+			want := fmt.Sprintf("unknown project_path %q", path)
+			if err == nil || err.Error() != want {
+				t.Errorf("Find(%q) error = %v, want %s", path, err, want)
+			}
+			if got := *calls - before; got != 0 {
+				t.Errorf("Find(%q) ListTasks calls = %d, want 0", path, got)
+			}
+		})
+	}
+
+	t.Run("hit", func(t *testing.T) {
+		before := *calls
+		project, err := registry.Find(context.Background(), "project-0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if project.RelPath != "project-0" {
+			t.Errorf("project path = %q, want project-0", project.RelPath)
+		}
+		want := []runner.Task{{ID: "just:task", Runner: "just", Name: "task"}}
+		if got := project.Tasks["just"]; !reflect.DeepEqual(got, want) {
+			t.Errorf("project tasks = %#v, want %#v", got, want)
+		}
+		if got := *calls - before; got != 1 {
+			t.Errorf("Find(%q) ListTasks calls = %d, want 1", "project-0", got)
+		}
+	})
+}
+
+func BenchmarkFindUnknownProject(b *testing.B) {
+	registry, calls := setupFindUnknownProject(b, 40)
+	for _, testCase := range []struct {
+		name string
+		path string
+		hit  bool
+	}{
+		{name: "non-project", path: "notes"},
+		{name: "missing", path: "missing"},
+		{name: "hit", path: "project-0", hit: true},
+	} {
+		b.Run(testCase.name, func(b *testing.B) {
+			before := *calls
+			ctx := context.Background()
+			for b.Loop() {
+				_, err := registry.Find(ctx, testCase.path)
+				if (err == nil) != testCase.hit {
+					b.Fatalf("Find(%q) error = %v, want hit = %t", testCase.path, err, testCase.hit)
+				}
+			}
+			b.ReportMetric(float64(*calls-before)/float64(b.N), "listtasks/op")
+		})
+	}
+}
+
+func setupFindUnknownProject(t testing.TB, projects int) (*Registry, *int) {
+	t.Helper()
+	root := t.TempDir()
+	for i := range projects {
+		dir := filepath.Join(root, fmt.Sprintf("project-%d", i))
+		writeFile(t, filepath.Join(dir, "justfile"), "fixture")
+	}
+	if err := os.Mkdir(filepath.Join(root, "notes"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	runners, err := runnertest.NewRegistry(testRegistration(countingFakeJustRunner{calls: &calls}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := NewRegistry(root, runners, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return registry, &calls
+}
+
+func TestResolveDirErrorsNameCallerPath(t *testing.T) {
+	root := t.TempDir()
+	canonicalRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(root, "file"), "fixture")
+	registry, err := NewRegistry(root, mustRunnerRegistry(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, testCase := range []struct {
+		name string
+		path string
+	}{
+		{name: "invalid", path: "../outside"},
+		{name: "symlink", path: filepath.Join("linked", "child")},
+		{name: "file", path: filepath.Join("file", "child")},
+		{name: "inspect", path: strings.Repeat("x", 300)},
+		{name: "missing", path: "missing"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			if testCase.name == "symlink" {
+				if err := os.Symlink(root, filepath.Join(root, "linked")); err != nil {
+					t.Skipf("directory symlinks unavailable: %v", err)
+				}
+			}
+			if testCase.name == "inspect" {
+				if runtime.GOOS == "windows" {
+					t.Skip("long components do not reliably cause a non-not-exist error on Windows")
+				}
+				if _, err := os.Lstat(filepath.Join(root, testCase.path)); err == nil || errors.Is(err, fs.ErrNotExist) {
+					t.Skipf("long component did not produce a non-not-exist inspect error: %v", err)
+				}
+			}
+			_, resolveErr := registry.ResolveDir(testCase.path)
+			_, findErr := registry.Find(context.Background(), testCase.path)
+			for _, result := range []struct {
+				err  error
+				name string
+			}{
+				{name: "ResolveDir", err: resolveErr},
+				{name: "Find", err: findErr},
+			} {
+				assertCallerPathError(t, result.name, result.err, testCase.path, root, canonicalRoot)
+			}
+			if got := errors.Is(resolveErr, fs.ErrNotExist); got != (testCase.name == "missing") {
+				t.Errorf("ResolveDir error matches fs.ErrNotExist = %v", got)
+			}
+			if testCase.name == "missing" {
+				want := fmt.Sprintf("unknown project_path %q", testCase.path)
+				if findErr.Error() != want {
+					t.Errorf("Find error = %q, want %q", findErr, want)
+				}
+			}
+		})
+	}
+}
+
+func assertCallerPathError(
+	t *testing.T,
+	name string,
+	err error,
+	callerPath string,
+	root string,
+	canonicalRoot string,
+) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("%s(%q) succeeded", name, callerPath)
+	}
+	message := err.Error()
+	t.Logf("%s: %s", name, message)
+	if !strings.Contains(message, fmt.Sprintf("%q", callerPath)) {
+		t.Errorf("%s error = %q, want quoted caller path %q", name, message, callerPath)
+	}
+	for _, privateRoot := range []string{root, canonicalRoot} {
+		if strings.Contains(message, privateRoot) {
+			t.Errorf("%s error contains registry root %q: %s", name, privateRoot, message)
+		}
 	}
 }
 
@@ -2263,7 +2430,7 @@ func (r includingFakeJustRunner) IncludedProjectDirs(context.Context, string) ([
 	return []string{r.included}, nil
 }
 
-func writeFile(t *testing.T, path, contents string) {
+func writeFile(t testing.TB, path, contents string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		t.Fatal(err)

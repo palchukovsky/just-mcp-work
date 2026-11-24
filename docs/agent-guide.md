@@ -893,10 +893,10 @@ preflight refuses and names the files and the widened selection.
   workspace-relative, `.` is the workspace root, and `list_projects` returns
   each `rel_path`.
 - `unknown project_path "..."` - the path does not match the `rel_path` of any
-  discovered project as `list_projects` returns it. Another spelling of a real
-  project, such as `./nested` for `nested`, lands here too. Send the `rel_path`
-  verbatim, and re-run `list_projects` with a wider `path` or `max_depth` when
-  the project is absent from the list.
+  discovered project as `list_projects` returns it. A missing directory or
+  another spelling of a real project, such as `./nested` for `nested`, lands
+  here too. Send the `rel_path` verbatim, and re-run `list_projects` with a
+  wider `path` or `max_depth` when the project is absent from the list.
 - `unknown task_id "..." for project "..."` - a wrong ID, or a runner mode
   withheld the task. Check `list_tasks` with `names`, read the project
   warnings, and do not rebuild the task in a shell. If the task's runner

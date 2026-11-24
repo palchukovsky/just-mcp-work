@@ -7,6 +7,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -368,26 +369,18 @@ func (r *Registry) Find(ctx context.Context, relPath string) (Project, error) {
 			issue,
 		)
 	}
-	// Prefer an exact scoped discovery. An including parent outside that scan
+	if _, err := r.ResolveDir(relPath); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return Project{}, fmt.Errorf("unknown project_path %q", relPath)
+		}
+		return Project{}, err
+	}
+	// Use exact scoped discovery. An including parent outside that scan
 	// base may leave more runners visible than a full-workspace scan does, and a
 	// project exposed by that scoped list must keep the same task surface here.
 	projects, _, err := r.Discover(
 		ctx,
 		Filter{Path: relPath, MaxDepth: 0, IncludeHidden: true},
-	)
-	if err != nil {
-		return Project{}, err
-	}
-	for _, project := range projects {
-		if project.RelPath == relPath {
-			return project, nil
-		}
-	}
-	// Fall back to the full discovery context for runners whose project
-	// detection may depend on other workspace paths.
-	projects, _, err = r.Discover(
-		ctx,
-		Filter{Path: ".", MaxDepth: MaxDepthUnlimited, IncludeHidden: true},
 	)
 	if err != nil {
 		return Project{}, err
@@ -447,6 +440,9 @@ func (r *Registry) ResolveDir(relPath string) (string, error) {
 		path = filepath.Join(path, component)
 		info, err := os.Lstat(path)
 		if err != nil {
+			if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+				err = pathErr.Err
+			}
 			return "", fmt.Errorf("inspect working directory %q: %w", relPath, err)
 		}
 		if info.Mode()&fs.ModeSymlink != 0 {
