@@ -81,19 +81,23 @@ The agent declaration has `safe` (default) and `disabled` modes; there is no
 | `safe` (default) | Fixed tasks | Prompt/model accepted; effort restricted |
 | `disabled` | No agent tasks | Not applicable |
 
-Safe exposes only the fixed `agent:codex`, `agent:claude`, `agent:grok` and
-`agent:antigravity` tasks. The caller supplies the non-blank `prompt`, arbitrary
-text that becomes the launched agent's instructions. Codex and Claude place it
-after literal `--`; Grok and Antigravity bind it to `--single=<prompt>` and
-`--print=<prompt>`. A flag-shaped prompt is accepted in every case. `model` is
-free-form, but may not have surrounding whitespace or start with `-`; only
-`effort` is restricted to a fixed vocabulary. The binary and flag skeleton are
-fixed, but this is not an isolation boundary: the launched agent inherits the
-operator's permissions in the checkout. A per-launch `write_scope` can add the
-write boundary described below independently of the runner mode. A scoped Codex
-launch uses `--sandbox danger-full-access` for the macOS compatibility described
-below, and a scoped Grok launch uses `--sandbox off`. Disabled does not
-construct the agent runner, so it discovers and runs nothing.
+Safe exposes only the fixed `agent:codex`, `agent:claude`, `agent:grok`,
+`agent:antigravity` and `agent:cursor` tasks. The caller supplies the non-blank
+`prompt`, arbitrary text that becomes the launched agent's instructions. Codex,
+Claude and Cursor place it after literal `--`; Grok and Antigravity bind it to
+`--single=<prompt>` and `--print=<prompt>`. A flag-shaped prompt is accepted in
+every case. `model` is free-form, but may not have surrounding whitespace or
+start with `-`; only `effort` is restricted to a fixed vocabulary, and
+`agent:cursor` takes no `effort`. The binary and flag skeleton are fixed, but
+this is not an isolation boundary: the launched agent inherits the operator's
+permissions in the checkout. `agent:cursor` always runs `cursor-agent` with
+`--trust` and `--force`, so Cursor trusts the checkout without prompting and
+runs every edit and command without asking for confirmation, except what
+Cursor's own deny rules block. A per-launch `write_scope` can add the write
+boundary described in [Write scope](#write-scope), independently of the runner
+mode; that section also lists the flags a scoped launch adds to turn an agent's
+own sandbox off. Disabled does not construct the agent runner, so it discovers
+and runs nothing.
 
 ### Just
 
@@ -333,10 +337,12 @@ working directory at definition.
 What the operator sees differs between the two calls. At definition they see the
 whole stored block: the shell text, or the argv the block fixes. At run time a
 shell-text block presents only its `block_id`, not the text it stands for. An
-argv block run instead carries the full argv in `arguments`, which the server
-requires to start with the argv the block fixed; the run a client asks for
-therefore always names the program it is about to execute, and the block's own
-elements cannot be replaced by the run that uses it.
+argv block run without `arguments`, or with an empty list, executes the block's
+argv unchanged and, like a shell-text block, presents only its `block_id`. An
+argv block run with a non-empty `arguments` carries the full argv there, which
+the server requires to start with the argv the block fixed, so such a run names
+the program it is about to execute. In both cases the block's own elements
+cannot be replaced by the run that uses it.
 
 Enabled tools remain available for genuinely ad-hoc commands outside the
 discovered or withheld task surfaces. A task may be absent because its runner
@@ -403,12 +409,14 @@ directory (`TMPDIR` when set, otherwise `/tmp`) to accepted scopes. For
 `agent:codex` it also adds `CODEX_HOME`, or `~/.codex` when unset; for
 `agent:claude` it adds `CLAUDE_CONFIG_DIR`, or `~/.claude` when unset; for
 `agent:grok` it adds `GROK_HOME`, or `~/.grok` when unset; for
-`agent:antigravity` it adds `~/.gemini`. A temporary or agent state path whose
-final component is a symbolic link is refused as `spawn_error`. The scope is
-also refused if either added path contains or equals a declared path. The
-effective list has symlinks resolved and contained paths folded. It is returned
-as `write_scope` in the receipt, persisted in `meta.json`, and is exactly what
-the OS enforces.
+`agent:antigravity` it adds `~/.gemini`; for `agent:cursor` it adds
+`CURSOR_CONFIG_DIR`, or `~/.cursor` when unset (on Linux and the BSDs,
+`$XDG_CONFIG_HOME/cursor` when `XDG_CONFIG_HOME` is set). A temporary or agent
+state path whose final component is a symbolic link is refused as
+`spawn_error`. The scope is also refused if either added path contains or
+equals a declared path. The effective list has symlinks resolved and contained
+paths folded. It is returned as `write_scope` in the receipt, persisted in
+`meta.json`, and is exactly what the OS enforces.
 
 On macOS, JMW starts the run under `/usr/bin/sandbox-exec` with a profile that
 denies every file write outside the effective paths, except writes to
@@ -423,17 +431,17 @@ also rejected.
 On every other OS, or when `/usr/bin/sandbox-exec` is missing, a scoped run is
 refused with `spawn_error` and never starts. There is no degraded mode.
 
-macOS does not allow a sandboxed process to apply a second sandbox. Codex
-normally sandboxes the commands it runs, so `agent:codex` launched with a
-`write_scope` receives `--sandbox danger-full-access`. Codex's own sandbox is
-then off and JMW's profile is the only write boundary. Likewise `agent:grok`
-launched with a `write_scope` receives `--sandbox off`, which turns off Grok's
-own sandbox so that JMW's profile is its only write boundary. JMW adds these
-flags only together with a successfully established JMW boundary, never for an
-unscoped launch. Codex's other default restrictions, including its network
-restriction, do not apply to the scoped run. The `agent:claude` and
-`agent:antigravity` commands are unchanged. An
-agent configured to apply its own macOS sandbox, such as Claude Code with its
+macOS does not allow a sandboxed process to apply a second sandbox. Codex, Grok
+and Cursor can sandbox the commands they run, so a launch with a
+`write_scope` adds a flag that turns the agent's own sandbox off, leaving JMW's
+profile as the only sandbox around it: `agent:codex` receives
+`--sandbox danger-full-access`, `agent:grok` receives `--sandbox off`, and
+`agent:cursor` receives `--sandbox disabled`. JMW adds these flags only together
+with a successfully established JMW boundary, never for an unscoped launch; an
+unscoped Cursor launch keeps Cursor's configured sandbox setting. Codex's other
+default restrictions, including its network restriction, do not apply to the
+scoped run. The `agent:claude` and `agent:antigravity` commands are unchanged.
+An agent configured to apply its own macOS sandbox, such as Claude Code with its
 sandbox enabled, cannot run under a JMW write scope.
 
 The boundary deliberately does not cover these cases:

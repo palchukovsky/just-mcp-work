@@ -437,9 +437,10 @@ the command surface, not the trust boundary: presets, targets, and in `all`
 mode caller arguments run project CMake code, custom commands, tests, and
 packaging scripts as the operator. `disabled` does not construct the CMake
 runner.
-In agent `safe` mode, only the fixed Codex, Claude, Grok, and Antigravity tasks
-accept their declared prompt, model, and effort values; there is no `all` mode
-to widen the surface. This reduces the
+In agent `safe` mode, only the fixed Codex, Claude, Grok, Antigravity, and
+Cursor tasks accept their declared prompt, model, and, except for Cursor, effort
+values; there is no `all` mode to widen the surface.
+This reduces the
 command surface, not the trust boundary. Without `write_scope`, the launched
 agent inherits the operator's permissions and unrestricted filesystem access
 in the checkout. `disabled` does not construct the agent runner.
