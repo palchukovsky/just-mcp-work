@@ -5995,8 +5995,8 @@ func TestApplyDisabledShellRemovesEarlierShellPermissions(t *testing.T) {
 }
 
 // assertNoShellPermissions checks the generated permission surfaces of a disabled
-// shell mode: Claude settings allow the task tools only, Codex approves exactly
-// them, and the managed manifest records no shell permission.
+// shell mode: Claude and Cursor allow no shell tool, Codex approves only task
+// tools, and the managed manifest records no shell permission.
 func assertNoShellPermissions(t *testing.T, dir string) {
 	t.Helper()
 	disabled, err := ClaudeManagedTools(policy.ShellDisabled, "")
@@ -6017,6 +6017,7 @@ func assertNoShellPermissions(t *testing.T, dir string) {
 	}
 	codexData := readTestFile(t, filepath.Join(dir, codexConfig))
 	assertCodexShellApprovalModes(t, codexData, disabled)
+	cursorAllow := cursorAllowEntries(t, cursorPermissionsContent(t, dir))
 	for _, tool := range []string{
 		"define_shell_block",
 		"run_shell_command",
@@ -6024,6 +6025,9 @@ func assertNoShellPermissions(t *testing.T, dir string) {
 	} {
 		if strings.Contains(string(codexData), "tools."+tool+".") {
 			t.Fatalf("disabled Codex config carries the shell tool %s:\n%s", tool, codexData)
+		}
+		if rule := "Mcp(" + serverName + ":" + tool + ")"; slices.Contains(cursorAllow, rule) {
+			t.Fatalf("disabled Cursor allow carries the shell rule %q", rule)
 		}
 	}
 	manifest, manifestData := readManagedManifest(t, dir)
