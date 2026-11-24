@@ -537,7 +537,8 @@ type Result struct {
 	Paths []string
 	Diffs []string
 	Notes []string
-	// OutsideDir lists the changed paths outside the requested directory when ScopeAboveDir is set.
+	// OutsideDir lists resolved destinations of changes outside the requested directory
+	// only when ScopeAboveDir is set.
 	OutsideDir []string
 	// ScopeAboveDir reports whether the canonical scope is above the requested directory.
 	ScopeAboveDir bool
@@ -545,11 +546,11 @@ type Result struct {
 
 // ResolveScope returns the workspace boundary that Apply uses for dir.
 func ResolveScope(dir string) (string, error) {
-	scope, _, err := resolveScope(dir)
+	paths, _, err := resolveScope(dir, false)
 	if err != nil {
 		return "", err
 	}
-	return scope, nil
+	return paths.scope, nil
 }
 
 type plannedEdit struct {
@@ -576,10 +577,11 @@ func Apply(options Options) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	scope, preserveMCPAnchor, err := resolveScope(options.Dir)
+	paths, preserveMCPAnchor, err := resolveScope(options.Dir, true)
 	if err != nil {
 		return Result{}, err
 	}
+	scope := paths.scope
 	agents := SelectedAgents(options.Agents)
 	selected, err := SelectedAgentSet(agents, options.AntigravityServerName)
 	if err != nil {
@@ -652,9 +654,7 @@ func Apply(options Options) (Result, error) {
 	result := resultForEdits(edits)
 	result.Scope = scope
 	result.Notes = notes
-	if err := recordOutsideDir(&result, options.Dir); err != nil {
-		return Result{}, err
-	}
+	recordOutsideDir(&result, paths.canonicalDir, paths.canonicalScope, edits)
 	if options.DryRun {
 		return result, nil
 	}
@@ -664,36 +664,18 @@ func Apply(options Options) (Result, error) {
 	return result, nil
 }
 
-func recordOutsideDir(result *Result, dir string) error {
-	requestedDir, err := filepath.Abs(dir)
-	if err != nil {
-		return fmt.Errorf("resolve --dir %s: %w", dir, err)
+func recordOutsideDir(result *Result, canonicalDir, canonicalScope string, edits []plannedEdit) {
+	result.ScopeAboveDir = canonicalScope != canonicalDir
+	if !result.ScopeAboveDir {
+		return
 	}
-	if requestedDir == result.Scope {
-		return nil
-	}
-	requestedDir, err = resolveWorkspaceScope(requestedDir)
-	if err != nil {
-		return fmt.Errorf("resolve canonical --dir %s: %w", dir, err)
-	}
-	scope, err := resolveWorkspaceScope(result.Scope)
-	if err != nil {
-		return fmt.Errorf("resolve canonical scope %s: %w", result.Scope, err)
-	}
-	if scope == requestedDir {
-		return nil
-	}
-	result.ScopeAboveDir = true
-	for _, path := range result.Paths {
-		parent, resolveErr := resolveWorkspaceScope(filepath.Dir(path))
-		if resolveErr != nil {
-			return fmt.Errorf("resolve parent of changed file %s: %w", path, resolveErr)
-		}
-		if validateWithinScope(requestedDir, filepath.Join(parent, filepath.Base(path))) != nil {
+	for _, edit := range edits {
+		path := edit.collisionPath
+		if edit.changed && validateWithinScope(canonicalDir, path) != nil &&
+			!slices.Contains(result.OutsideDir, path) {
 			result.OutsideDir = append(result.OutsideDir, path)
 		}
 	}
-	return nil
 }
 
 func validateOptions(options Options) (Options, error) {
@@ -1329,16 +1311,48 @@ func readOptionalFile(path string) ([]byte, bool, error) {
 	return nil, false, fmt.Errorf("read %s: %w", path, err)
 }
 
-func resolveScope(dir string) (string, bool, error) {
+type scopePaths struct {
+	scope          string
+	canonicalDir   string
+	canonicalScope string
+}
+
+func resolveScope(dir string, canonicalize bool) (scopePaths, bool, error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
-		return "", false, fmt.Errorf("resolve workspace directory: %w", err)
+		return scopePaths{}, false, fmt.Errorf("resolve workspace directory: %w", err)
 	}
-	scope, preserveMCPAnchor, err := findScopeRoot(dir)
+	worktreeRoot, linked, err := workspace.ActiveWorktreeRoot(dir)
 	if err != nil {
-		return "", false, err
+		return scopePaths{}, false, fmt.Errorf("resolve agent configuration worktree: %w", err)
 	}
-	return scope, preserveMCPAnchor, nil
+	var paths scopePaths
+	if linked || canonicalize {
+		paths.canonicalDir, err = resolveWorkspaceScope(dir)
+		if err != nil {
+			if linked {
+				return scopePaths{}, false, err
+			}
+			return scopePaths{}, false, fmt.Errorf("resolve canonical --dir %s: %w", dir, err)
+		}
+	}
+	start := dir
+	if linked {
+		start = paths.canonicalDir
+	}
+	scope, preserveMCPAnchor, err := findScopeRoot(dir, start, worktreeRoot)
+	if err != nil {
+		return scopePaths{}, false, err
+	}
+	paths.scope = scope
+	paths.canonicalScope = paths.canonicalDir
+	if canonicalize && scope != dir && scope != paths.canonicalDir {
+		paths.canonicalScope, err = resolveWorkspaceScope(scope)
+		if err != nil {
+			return scopePaths{}, false, fmt.Errorf("resolve canonical scope %s: %w", scope, err)
+		}
+	}
+	return paths, preserveMCPAnchor, nil
 }
 
 func newEdit(
@@ -1464,18 +1478,7 @@ func confirmClaudePermissions(path string, diff string, options Options) (bool, 
 // The bool reports that an ancestor config anchored a nested invocation, so
 // cleanup can preserve that boundary even when the config is otherwise JMW-only.
 // Without one, dir is a standalone project and owns all generated files.
-func findScopeRoot(dir string) (string, bool, error) {
-	worktreeRoot, linked, err := workspace.ActiveWorktreeRoot(dir)
-	if err != nil {
-		return "", false, fmt.Errorf("resolve agent configuration worktree: %w", err)
-	}
-	start := dir
-	if linked {
-		start, err = resolveWorkspaceScope(dir)
-		if err != nil {
-			return "", false, err
-		}
-	}
+func findScopeRoot(dir, start, worktreeRoot string) (string, bool, error) {
 	for current := start; ; current = filepath.Dir(current) {
 		path := filepath.Join(current, mcpConfig)
 		info, inspectErr := os.Lstat(path)
@@ -1488,7 +1491,7 @@ func findScopeRoot(dir string) (string, bool, error) {
 		if !os.IsNotExist(inspectErr) {
 			return "", false, fmt.Errorf("inspect %s: %w", path, inspectErr)
 		}
-		if linked && current == worktreeRoot {
+		if current == worktreeRoot {
 			return worktreeRoot, false, nil
 		}
 		if filepath.Dir(current) == current {

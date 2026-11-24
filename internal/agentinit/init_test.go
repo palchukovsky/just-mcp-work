@@ -1083,6 +1083,44 @@ func TestApplyModeChangeRejectsDeselectedManagedInstructions(t *testing.T) {
 	}
 }
 
+func TestApplyReportsAliasedInstructionDestinationOnce(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symlinks requires privileges on Windows")
+	}
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	shared := filepath.Join(root, "shared.md")
+	writeTestFile(t, filepath.Join(root, ".mcp.json"), []byte("{}\n"))
+	writeTestFile(t, shared, []byte("# Shared instructions\n"))
+	if err := os.Mkdir(project, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+		if err := os.Symlink(filepath.Join("..", "shared.md"), filepath.Join(project, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := Apply(instructionTargetTestOptions(
+		t,
+		project,
+		InstructionsTargetProject,
+		[]string{"claude", "codex"},
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	destination := resolvedTestPath(t, shared)
+	count := 0
+	for _, path := range result.OutsideDir {
+		if path == destination {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("OutsideDir lists %s %d times, want once: %v", destination, count, result.OutsideDir)
+	}
+}
+
 // TestApplyKeepsAliasedInstructionOfDeselectedAgent covers two agent targets
 // that resolve to one document, the way a workspace can symlink AGENTS.md and
 // CLAUDE.md to a single shared contract. Selecting one of the two agents has to
@@ -6388,6 +6426,31 @@ func TestApplyWorkspaceInstructionsKeepCanonicalBytes(t *testing.T) {
 	}
 	if got := readTestFile(t, path); !bytes.Equal(got, want) {
 		t.Fatalf("workspace instructions:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestApplyOmitsOutsideDirAtScopeRootWithMachineInstructions(t *testing.T) {
+	root := t.TempDir()
+	home := setTestHome(t)
+	result, err := Apply(instructionTargetTestOptions(
+		t,
+		root,
+		InstructionsTargetMachine,
+		[]string{"claude"},
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	machinePath := resolvedTestPath(t, filepath.Join(home, ".claude", "CLAUDE.md"))
+	if !containsPath(result.Paths, machinePath) {
+		t.Fatalf("updated paths = %v, want %s", result.Paths, machinePath)
+	}
+	if result.ScopeAboveDir || result.OutsideDir != nil {
+		t.Fatalf(
+			"ScopeAboveDir = %t, OutsideDir = %v, want false and nil",
+			result.ScopeAboveDir,
+			result.OutsideDir,
+		)
 	}
 }
 
