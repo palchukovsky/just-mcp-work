@@ -16,16 +16,14 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Masterminds/semver/v3"
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 )
 
 const runnerName = "just"
 
 const (
-	// minimumJustVersion is the oldest just with every feature the runner uses:
-	// --one (1.36.0), [private] reflected in the dump's private field (1.37.0),
-	// and the dump's source path, which included-dir discovery reads (1.39.0).
+	// minimumJustVersion is enforced by the root source path check in dump.
+	// That version also supports --one and marks [private] recipes private.
 	minimumJustVersion = "1.39.0"
 	publicRecipe       = "public"
 	restrictedRecipe   = "restricted"
@@ -139,20 +137,6 @@ func (r *Runner) RunnerVersion(ctx context.Context) (string, error) {
 	return strings.TrimSpace(string(output)), nil
 }
 
-func parseJustVersion(output string) (*semver.Version, error) {
-	fields := strings.Fields(output)
-	if len(fields) == 2 && fields[0] == "just" {
-		version, err := semver.StrictNewVersion(fields[1])
-		if err == nil {
-			return version, nil
-		}
-	}
-	return nil, fmt.Errorf(
-		`unrecognized just version output %q: want "just <major>.<minor>.<patch>"`,
-		output,
-	)
-}
-
 // Detect reports whether a supported justfile exists in projectDir.
 func (*Runner) Detect(projectDir string) (bool, error) {
 	_, err := findJustfile(projectDir)
@@ -240,6 +224,8 @@ func (r *Runner) dump(ctx context.Context, projectDir string) (justDump, error) 
 	if err := json.Unmarshal(output, &dump); err != nil {
 		return justDump{}, fmt.Errorf("decode just dump: %w", err)
 	}
+	// source gates discovery and launch at 1.39.0, which supports --one
+	// and marks [private] recipes private.
 	if dump.Source == "" {
 		return justDump{}, fmt.Errorf("just dump has no source path: just-mcp-work needs just %s or newer", minimumJustVersion)
 	}
@@ -413,21 +399,6 @@ func (r *Runner) BuildCommand(
 	justfile, err := findJustfile(projectDir)
 	if err != nil {
 		return nil, err
-	}
-	output, err := r.RunnerVersion(ctx)
-	if err != nil {
-		return nil, err
-	}
-	version, err := parseJustVersion(output)
-	if err != nil {
-		return nil, err
-	}
-	if version.LessThan(semver.MustParse(minimumJustVersion)) {
-		return nil, fmt.Errorf(
-			"just %s is too old: just-mcp-work needs just %s or newer",
-			version,
-			minimumJustVersion,
-		)
 	}
 	argv := []string{"--one", "-f", justfile, "--", namepath}
 	argv = append(argv, args...)
