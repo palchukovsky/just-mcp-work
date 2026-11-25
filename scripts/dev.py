@@ -327,14 +327,22 @@ def semgrep_test(args: argparse.Namespace) -> None:
             continue
         rule_file = rule_files[stem]
         annotated: dict[str, set[str]] = {"ruleid": set(), "ok": set()}
-        for fixture in fixtures[stem]:
-            for line in fixture.read_text(encoding="utf-8").splitlines():
-                found = SEMGREP_ANNOTATION.search(line)
-                if found:
-                    for rule_id in (
-                        found.group(2).replace("-->", "").replace("*)", "").split(",")
-                    ):
-                        annotated[found.group(1)].add(rule_id.strip())
+        try:
+            for fixture in fixtures[stem]:
+                for line in fixture.read_text(encoding="utf-8").splitlines():
+                    found = SEMGREP_ANNOTATION.search(line)
+                    if found:
+                        for rule_id in (
+                            found.group(2)
+                            .replace("-->", "")
+                            .replace("*)", "")
+                            .split(",")
+                        ):
+                            annotated[found.group(1)].add(rule_id.strip())
+        except (OSError, UnicodeDecodeError) as error:
+            cause = " ".join(str(error).splitlines())
+            problems.append(f"{fixture.relative_to(ROOT)}: cannot read: {cause}")
+            continue
         for rule in rules:
             for kind in ("ruleid", "ok"):
                 if rule["id"] not in annotated[kind]:

@@ -21,7 +21,8 @@ parse to keep their files in the scan. The tree scan and reach probes use
 `--timeout 0` so rules can finish on slow machines.
 
 The justfile recipe `check-semgrep` runs the stdlib unit tests in
-`scripts/dev_test.py` first, then both subcommands. It is a prerequisite of
+`scripts/dev_test.py` first, then the `semgrep-scan` and `semgrep-test`
+subcommands of `scripts/dev.py`. It is a prerequisite of
 `check-dry`, so all three steps also run as part of `check` and `verify`,
 locally and in CI. If the Semgrep binary cannot start, the gate reports
 `semgrep: cannot run <binary>: <OS cause>`; this differs from a non-zero exit
@@ -123,6 +124,9 @@ listing the rules or fixtures directory stops the subcommand with
 An OS error while reading a rule file adds `<file>: cannot read: <OS cause>`
 on one line. That file is skipped without a Semgrep rescan, its missing-fixture
 problem is kept, and the remaining files are checked.
+An OS error or invalid UTF-8 while reading a fixture for the annotation check
+reports `<fixture>: cannot read: <cause>` on one line, skips that pair's
+annotation check and keeps checking the other pairs.
 Every readable rule file is decoded as UTF-8, parsed and shape-checked before
 testing: the document must be a
 mapping with a `rules` list, each rule must be a mapping with a string `id`,
@@ -139,11 +143,12 @@ decoding and shape errors are also printed in full.
 If the rescan exits 0 with a missing or non-list `errors` value in its JSON,
 the gate prints `Semgrep: expected an errors list, got ...` instead.
 The invalid files are skipped, and the remaining checks continue.
-With no invalid file, `semgrep --test --json` runs once on the directories;
-otherwise it runs separately for each valid rule file with exactly one
-fixture. A valid file with multiple fixtures is explicitly reported as not
-tested in that mode, alongside the duplicate-fixture problem. A failed test
-invocation is collected as a problem, and the remaining checks continue.
+With no unreadable or invalid rule file, `semgrep --test --json` runs once
+on the directories; otherwise it runs separately for each valid rule file
+with exactly one fixture. A valid file with multiple fixtures is explicitly
+reported as not tested in that mode, alongside the duplicate-fixture
+problem. A failed test invocation is collected as a problem, and the
+remaining checks continue.
 
 `semgrep --test` ignores `paths.include`, `paths.exclude` and
 `.semgrepignore`: the tests prove patterns, not path scope. What `semgrep-test`
