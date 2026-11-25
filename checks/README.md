@@ -49,7 +49,19 @@ The others match at any depth on purpose: `**/*_test.go`, `**/vendor/**`,
 ## Rules (`semgrep/`)
 
 - `text-style.yml` - invisible characters, emoji, conversational comments.
-- `isolation.yml` - no machine-local home paths in published files.
+- `isolation.yml` - no `/Users/<name>` or `/home/<name>` roots, bare or with
+  subpaths, or Windows `<drive>:\Users\<name>` roots. Matching is
+  case-insensitive; Windows separators may be any nonempty run or mix of `\`
+  and `/`.
+  Names include ASCII letters, digits, `.`, `_`, `-` and non-ASCII characters.
+  The POSIX root's `/` must not follow an ASCII letter, digit, `.`, `_` or a
+  non-ASCII character; a `-` before the `/` still permits a match. The Windows
+  drive letter must not follow an ASCII letter or digit.
+  `web/users/profile.go` and `https://api.github.com/users/octocat` are not matched.
+  Three exact synthetic values are exempt wherever they appear, only as
+  complete backtick- or double-quoted literals or entire lines. Any surrounding
+  text or other value is judged by the main pattern and its left boundaries; see
+  [Documented exceptions](#documented-exceptions).
 - `ascii-punctuation.yml` - ASCII punctuation only, no em/en dashes.
 - `tracker-ids.yml` - no private-tracker issue IDs in source or docs.
 - `errors-go.yml` - `discarded-error` catches one-result and two-result all-blank
@@ -160,6 +172,15 @@ An include-only rule over `*_test.go` reaches files only while a
 only check of exclude filters.
 
 ## Documented exceptions
+
+`no-internal-document-reference` exempts three exact synthetic values used by
+`internal/agentinit/init_test.go` to test agentinit path rendering:
+`C:\Users\me\ws\.just-mcp-work\guide.txt`,
+`/Users/me/My Projects/app/.just-mcp-work/guide.txt` and
+`C:\Users\runneradmin\just-mcp-work.exe`. The exemption applies wherever they
+appear, only as a complete backtick- or double-quoted literal or an entire line
+(LF or CRLF). Text around a quoted value, prefixed or suffixed values and other
+paths are judged by the main pattern and its left boundaries.
 
 All active rules must pass. `discarded-error` excludes `_ = x.Close()`: the
 error of a direct Close call has nothing useful to be done with. `defer

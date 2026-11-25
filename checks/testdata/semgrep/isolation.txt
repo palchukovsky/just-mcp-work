@@ -1,7 +1,7 @@
 # Fixture for checks/semgrep/isolation.yml, parsed by Semgrep as generic text.
 # An annotation applies to the line after it. All paths here are invented.
 
-# macOS home paths: only Projects, Desktop and Documents are blocked.
+# Home roots and subpaths are blocked regardless of case or separator style.
 # ruleid: no-internal-document-reference
 see /Users/example/Projects/app/notes.md
 # ruleid: no-internal-document-reference
@@ -10,25 +10,236 @@ see /Users/example/Desktop/notes.md
 see /Users/example/Documents/notes.md
 # ruleid: no-internal-document-reference
 see /Users/first.last-1_x/Projects/app
-# ok: no-internal-document-reference
+# ruleid: no-internal-document-reference
 see /Users/example/Library/notes.md
-# ok: no-internal-document-reference
+# ruleid: no-internal-document-reference
 see /Users/example/Projects
-# ok: no-internal-document-reference
+# ruleid: no-internal-document-reference
 see /Users/Shared/data
 
-# Linux home paths: any /home/<name>/ prefix is blocked.
 # ruleid: no-internal-document-reference
 see /home/example/src
 # ruleid: no-internal-document-reference
 see /home/example/src/app/main.go
 # ruleid: no-internal-document-reference
 see /home/example/.config/app
-# ok: no-internal-document-reference
+# ruleid: no-internal-document-reference
 see /home/example
+# ruleid: no-internal-document-reference
+/Users/example
+# ruleid: no-internal-document-reference
+C:\Users\example
+# ruleid: no-internal-document-reference
+C:\Users\example\src\app.go
+# ruleid: no-internal-document-reference
+C:/Users/example
+# ruleid: no-internal-document-reference
+C:/Users/example/src/app.go
+# ruleid: no-internal-document-reference
+C:\\Users\\example
+# ruleid: no-internal-document-reference
+C:\\Users\\example\\src\\app.go
+# ruleid: no-internal-document-reference
+/uSeRs/First.Last-1_x/src
+# ruleid: no-internal-document-reference
+/HoMe/First.Last-1_x
+# ruleid: no-internal-document-reference
+c:\uSeRs\First.Last-1_x
+# ruleid: no-internal-document-reference
+d:/uSeRs/First.Last-1_x/src
+# ruleid: no-internal-document-reference
+e:\\uSeRs\\First.Last-1_x\\src
+# ruleid: no-internal-document-reference
+C:\Users\Иван\Documents\x
+# ruleid: no-internal-document-reference
+/home/émile/src
+
+# A root ends before any character outside the username class, or at line end.
+# ruleid: no-internal-document-reference
+/home/first.last-1_x
+# ruleid: no-internal-document-reference
+/home/first.last-1_x/
+# ruleid: no-internal-document-reference
+/home/first.last-1_x\
+# ruleid: no-internal-document-reference
+/home/first.last-1_x next
+# ruleid: no-internal-document-reference
+/home/first.last-1_x"
+# ruleid: no-internal-document-reference
+/home/first.last-1_x'
+# ruleid: no-internal-document-reference
+/home/first.last-1_x`
+# ruleid: no-internal-document-reference
+/home/first.last-1_x<
+# ruleid: no-internal-document-reference
+/home/first.last-1_x>
+# ruleid: no-internal-document-reference
+/home/first.last-1_x;
+# ruleid: no-internal-document-reference
+/home/first.last-1_x,
+# ruleid: no-internal-document-reference
+PATH=/home/first.last-1_x:/usr/bin
+# ruleid: no-internal-document-reference
+(/home/first.last-1_x)
+# ruleid: no-internal-document-reference
+[/home/first.last-1_x]
+# ruleid: no-internal-document-reference
+${HOME:=/home/first.last-1_x}
+# ruleid: no-internal-document-reference
+/home/first.last-1_x|tee
+# ruleid: no-internal-document-reference
+/home/first.last-1_x!
+# ruleid: no-internal-document-reference
+*/home/first.last-1_x*
+# ruleid: no-internal-document-reference
+C:\Users\first.last-1_x
+# ruleid: no-internal-document-reference
+C:\Users\first.last-1_x/
+# ruleid: no-internal-document-reference
+C:\Users\first.last-1_x\
+# ruleid: no-internal-document-reference
+C:\Users\first.last-1_x next
+# ruleid: no-internal-document-reference
+C:\Users\first.last-1_x"
+# ruleid: no-internal-document-reference
+C:\Users\first.last-1_x'
+# ruleid: no-internal-document-reference
+C:\Users\first.last-1_x`
+# ruleid: no-internal-document-reference
+C:\Users\first.last-1_x<
+# ruleid: no-internal-document-reference
+C:\Users\first.last-1_x>
+# ruleid: no-internal-document-reference
+C:\Users\first.last-1_x;
+# ruleid: no-internal-document-reference
+C:\Users\first.last-1_x,
+# ruleid: no-internal-document-reference
+C:\Users\first.last-1_x:
+# ruleid: no-internal-document-reference
+(C:\Users\first.last-1_x)
+# ruleid: no-internal-document-reference
+[C:\Users\first.last-1_x]
+# ruleid: no-internal-document-reference
+{C:\Users\first.last-1_x}
+# ruleid: no-internal-document-reference
+C:\Users\first.last-1_x|tee
+# ruleid: no-internal-document-reference
+C:\Users\first.last-1_x!
+# ruleid: no-internal-document-reference
+*C:\Users\first.last-1_x*
+
+# Only these three complete synthetic test values are allowed.
+# ok: no-internal-document-reference
+C:\Users\me\ws\.just-mcp-work\guide.txt
+# ok: no-internal-document-reference
+/Users/me/My Projects/app/.just-mcp-work/guide.txt
+# ok: no-internal-document-reference
+C:\Users\runneradmin\just-mcp-work.exe
+# ok: no-internal-document-reference
+`C:\Users\me\ws\.just-mcp-work\guide.txt`
+# ok: no-internal-document-reference
+"C:\Users\me\ws\.just-mcp-work\guide.txt"
+# ok: no-internal-document-reference
+`/Users/me/My Projects/app/.just-mcp-work/guide.txt`
+# ok: no-internal-document-reference
+"/Users/me/My Projects/app/.just-mcp-work/guide.txt"
+# ok: no-internal-document-reference
+`C:\Users\runneradmin\just-mcp-work.exe`
+# ok: no-internal-document-reference
+"C:\Users\runneradmin\just-mcp-work.exe"
+
+# Other values are checked by the main pattern and its left boundaries.
+# ruleid: no-internal-document-reference
+prefix-C:\Users\me\ws\.just-mcp-work\guide.txt
+# ruleid: no-internal-document-reference
+C:\Users\me\ws\.just-mcp-work\guide.txt.bak
+# ruleid: no-internal-document-reference
+C:\Users\me\other\guide.txt
+# ruleid: no-internal-document-reference
+prefix:/Users/me/My Projects/app/.just-mcp-work/guide.txt
+# ruleid: no-internal-document-reference
+/Users/me/My Projects/app/.just-mcp-work/guide.txt.bak
+# ruleid: no-internal-document-reference
+/Users/me/other/guide.txt
+# ruleid: no-internal-document-reference
+prefix-C:\Users\runneradmin\just-mcp-work.exe
+# ruleid: no-internal-document-reference
+C:\Users\runneradmin\just-mcp-work.exe.bak
+# ruleid: no-internal-document-reference
+C:\Users\runneradmin\other.exe
+# ruleid: no-internal-document-reference
+"/Users/me/My Projects/app/.just-mcp-work/guide.txt backup"
+# ruleid: no-internal-document-reference
+/home/bob-C:\Users\me\ws\.just-mcp-work\guide.txt
+# ruleid: no-internal-document-reference
+"C:\Users\me\ws\.just-mcp-work\guide.txt`
+# ruleid: no-internal-document-reference
+`/Users/me/My Projects/app/.just-mcp-work/guide.txt"
+# ruleid: no-internal-document-reference
+"C:\Users\runneradmin\just-mcp-work.exe backup"
+
+# Roots touching an excluded literal are still blocked.
+# ruleid: no-internal-document-reference
+/home/bob"C:\Users\me\ws\.just-mcp-work\guide.txt"
+# ruleid: no-internal-document-reference
+"C:\Users\me\ws\.just-mcp-work\guide.txt"/home/bob
+
+# Roots after punctuation or whitespace are still blocked.
+# ruleid: no-internal-document-reference
+WORKDIR /home/app
+# ruleid: no-internal-document-reference
+file:///Users/bob
+# ruleid: no-internal-document-reference
+${HOME:-/home/first.last-1_x}
+# ruleid: no-internal-document-reference
+x-/home/bob
+
+# Home prefixes without a username remain allowed.
+# ok: no-internal-document-reference
+/Users/ and /home/ have no username.
+# ok: no-internal-document-reference
+C:\Users\ has no username.
+
+# Portable paths and relative paths remain allowed.
 # ok: no-internal-document-reference
 see /homework/example/src
 # ok: no-internal-document-reference
 see ~/Projects/app and $HOME/Projects/app
 # ok: no-internal-document-reference
 see ./relative/Projects/app
+# ok: no-internal-document-reference
+web/users/profile.go
+# ok: no-internal-document-reference
+https://api.github.com/users/octocat
+# ok: no-internal-document-reference
+./home/x
+# ok: no-internal-document-reference
+../home/x
+
+# Name characters before a POSIX root keep it relative.
+# ok: no-internal-document-reference
+v1/users/octocat
+# ok: no-internal-document-reference
+x_/home/y
+# ok: no-internal-document-reference
+prefix/Users/me/My Projects/app/.just-mcp-work/guide.txt
+# ok: no-internal-document-reference
+é/home/example
+# ok: no-internal-document-reference
+Иван/Users/example
+
+# An ASCII letter or digit before a Windows drive keeps it relative.
+# ok: no-internal-document-reference
+prefixC:\Users\me\ws\.just-mcp-work\guide.txt
+# ok: no-internal-document-reference
+prefixC:\Users\runneradmin\just-mcp-work.exe
+# ok: no-internal-document-reference
+1C:\Users\example
+
+# Windows roots after punctuation or non-ASCII characters are still blocked.
+# ruleid: no-internal-document-reference
+x_C:\Users\example
+# ruleid: no-internal-document-reference
+x.C:\Users\example
+# ruleid: no-internal-document-reference
+éC:\Users\example
