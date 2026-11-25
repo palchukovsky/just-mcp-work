@@ -88,6 +88,26 @@ def semgrep_scan(args: argparse.Namespace) -> None:
         raise SystemExit("\n".join(problems))
 
 
+def check_go_headers(paths: list[Path], problems: list[str]) -> None:
+    for path in paths:
+        try:
+            with (ROOT / path).open(encoding="utf-8") as source:
+                if source.read(len(GO_MIT_HEADER)) != GO_MIT_HEADER:
+                    problems.append(f"{path}: missing MIT header")
+        except (OSError, UnicodeDecodeError) as error:
+            problems.append(f"{path}: cannot read: {error}")
+
+
+def git_go_files(*options: str) -> set[Path]:
+    completed = subprocess.run(
+        ["git", "ls-files", "-z", *options, "--", "*.go"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+    )
+    return {Path(os.fsdecode(path)) for path in completed.stdout.split(b"\0") if path}
+
+
 def semgrep_test(args: argparse.Namespace) -> None:
     """Fail unless every Semgrep rule is proven by a passing rule test."""
     try:
@@ -120,10 +140,32 @@ def semgrep_test(args: argparse.Namespace) -> None:
             problems.append(f"{path.relative_to(ROOT)}: subdirectories are not paired")
         else:
             fixtures.setdefault(path.stem, []).append(path)
-            if path.suffix == ".go":
-                with path.open(encoding="utf-8") as fixture:
-                    if fixture.read(len(GO_MIT_HEADER)) != GO_MIT_HEADER:
-                        problems.append(f"{path.relative_to(ROOT)}: missing MIT header")
+    try:
+        go_files = git_go_files(
+            "--cached", "--others", "--exclude-standard", "--deduplicate"
+        )
+        deleted_files = git_go_files("--deleted")
+    except subprocess.CalledProcessError as error:
+        problems.append(
+            f"semgrep-test: {' '.join(error.cmd)}: exit status {error.returncode}: "
+            f"{os.fsdecode(error.stderr).strip()}"
+        )
+    except OSError as error:
+        problems.append(f"semgrep-test: git ls-files: {error}")
+    else:
+        check_go_headers(sorted(go_files - deleted_files), problems)
+    with tempfile.TemporaryDirectory(prefix="go-header-") as temporary:
+        headerless = Path(temporary) / "headerless.go"
+        headed = Path(temporary) / "headed.go"
+        headerless.write_text("package fixture\n", encoding="utf-8")
+        headed.write_text(GO_MIT_HEADER + "package fixture\n", encoding="utf-8")
+        header_problems: list[str] = []
+        check_go_headers([headerless, headed], header_problems)
+        if header_problems != [f"{headerless}: missing MIT header"]:
+            problems.append(
+                "Go MIT header self-test: expected only the headerless file to fail: "
+                f"{header_problems!r}"
+            )
     for stem, paths in fixtures.items():
         if stem not in rule_files:
             problems.append(f"{paths[0].relative_to(ROOT)}: no rule file {stem}.yml")
