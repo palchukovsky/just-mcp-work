@@ -131,6 +131,39 @@ func TestDirCacheEntryConcurrentFillsStayBounded(t *testing.T) {
 	}
 }
 
+func TestDirCacheEntryConcurrentScansShareStaleEntry(t *testing.T) {
+	cache, root, info := fullDirCache(t)
+	staleDir := filepath.Join(root, "0")
+	lstat := func(dir string) (os.FileInfo, error) {
+		if dir == staleDir {
+			return nil, os.ErrNotExist
+		}
+		return info, nil
+	}
+	firstDir := filepath.Join(root, "first")
+	secondDir := filepath.Join(root, "second")
+	resumeFirst, firstResult := startDirCacheScan(t, cache, firstDir, lstat)
+	resumeSecond, secondResult := startDirCacheScan(t, cache, secondDir, lstat)
+
+	resumeFirst()
+	firstEntry := <-firstResult
+	if got := len(cache.entries); got > maxCachedProjects {
+		t.Fatalf("cached projects after first scan = %d, want at most %d", got, maxCachedProjects)
+	}
+	if cache.entries[firstDir] != firstEntry {
+		t.Fatal("first scan returned an entry not stored for its key")
+	}
+
+	resumeSecond()
+	secondEntry := <-secondResult
+	if got := len(cache.entries); got > maxCachedProjects {
+		t.Fatalf("cached projects after second scan = %d, want at most %d", got, maxCachedProjects)
+	}
+	if cache.entries[secondDir] != secondEntry {
+		t.Fatal("second scan returned an entry not stored for its key")
+	}
+}
+
 func fullDirCache(t *testing.T) (*DirCache[string], string, os.FileInfo) {
 	t.Helper()
 	var cache DirCache[string]
