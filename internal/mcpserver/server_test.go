@@ -31,6 +31,7 @@ import (
 	"github.com/palchukovsky/just-mcp-work/internal/agentinit"
 	"github.com/palchukovsky/just-mcp-work/internal/aiprofile"
 	"github.com/palchukovsky/just-mcp-work/internal/executor"
+	"github.com/palchukovsky/just-mcp-work/internal/mcptest"
 	"github.com/palchukovsky/just-mcp-work/internal/policy"
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 	agentrunner "github.com/palchukovsky/just-mcp-work/internal/runner/agent"
@@ -1072,39 +1073,6 @@ func TestMCPServerHelperProcess(_ *testing.T) {
 	}
 }
 
-type mcpStdoutRecorder struct {
-	data []byte
-	mu   sync.Mutex
-}
-
-func (r *mcpStdoutRecorder) Write(data []byte) (int, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.data = append(r.data, data...)
-	return len(data), nil
-}
-
-func (r *mcpStdoutRecorder) String() string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return string(r.data)
-}
-
-func assertMCPHelperStdout(t *testing.T, stdout string) {
-	t.Helper()
-	for line := range strings.SplitSeq(stdout, "\n") {
-		if line == "" || line == "\r" {
-			continue
-		}
-		var message map[string]json.RawMessage
-		var version string
-		if json.Unmarshal([]byte(line), &message) != nil ||
-			json.Unmarshal(message["jsonrpc"], &version) != nil || version != "2.0" {
-			t.Fatalf("MCP helper wrote non-JSON-RPC stdout: %q", line)
-		}
-	}
-}
-
 func runMCPInstructionsHelper(t *testing.T, env []string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1135,11 +1103,8 @@ func runMCPInstructionsHelper(t *testing.T, env []string) string {
 	}()
 
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v1"}, nil)
-	var recorded mcpStdoutRecorder
-	reader := struct {
-		io.Reader
-		io.Closer
-	}{Reader: io.TeeReader(stdout, &recorded), Closer: stdout}
+	var recorded mcptest.StdoutRecorder
+	reader := recorded.Reader(stdout)
 	session, err := client.Connect(ctx, &mcp.IOTransport{Reader: reader, Writer: stdin}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1147,14 +1112,7 @@ func runMCPInstructionsHelper(t *testing.T, env []string) string {
 	if err := stdin.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// Wait for the client to read EOF before command.Wait closes stdout.
-	sessionErr := session.Wait()
-	helperErr := command.Wait()
-	assertMCPHelperStdout(t, recorded.String())
-	// The transport also closes stdin when the session ends.
-	if sessionErr != nil && !errors.Is(sessionErr, os.ErrClosed) {
-		t.Fatalf("MCP client session failed: %v", sessionErr)
-	}
+	helperErr := recorded.Wait(t, session, command)
 	if helperErr != nil {
 		t.Fatalf("MCP helper failed: %v: %s", helperErr, stderr.String())
 	}
