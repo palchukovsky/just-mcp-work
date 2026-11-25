@@ -130,45 +130,95 @@ def semgrep_test(args: argparse.Namespace) -> None:
         if len(paths) > 1:
             problems.append(f"fixture stem {stem}: more than one fixture: {paths}")
 
-    # Exit 1 means failing checks, which the JSON reports per rule.
-    try:
-        report = semgrep_json(
-            args.semgrep,
-            (0, 1),
-            "--test",
-            "--config",
-            str(SEMGREP_RULES.relative_to(ROOT)),
-            str(SEMGREP_FIXTURES),
-        )
-    except SystemExit as error:
-        problems.append(str(error))
-        raise SystemExit("\n".join(problems)) from error
+    rules_by_file = {}
+    invalid_configs: set[Path] = set()
+    for stem, path in rule_files.items():
+        try:
+            content = path.read_text(encoding="utf-8")
+            yaml = YAML(typ="safe")
+            try:
+                document = yaml.load(content)
+            except Exception as error:
+                # YAML constructors can raise errors outside the parser's hierarchy.
+                raise ValueError(f"{type(error).__name__}: {error}") from error
+            if not isinstance(document, dict):
+                raise ValueError("expected a mapping document")
+            if "rules" not in document:
+                raise ValueError("missing rules list")
+            rules = document["rules"]
+            if not isinstance(rules, list):
+                raise ValueError("rules must be a list")
+            for index, rule in enumerate(rules):
+                if not isinstance(rule, dict):
+                    raise ValueError(f"rules[{index}] must be a mapping")
+                if "id" not in rule or not isinstance(rule["id"], str):
+                    raise ValueError(f"rules[{index}] must have a string id")
+                if "paths" in rule and not isinstance(rule["paths"], dict):
+                    raise ValueError(f"rules[{index}].paths must be a mapping")
+            rules_by_file[stem] = rules
+        except ValueError as error:
+            invalid_configs.add(path.resolve())
+            config_file = str(path.relative_to(ROOT))
+            errors = semgrep_config_errors(args.semgrep, config_file)
+            if errors:
+                problems.extend(f"{config_file}: {error}" for error in errors)
+            else:
+                cause = " ".join(str(error).splitlines())
+                problems.append(f"{config_file}: {cause}")
+            if stem not in fixtures:
+                problems.append(f"{config_file}: rule file has no fixture")
+
+    # Keep invalid files out of test mode so other checks still finish.
+    configs = [(SEMGREP_RULES, SEMGREP_FIXTURES)]
+    if invalid_configs:
+        configs = []
+        for stem, path in rule_files.items():
+            if path.resolve() in invalid_configs:
+                continue
+            if stem not in fixtures:
+                problems.append(f"{path.relative_to(ROOT)}: rule file has no fixture")
+            elif len(fixtures[stem]) == 1:
+                configs.append((path, fixtures[stem][0]))
+            else:
+                problems.append(
+                    f"{path.relative_to(ROOT)}: not tested: more than one fixture"
+                )
+    report = {"config_missing_tests": [], "config_with_errors": [], "results": {}}
+    for config, target in configs:
+        # Exit 1 means failing checks, which the JSON reports per rule.
+        try:
+            tested = semgrep_json(
+                args.semgrep,
+                (0, 1),
+                "--test",
+                "--config",
+                str(config.relative_to(ROOT)),
+                str(target),
+            )
+        except SystemExit as error:
+            problems.append(str(error))
+            continue
+        report["config_missing_tests"].extend(tested["config_missing_tests"])
+        report["config_with_errors"].extend(tested["config_with_errors"])
+        report["results"].update(tested["results"])
     for config_file in report["config_missing_tests"]:
         problems.append(f"{config_file}: rule file has no fixture")
-    invalid_configs: set[Path] = set()
     for entry in report["config_with_errors"]:
         config_file = entry["filename"]
         invalid_configs.add((ROOT / config_file).resolve())
         problem = f"{config_file}: rule file has errors"
-        try:
-            scan = semgrep_json(
-                args.semgrep, (0,), "--config", config_file, "--timeout", "0", "."
-            )
-        except SystemExit as error:
-            problems.extend([problem, str(error)])
+        errors = semgrep_config_errors(args.semgrep, config_file)
+        if errors:
+            problems.append(problem)
+            problems.extend(f"{config_file}: {error}" for error in errors)
         else:
-            errors = format_semgrep_errors(scan.get("errors"))
-            if errors:
-                problems.append(problem)
-                problems.extend(f"{config_file}: {error}" for error in errors)
-            else:
-                traceback = entry.get("error")
-                if not isinstance(traceback, str):
-                    traceback = f"Semgrep error: unexpected entry {traceback!r}"
-                problems.append(
-                    f"{problem}; the rescan reproduced none; semgrep --test said:\n"
-                    f"{traceback}"
-                )
+            traceback = entry.get("error")
+            if not isinstance(traceback, str):
+                traceback = f"Semgrep error: unexpected entry {traceback!r}"
+            problems.append(
+                f"{problem}; the rescan reproduced none; semgrep --test said:\n"
+                f"{traceback}"
+            )
     engine_error_rules: set[tuple[Path, str]] = set()
     for config_file, result in report["results"].items():
         config_path = (ROOT / config_file).resolve()
@@ -205,9 +255,9 @@ def semgrep_test(args: argparse.Namespace) -> None:
                 )
 
     rules_by_file = {
-        stem: YAML(typ="safe").load(path.read_text(encoding="utf-8"))["rules"]
-        for stem, path in rule_files.items()
-        if path.resolve() not in invalid_configs
+        stem: rules
+        for stem, rules in rules_by_file.items()
+        if rule_files[stem].resolve() not in invalid_configs
     }
     for stem, rules in rules_by_file.items():
         if stem not in fixtures:
@@ -245,8 +295,8 @@ def semgrep_test(args: argparse.Namespace) -> None:
                     continue
                 prefix = f"{rule_file.relative_to(ROOT)}: rule {rule_id}"
                 config = Path(temporary) / "rule.yml"
-                # JSON is valid YAML, so a rule file holding one rule needs no dumper.
-                config.write_text(json.dumps({"rules": [rule]}), encoding="utf-8")
+                with config.open("w", encoding="utf-8") as probe:
+                    YAML(typ="safe").dump({"rules": [rule]}, probe)
                 try:
                     scan = semgrep_json(
                         args.semgrep, (0,), "--config", str(config), "."
@@ -267,6 +317,16 @@ def semgrep_test(args: argparse.Namespace) -> None:
 
     if problems:
         raise SystemExit("\n".join(problems))
+
+
+def semgrep_config_errors(semgrep: str, config_file: str) -> list[str]:
+    try:
+        scan = semgrep_json(
+            semgrep, (0,), "--config", config_file, "--timeout", "0", "."
+        )
+    except SystemExit as error:
+        return [" ".join(str(error).splitlines())]
+    return format_semgrep_errors(scan.get("errors"))
 
 
 def format_semgrep_errors(errors: object) -> list[str]:
