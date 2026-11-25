@@ -2667,33 +2667,42 @@ func TestNewValidatesServeDurations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"SyncDeadline", "Retention"} {
+	defaults := map[string]time.Duration{
+		"Timeout":      15 * time.Minute,
+		"SyncDeadline": time.Minute,
+		"Retention":    72 * time.Hour,
+		"Grace":        2 * time.Second,
+	}
+	for _, configField := range reflect.VisibleFields(reflect.TypeFor[Config]()) {
+		if configField.Type != reflect.TypeFor[time.Duration]() {
+			continue
+		}
+		field := configField.Name
 		for _, value := range []time.Duration{-time.Second, 0, 2 * time.Second} {
 			t.Run(field+"/"+value.String(), func(t *testing.T) {
 				config := Config{Shell: policy.ShellEnabled}
-				if field == "SyncDeadline" {
-					config.SyncDeadline = value
-				} else {
-					config.Retention = value
-				}
+				reflect.ValueOf(&config).Elem().FieldByName(field).SetInt(int64(value))
 				server, err := New(workspaceRegistry, runners, store, config)
 				if value < 0 {
-					if err == nil || !strings.Contains(err.Error(), field) {
-						t.Fatalf("negative %s: server = %v, error = %v", field, server, err)
+					want := fmt.Sprintf("Config.%s must not be negative, got %s", field, value)
+					if field == "Timeout" {
+						want = "task timeout must not be negative"
+					}
+					if err == nil || err.Error() != want {
+						t.Fatalf("negative %s: error = %v, want %s", field, err, want)
 					}
 					return
 				}
 				if err != nil {
 					t.Fatal(err)
 				}
-				got, want := server.config.SyncDeadline, value
-				if field == "Retention" {
-					got = server.config.Retention
-				}
+				got := time.Duration(reflect.ValueOf(server.config).FieldByName(field).Int())
+				want := value
 				if value == 0 {
-					want = time.Minute
-					if field == "Retention" {
-						want = 72 * time.Hour
+					var ok bool
+					want, ok = defaults[field]
+					if !ok {
+						t.Fatalf("default for Config.%s is not covered", field)
 					}
 				}
 				if got != want {

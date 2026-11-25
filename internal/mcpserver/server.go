@@ -96,9 +96,10 @@ type Config struct {
 	SyncDeadline time.Duration
 	// Retention must not be negative; zero uses the default retention of 72 hours.
 	Retention time.Duration
-	Grace     time.Duration
-	Logger    *slog.Logger
-	Updates   *updatecheck.Checker
+	// Grace must not be negative; zero uses the default process stop grace of two seconds.
+	Grace   time.Duration
+	Logger  *slog.Logger
+	Updates *updatecheck.Checker
 }
 
 // Server owns MCP handlers and their workspace dependencies.
@@ -167,7 +168,10 @@ func New(
 	if config.Retention == 0 {
 		config.Retention = 72 * time.Hour
 	}
-	if config.Grace <= 0 {
+	if config.Grace < 0 {
+		return nil, fmt.Errorf("Config.Grace must not be negative, got %s", config.Grace)
+	}
+	if config.Grace == 0 {
 		config.Grace = 2 * time.Second
 	}
 	if config.SyncDeadline < 0 {
