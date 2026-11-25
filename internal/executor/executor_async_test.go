@@ -78,6 +78,64 @@ func TestStartObservesAndStopsWithoutARequestContext(t *testing.T) {
 	}
 }
 
+func TestSnapshotPreservesStopReason(t *testing.T) {
+	root := t.TempDir()
+	store, err := runstore.NewForWorktree(root, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := store.Begin(runstore.Meta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := Start(
+		helperCommand("sleep", ""),
+		handle,
+		Config{Timeout: time.Minute, Grace: 10 * time.Millisecond},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const reason = "stopped for a recorded reason"
+	if stopErr := run.StopWithReason(reason); stopErr != nil {
+		t.Fatal(stopErr)
+	}
+	result := run.Snapshot()
+	if result.Status != runstore.StatusCancelled || result.Message != reason {
+		t.Fatalf("snapshot = %s / %q, want cancelled / %q", result.Status, result.Message, reason)
+	}
+	if result.Message != StatusMessage(run.Meta()) {
+		t.Fatalf("snapshot message = %q, want recorded status message", result.Message)
+	}
+}
+
+func TestSnapshotPreservesNonzeroReason(t *testing.T) {
+	root := t.TempDir()
+	store, err := runstore.NewForWorktree(root, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := store.Begin(runstore.Meta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := Start(helperCommand("nonzero", ""), handle, Config{Timeout: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	run.Wait(ctx)
+	result := run.Snapshot()
+	const message = "Task exited with a non-zero status: exit status 7"
+	if result.Status != runstore.StatusNonzero || result.Message != message {
+		t.Fatalf("snapshot = %s / %q, want nonzero / %q", result.Status, result.Message, message)
+	}
+	if result.Message != StatusMessage(run.Meta()) {
+		t.Fatalf("snapshot message = %q, want recorded status message", result.Message)
+	}
+}
+
 func TestNeedsMetadataRepairIgnoresOperationalErrors(t *testing.T) {
 	operational := &Run{handle: &runstore.Handle{}, done: make(chan struct{})}
 	operational.complete(Result{}, errors.New("attach process"))

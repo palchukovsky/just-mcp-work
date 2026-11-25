@@ -66,7 +66,6 @@ type Run struct {
 
 type stopRequest struct {
 	status  runstore.Status
-	message string
 	errText string
 }
 
@@ -92,23 +91,23 @@ func Start(cmd *exec.Cmd, handle *runstore.Handle, config Config) (*Run, error) 
 	cmd.WaitDelay = config.Grace
 	prepare(cmd)
 	if err := cmd.Start(); err != nil {
+		finalErr := handle.Finish(
+			runstore.StatusSpawnError,
+			-1,
+			err.Error(),
+			run.stdoutTail.Truncated(),
+			run.stderrTail.Truncated(),
+		)
 		run.complete(
 			compact(
 				handle.Meta,
 				false,
 				-1,
 				runstore.StatusSpawnError,
-				"Failed to start task",
 				run.stderrTail.String(),
 				run.stdoutTail.String(),
 			),
-			handle.Finish(
-				runstore.StatusSpawnError,
-				-1,
-				err.Error(),
-				run.stdoutTail.Truncated(),
-				run.stderrTail.Truncated(),
-			),
+			finalErr,
 		)
 		return run, fmt.Errorf("start task process: %w", err)
 	}
@@ -116,7 +115,7 @@ func Start(cmd *exec.Cmd, handle *runstore.Handle, config Config) (*Run, error) 
 	run.cleanup = cleanup
 	run.killTree = killTree
 	if attachErr != nil {
-		run.failSetup(attachErr, "Failed to prepare task process")
+		run.failSetup(attachErr)
 		return run, attachErr
 	}
 	handle.Meta.PID = cmd.Process.Pid
@@ -151,7 +150,7 @@ func normalizeConfig(config Config) Config {
 	return config
 }
 
-func (r *Run) failSetup(err error, message string) {
+func (r *Run) failSetup(err error) {
 	var terminationErr error
 	if r.killTree != nil {
 		terminationErr = r.killTree()
@@ -176,7 +175,6 @@ func (r *Run) failSetup(err error, message string) {
 			false,
 			-1,
 			runstore.StatusSpawnError,
-			message,
 			r.stderrTail.String(),
 			r.stdoutTail.String(),
 		),
@@ -199,23 +197,20 @@ func (r *Run) await() {
 		waitErr        error
 		terminationErr error
 		status         = runstore.StatusOK
-		message        = "OK"
 		errText        string
 	)
 	select {
 	case waitErr = <-waitDone:
 	case <-timeout:
 		status = runstore.StatusTimeout
-		message = fmt.Sprintf(
+		errText = fmt.Sprintf(
 			"Task exceeded configured timeout of %s; adjust task_timeout_ms, --timeout or JMW_TIMEOUT.",
 			r.config.Timeout,
 		)
-		errText = message
 		terminationErr = terminate(r.cmd, r.config.Grace, r.killTree)
 		waitErr = <-waitDone
 	case request := <-r.stop:
 		status = request.status
-		message = request.message
 		errText = request.errText
 		terminationErr = terminate(r.cmd, r.config.Grace, r.killTree)
 		waitErr = <-waitDone
@@ -235,15 +230,10 @@ func (r *Run) await() {
 	var exitErr *exec.ExitError
 	if waitErr != nil && exited && !errors.As(waitErr, &exitErr) {
 		errText = joinErrorText(errText, fmt.Errorf("capturing task output failed: %w", waitErr))
-		if status == runstore.StatusOK {
-			message = "Task exited with a zero status; capturing its output failed: " +
-				waitErr.Error()
-		}
 		waitErr = nil
 	}
 	if status == runstore.StatusOK && waitErr != nil {
 		status = runstore.StatusNonzero
-		message = "Task exited with a non-zero status"
 	}
 	if errText == "" {
 		errText = errorText(waitErr, status)
@@ -268,7 +258,6 @@ func (r *Run) await() {
 			status == runstore.StatusOK,
 			exitCode,
 			status,
-			message,
 			r.stderrTail.String(),
 			r.stdoutTail.String(),
 		),
@@ -304,7 +293,6 @@ func (r *Run) Snapshot() Result {
 		false,
 		0,
 		runstore.StatusRunning,
-		"Task is running",
 		r.stderrTail.String(),
 		r.stdoutTail.String(),
 	)
@@ -322,8 +310,9 @@ func (r *Run) Wait(ctx context.Context) Result {
 // Stop terminates a running process and records it as cancelled.
 func (r *Run) Stop() error { return r.StopWithReason("Task cancelled") }
 
-// StopWithReason terminates a running process and stores reason as the ledger
-// error text. The receipt message stays the stable cancellation message.
+// StopWithReason terminates a running process, records it as cancelled and returns
+// once it has finished. Reason becomes the ledger error text and, through
+// StatusMessage, the receipt message.
 func (r *Run) StopWithReason(reason string) error {
 	select {
 	case <-r.done:
@@ -333,7 +322,6 @@ func (r *Run) StopWithReason(reason string) error {
 	r.stopOnce.Do(func() {
 		r.stop <- stopRequest{
 			status:  runstore.StatusCancelled,
-			message: "Task cancelled",
 			errText: reason,
 		}
 	})
@@ -403,7 +391,6 @@ func Execute(
 			false,
 			-1,
 			runstore.StatusCancelled,
-			"Task cancelled",
 			"",
 			"",
 		), finalErr
@@ -429,7 +416,6 @@ func compact(
 	ok bool,
 	exitCode int,
 	status runstore.Status,
-	message string,
 	stderr string,
 	stdout string,
 ) Result {
@@ -441,7 +427,7 @@ func compact(
 		RunID:      meta.RunID,
 		OK:         ok,
 		DurationMS: duration,
-		Message:    message,
+		Message:    StatusMessage(meta),
 		Status:     status,
 		LogsReady:  true,
 	}
@@ -453,6 +439,40 @@ func compact(
 		result.StdoutTail = stdout
 	}
 	return result
+}
+
+// StatusMessage is the message a terminal or recorded run reports.
+func StatusMessage(meta runstore.Meta) string {
+	if meta.Error != "" {
+		switch meta.Status {
+		case runstore.StatusTimeout, runstore.StatusCancelled, runstore.StatusSpawnError:
+			return meta.Error
+		case runstore.StatusOK, runstore.StatusNonzero:
+			return statusMessage(meta.Status) + ": " + meta.Error
+		case runstore.StatusRunning:
+			// The ledger can hold a metadata-write warning while the task runs.
+		}
+	}
+	return statusMessage(meta.Status)
+}
+
+func statusMessage(status runstore.Status) string {
+	switch status {
+	case runstore.StatusOK:
+		return "OK"
+	case runstore.StatusRunning:
+		return "Task is running"
+	case runstore.StatusNonzero:
+		return "Task exited with a non-zero status"
+	case runstore.StatusTimeout:
+		return "Task timed out"
+	case runstore.StatusCancelled:
+		return "Task cancelled"
+	case runstore.StatusSpawnError:
+		return "Failed to start task"
+	default:
+		return "Unknown task status"
+	}
 }
 
 func errorText(waitErr error, status runstore.Status) string {

@@ -3,41 +3,6 @@
 
 package fixture
 
-func liveRunSnapshot(run *executor.Run) executor.Result {
-	// ok: mcp-live-run-snapshot
-	snapshot := run.Snapshot()
-	return snapshot
-}
-
-func runStatus(run *executor.Run) executor.Result {
-	// ruleid: mcp-live-run-snapshot
-	snapshot := run.Snapshot()
-	return snapshot
-}
-
-func waitRun(ctx context.Context, run *executor.Run) executor.Result {
-	// ruleid: mcp-live-run-snapshot
-	result := run.Wait(ctx)
-	return result
-}
-
-func waitRunAgain(ctx context.Context, run *executor.Run) (executor.Result, error) {
-	var result executor.Result
-	// ruleid: mcp-live-run-snapshot
-	result = run.Wait(ctx)
-	return result, nil
-}
-
-func waitRunReturn(ctx context.Context, run *executor.Run) (executor.Result, error) {
-	// ruleid: mcp-live-run-snapshot
-	return run.Wait(ctx), nil
-}
-
-func runID(run *executor.Run) string {
-	// ok: mcp-live-run-snapshot
-	return run.Snapshot().RunID
-}
-
 func decodeToolOutput(t *testing.T, result *mcp.CallToolResult) map[string]any {
 	t.Helper()
 	// ok: mcp-test-tool-output-decoder

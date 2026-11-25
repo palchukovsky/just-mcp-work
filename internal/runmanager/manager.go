@@ -29,13 +29,12 @@ type Manager struct {
 	onFinish func()
 	maxRuns  int
 
-	mu         sync.Mutex
-	closing    bool
-	runs       map[string]*executor.Run
-	reserved   map[string]launchReservation
-	terminal   map[string]*executor.Run
-	repairMu   sync.Mutex
-	launchGate sync.RWMutex
+	mu       sync.Mutex
+	closing  bool
+	runs     map[string]*executor.Run
+	reserved map[string]launchReservation
+	terminal map[string]*executor.Run
+	repairMu sync.Mutex
 }
 
 type launchReservation struct {
@@ -105,7 +104,10 @@ func (m *Manager) CancelLaunch(runID string, cause error) (<-chan struct{}, bool
 }
 
 // Start registers a started run and promotes a prior reservation when present.
-// It releases the concurrency slot automatically once terminal.
+// It releases the concurrency slot automatically once terminal. A finished run
+// only resolves its reservation. Once shutdown begins, Start refuses a live run
+// with ErrServerShutdown and keeps its reservation: the caller stops the run and
+// calls Start again, which resolves the reservation of the now finished run.
 func (m *Manager) Start(run *executor.Run) error {
 	if run == nil {
 		return fmt.Errorf("run is required")
@@ -129,6 +131,10 @@ func (m *Manager) Start(run *executor.Run) error {
 	default:
 	}
 	m.mu.Lock()
+	if m.closing {
+		m.mu.Unlock()
+		return ErrServerShutdown
+	}
 	if reservation, reserved := m.reserved[runID]; reserved {
 		delete(m.reserved, runID)
 		close(reservation.resolved)
@@ -240,13 +246,10 @@ func (m *Manager) RepairTerminals() (int, error) {
 	return repaired, repairErr
 }
 
-// WithLaunchGate ensures every process started by start is registered before Shutdown
-// finishes waiting for starts, or is never started. Register it before start returns.
-// The start must hold a Reserve reservation until it registers or releases; Shutdown
-// returns immediately when there are no reservations or runs.
+// WithLaunchGate refuses starts after shutdown begins, before any process is spawned.
+// An admitted start must hold a Reserve reservation and keep it until its run is
+// registered or has finished, so Shutdown waits for the start through that reservation.
 func (m *Manager) WithLaunchGate(start func()) error {
-	m.launchGate.RLock()
-	defer m.launchGate.RUnlock()
 	m.mu.Lock()
 	closing := m.closing
 	m.mu.Unlock()
@@ -257,7 +260,9 @@ func (m *Manager) WithLaunchGate(start func()) error {
 	return nil
 }
 
-// Shutdown cancels launches and terminates locally owned runs, or returns when ctx expires.
+// Shutdown closes registration, cancels launches and terminates locally owned runs.
+// It waits for every reservation to resolve, which an admitted start does only once
+// its run is registered or has finished, or returns when ctx expires.
 func (m *Manager) Shutdown(ctx context.Context) {
 	m.mu.Lock()
 	m.closing = true
@@ -288,16 +293,6 @@ func (m *Manager) Shutdown(ctx context.Context) {
 		for runID, run := range runs {
 			stop(runID, run)
 		}
-		m.launchGate.Lock()
-		//nolint:staticcheck // This barrier waits for admitted starts to register their runs.
-		m.launchGate.Unlock()
-		m.mu.Lock()
-		for runID, run := range m.runs {
-			if _, stopped := runs[runID]; !stopped {
-				stop(runID, run)
-			}
-		}
-		m.mu.Unlock()
 		for _, resolution := range resolved {
 			<-resolution
 		}

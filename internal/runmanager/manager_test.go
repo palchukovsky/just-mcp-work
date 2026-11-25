@@ -251,6 +251,7 @@ func TestManagerLaunchGateRefusesAfterShutdown(t *testing.T) {
 	}
 }
 
+//nolint:gocyclo // Keep admission, refusal and reservation ordering in one lifecycle assertion.
 func TestManagerShutdownWaitsForGatedStart(t *testing.T) {
 	store := newStore(t)
 	var finished atomic.Int64
@@ -259,7 +260,7 @@ func TestManagerShutdownWaitsForGatedStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, cancelLaunch := context.WithCancelCause(context.Background())
+	launchCtx, cancelLaunch := context.WithCancelCause(context.Background())
 	defer cancelLaunch(nil)
 	if reserveErr := manager.Reserve(handle.Meta.RunID, cancelLaunch); reserveErr != nil {
 		t.Fatal(reserveErr)
@@ -309,19 +310,44 @@ func TestManagerShutdownWaitsForGatedStart(t *testing.T) {
 		close(done)
 	}()
 	select {
+	case <-launchCtx.Done():
+	case <-ctx.Done():
+		t.Fatal("shutdown did not cancel gated launch reservation")
+	}
+	select {
 	case <-done:
-		t.Error("Shutdown returned while a process start held the launch gate")
+		t.Error("Shutdown returned while an admitted start held its reservation")
 	case <-time.After(50 * time.Millisecond):
 	}
 	close(proceed)
 	select {
 	case startErr := <-started:
-		if startErr != nil {
-			t.Fatalf("gated process start: %v", startErr)
-		}
 		defer stop(t, run)
+		if !errors.Is(startErr, ErrServerShutdown) {
+			t.Fatalf("gated process start = %v, want server shutdown", startErr)
+		}
 	case <-ctx.Done():
 		t.Fatal("gated process start did not finish")
+	}
+	if _, tracked := manager.Get(handle.Meta.RunID); tracked {
+		t.Fatal("refused run must not be tracked")
+	}
+	resolved, reserved := manager.CancelLaunch(handle.Meta.RunID, ErrServerShutdown)
+	if !reserved {
+		t.Fatal("refusal released reservation before finalization")
+	}
+	select {
+	case <-resolved:
+		t.Fatal("refused launch resolved before finalization")
+	case <-done:
+		t.Fatal("Shutdown returned before refused run was stopped")
+	default:
+	}
+	if stopErr := run.StopWithReason(ErrServerShutdown.Error()); stopErr != nil {
+		t.Fatal(stopErr)
+	}
+	if startErr := manager.Start(run); startErr != nil {
+		t.Fatal(startErr)
 	}
 	select {
 	case <-done:
@@ -329,7 +355,40 @@ func TestManagerShutdownWaitsForGatedStart(t *testing.T) {
 		t.Fatal("Shutdown did not stop gated process start")
 	}
 	assertShutdownRun(t, store, manager, handle.Meta.RunID)
-	waitFor(t, func() bool { return finished.Load() == 1 }, "one completion callback")
+	if got := finished.Load(); got != 0 {
+		t.Fatalf("completion callbacks = %d, want none for a refused run", got)
+	}
+}
+
+func TestManagerStartRefusesWhenShutdownBeginsInsideGate(t *testing.T) {
+	store := newStore(t)
+	manager := New(nil, 0)
+	expired, expire := context.WithCancel(context.Background())
+	expire()
+	var run *executor.Run
+	var runID string
+	var startErr error
+	gateErr := manager.WithLaunchGate(func() {
+		manager.Shutdown(expired)
+		run, runID = startHelper(t, store, "sleep")
+		startErr = manager.Start(run)
+	})
+	if run != nil {
+		defer stop(t, run)
+	}
+	if gateErr != nil {
+		t.Fatalf("launch gate = %v, want admitted before shutdown", gateErr)
+	}
+	if !errors.Is(startErr, ErrServerShutdown) {
+		t.Fatalf("start inside closing gate = %v, want server shutdown", startErr)
+	}
+	if _, tracked := manager.Get(runID); tracked {
+		t.Fatal("refused run must not be tracked")
+	}
+	if stopErr := run.StopWithReason(ErrServerShutdown.Error()); stopErr != nil {
+		t.Fatal(stopErr)
+	}
+	assertShutdownRun(t, store, manager, runID)
 }
 
 func TestManagerShutdownStopsLiveRunWhileLaunchGateBlocked(t *testing.T) {
@@ -373,7 +432,7 @@ func TestManagerShutdownStopsLiveRunWhileLaunchGateBlocked(t *testing.T) {
 	select {
 	case <-run.Done():
 	case <-ctx.Done():
-		t.Fatal("Shutdown did not stop live run while launch gate was blocked")
+		t.Fatal("Shutdown did not stop live run while an admitted start was blocked")
 	}
 	waitFor(t, func() bool {
 		_, live := manager.Get(runID)
@@ -391,14 +450,14 @@ func TestManagerShutdownStopsLiveRunWhileLaunchGateBlocked(t *testing.T) {
 	select {
 	case <-done:
 		if ctx.Err() == nil {
-			t.Fatal("Shutdown returned before context expired with launch gate blocked")
+			t.Fatal("Shutdown returned before context expired with an admitted start blocked")
 		}
 	case <-ctx.Done():
 	}
 	select {
 	case <-done:
 	case <-time.After(time.Second):
-		t.Fatal("Shutdown did not return at context expiry with launch gate blocked")
+		t.Fatal("Shutdown did not return at context expiry with an admitted start blocked")
 	}
 }
 

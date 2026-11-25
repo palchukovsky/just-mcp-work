@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -595,6 +596,110 @@ func TestStartProcessAfterShutdownIsCancelled(t *testing.T) {
 		t.Fatalf("start after shutdown = %#v, want cancelled without process", receipt)
 	}
 	assertCancelledLaunchLedger(t, server, receipt)
+}
+
+//nolint:gocyclo // Keep refusal, failed persistence and repair in one lifecycle assertion.
+func TestStartManagedRunDuringShutdownIsCancelled(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		failMetadata bool
+	}{
+		{name: "persisted"},
+		{name: "metadata-repair", failMetadata: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if test.failMetadata && (runtime.GOOS == "windows" || os.Geteuid() == 0) {
+				t.Skip("directory permissions do not block metadata writes here")
+			}
+			server := newRunnerTestServer(t, t.TempDir(), handlerRunner{})
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			handle, err := server.store.Begin(runstore.Meta{TaskID: "test:sleep"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			launchCtx, cancelLaunch := context.WithCancelCause(ctx)
+			defer cancelLaunch(nil)
+			if reserveErr := server.manager.Reserve(handle.Meta.RunID, cancelLaunch); reserveErr != nil {
+				t.Fatal(reserveErr)
+			}
+			defer server.manager.Release(handle.Meta.RunID)
+			expired, expire := context.WithCancel(ctx)
+			expire()
+			server.manager.Shutdown(expired)
+			select {
+			case <-launchCtx.Done():
+			case <-ctx.Done():
+				t.Fatal("shutdown did not cancel launch reservation")
+			}
+			cmd, err := shellCommand(handle.WorktreeRoot(), shellSleepCommand())
+			if err != nil {
+				t.Fatal(err)
+			}
+			runDir := filepath.Join(server.store.LogRoot(), handle.Meta.RunID)
+			if test.failMetadata {
+				if chmodErr := os.Chmod(runDir, 0o500); chmodErr != nil {
+					t.Fatal(chmodErr)
+				}
+				t.Cleanup(func() {
+					//nolint:errcheck // Restoring test-directory permissions is best effort.
+					_ = os.Chmod(runDir, 0o750)
+				})
+			}
+			// Enter the body already admitted by the gate, after shutdown set closing.
+			run, startErr, manageErr := server.startManagedRun(
+				handle,
+				cmd,
+				executor.Config{Timeout: time.Minute, Grace: 10 * time.Millisecond},
+			)
+			if run == nil {
+				t.Fatalf("start managed run returned no run: %v, %v", startErr, manageErr)
+			}
+			defer func() {
+				select {
+				case <-run.Done():
+					return
+				default:
+				}
+				if stopErr := run.Stop(); stopErr != nil && !run.NeedsMetadataRepair() {
+					t.Errorf("stop refused run: %v", stopErr)
+				}
+			}()
+			receipt := receiptForHandle(handle, run.Snapshot())
+			const message = "start process: server shutdown"
+			if receipt.Status != runstore.StatusCancelled || receipt.Message != message {
+				t.Fatalf("shutdown receipt = %s / %q, want cancelled / %q",
+					receipt.Status, receipt.Message, message)
+			}
+			if startErr != nil || !errors.Is(manageErr, runmanager.ErrServerShutdown) {
+				t.Fatalf("start errors = %v, %v, want only server shutdown", startErr, manageErr)
+			}
+			if _, tracked := server.manager.Get(receipt.RunID); tracked {
+				t.Fatal("refused run must not remain tracked")
+			}
+			meta := run.Meta()
+			if cmd.ProcessState == nil || runstore.ProcessMatches(meta.PID, meta.ProcessIdentity) {
+				t.Fatal("refused process survived shutdown cancellation")
+			}
+			if test.failMetadata {
+				if terminal, retained := server.manager.Terminal(receipt.RunID); !retained || terminal != run {
+					t.Fatal("refused run was not retained for metadata repair")
+				}
+				stored, readErr := server.store.Get(receipt.RunID)
+				if readErr != nil || stored.Status != runstore.StatusRunning {
+					t.Fatalf("ledger before repair = %#v, %v, want stale running metadata", stored, readErr)
+				}
+				if chmodErr := os.Chmod(runDir, 0o750); chmodErr != nil {
+					t.Fatal(chmodErr)
+				}
+			}
+			_, status, statusErr := server.getRunStatus(ctx, nil, getRunStatusInput{RunID: receipt.RunID})
+			if statusErr != nil || status.Status != receipt.Status || status.Message != receipt.Message {
+				t.Fatalf("status = %#v, %v, want the refused receipt", status, statusErr)
+			}
+			assertCancelledLaunchLedger(t, server, receipt)
+		})
+	}
 }
 
 func assertCancelledLaunchLedger(t *testing.T, server *Server, receipt runTaskOutput) {
