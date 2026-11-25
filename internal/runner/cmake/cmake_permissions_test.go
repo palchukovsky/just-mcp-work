@@ -199,10 +199,11 @@ func TestCMakeTaskInputValidationIsSideEffectFree(t *testing.T) {
 		"filepath.Clean":      true,
 		"filepath.ToSlash":    true,
 	}
-	pure := map[string]bool{"len": true, "string": true}
-	// Calls on values rather than packages, keyed by their printed callee. The
-	// value is the cmake.go function to descend into; empty accepts the call as is.
+	// Builtins and calls on values, keyed by their printed callee. The value
+	// is the cmake.go function to descend into; empty accepts the call as is.
 	audited := map[string]string{
+		"len":    "",
+		"string": "",
 		// Pure lookups on runner.TaskTable, which has its own tests.
 		"r.table.Authorize": "",
 		"r.table.TaskName":  "",
@@ -231,7 +232,7 @@ func TestCMakeTaskInputValidationIsSideEffectFree(t *testing.T) {
 					visit(callee.Name)
 					return true
 				}
-				if !pure[callee.Name] {
+				if _, known := audited[callee.Name]; !known {
 					t.Errorf("validation helper %s makes unclassified call %s", name, callee.Name)
 				}
 				return true
