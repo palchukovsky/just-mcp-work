@@ -63,6 +63,10 @@ func (c *DirCache[V]) Entry(dir string) *DirCacheEntry[V] {
 	return c.entry(dir, os.Lstat)
 }
 
+// entry evicts disappeared directories first, then clears a still-full cache to
+// keep one listing per directory within the bound. After scanning without the
+// lock, it rechecks the requested key. Targeted eviction checks pointer identity
+// to preserve replacements; a whole-cache clear deliberately discards all entries.
 func (c *DirCache[V]) entry(
 	dir string,
 	lstat func(string) (os.FileInfo, error),

@@ -205,7 +205,11 @@ func startDirCacheScan(
 			return lstat(cachedDir)
 		})
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case <-done:
+		t.Fatal("scan did not call lstat")
+	}
 	return release, result
 }
 
