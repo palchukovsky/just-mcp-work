@@ -180,22 +180,14 @@ func TestTaskTimeoutRunPhase(t *testing.T) {
 					if tc.sync {
 						args["max_wait_ms"] = -1
 					}
-					finished := make(chan struct {
-						result *mcp.CallToolResult
-						err    error
-					}, 1)
+					finished := make(chan taskTimeoutResponse, 1)
 					go func() {
 						result, err := session.CallTool(ctx, &mcp.CallToolParams{
 							Name: tool, Arguments: args,
 						})
-						finished <- struct {
-							result *mcp.CallToolResult
-							err    error
-						}{result: result, err: err}
+						finished <- taskTimeoutResponse{result: result, err: err}
 					}()
-					waitForTaskTimeoutStart(ctx, t, marker)
-					response := <-finished
-					receipt := requireToolOutput(t, tool, response.result, response.err)
+					receipt := waitForTaskTimeoutStart(ctx, t, marker, finished)
 					if !tc.sync {
 						receipt = callToolOutput(t, session, "wait_run", map[string]any{
 							"run_id":      taskTimeoutRunID(t, receipt),
@@ -215,19 +207,40 @@ func TestTaskTimeoutRunPhase(t *testing.T) {
 	}
 }
 
-func waitForTaskTimeoutStart(ctx context.Context, t *testing.T, marker string) {
+type taskTimeoutResponse struct {
+	result *mcp.CallToolResult
+	err    error
+}
+
+func waitForTaskTimeoutStart(
+	ctx context.Context,
+	t *testing.T,
+	marker string,
+	finished <-chan taskTimeoutResponse,
+) map[string]any {
 	t.Helper()
 	ticker := time.NewTicker(time.Millisecond)
 	defer ticker.Stop()
+	var receipt map[string]any
+	started := false
 	for {
 		data, err := os.ReadFile(marker)
 		if err == nil && strings.TrimSpace(string(data)) == "started" {
-			return
+			started = true
 		}
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)
 		}
+		if started && receipt != nil {
+			return receipt
+		}
 		select {
+		case response := <-finished:
+			receipt = requireToolOutput(t, "launch", response.result, response.err)
+			if !started && receipt["status"] != string(runstore.StatusRunning) {
+				t.Fatalf("launch finished before its start marker: %#v", receipt)
+			}
+			finished = nil
 		case <-ticker.C:
 		case <-ctx.Done():
 			t.Fatal("child did not print its start marker")
