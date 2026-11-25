@@ -77,9 +77,10 @@ func TestDirCacheLockDeadlineCause(t *testing.T) {
 }
 
 func TestDirCacheLockAlreadyCancelled(t *testing.T) {
+	root := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
 		var cache DirCache[string]
-		entry := cache.Entry(t.TempDir())
+		entry := cache.Entry(root)
 		cause := errors.New("step already cancelled")
 		ctx, cancel := context.WithCancelCause(t.Context())
 		cancel(cause)

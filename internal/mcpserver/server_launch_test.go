@@ -42,7 +42,7 @@ func (candidate failedStartRunner) BuildCommand(
 	if err := checkFakeLaunchBudget(ctx); err != nil {
 		return nil, err
 	}
-	cmd, err := candidate.handlerRunner.BuildCommand(ctx, projectDir, task, args)
+	cmd, err := candidate.buildCommand(ctx, projectDir, task, args)
 	if err != nil {
 		return nil, err
 	}
@@ -306,8 +306,9 @@ func waitDiscoveryCall(ctx context.Context, delay time.Duration) error {
 }
 
 func TestListProjectsHealthyScanExceedsCallDeadline(t *testing.T) {
+	// Go 1.27.4 testing/synctest: keep TempDir cleanup outside the bubble for Windows retries.
+	root := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
-		root := t.TempDir()
 		server := newRunnerTestServer(t, root, slowDiscoveryRunner{
 			name: "fake", listDelay: 250 * time.Millisecond,
 		})
@@ -348,8 +349,9 @@ func newSlowDiscoveryTestServer(t *testing.T, root string) *Server {
 }
 
 func TestListTasksHealthyScanExceedsCallDeadline(t *testing.T) {
+	root := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
-		server := newSlowDiscoveryTestServer(t, t.TempDir())
+		server := newSlowDiscoveryTestServer(t, root)
 		server.listDiscoveryTimeout = time.Second
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -364,7 +366,6 @@ func TestListTasksHealthyScanExceedsCallDeadline(t *testing.T) {
 }
 
 func TestLaunchHealthyScanExceedsCallDeadline(t *testing.T) {
-	// Keep process directories' cleanup on the real clock for Windows removal retries.
 	root := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
 		server := newSlowDiscoveryTestServer(t, root)
@@ -443,13 +444,10 @@ func (r *launchBlockingRunner) BuildCommand(
 			return nil, err
 		}
 		r.cancelOnBuild(errors.New("cancelled after command construction"))
-		return r.handlerRunner.BuildCommand(ctx, dir, task, args)
-	}
-	if r.versionErr != nil {
-		return (taskTimeoutRunner{handlerRunner: r.handlerRunner}).BuildCommand(ctx, dir, task, args)
-	}
-	if r.succeedAfterDeadline && (r.discovery || r.version) {
 		return r.buildCommand(ctx, dir, task, args)
+	}
+	if r.versionErr != nil || r.succeedAfterDeadline && (r.discovery || r.version) {
+		return (taskTimeoutRunner{handlerRunner: r.handlerRunner}).BuildCommand(ctx, dir, task, args)
 	}
 	close(r.entered)
 	if r.cache != nil {
@@ -843,8 +841,8 @@ func TestListProjectsDiscoveryDeadline(t *testing.T) {
 
 //nolint:gocyclo // Check project, task and launch responses for the same partial scan.
 func TestListDiscoveryKeepsHealthyProject(t *testing.T) {
+	root := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
-		root := t.TempDir()
 		for _, name := range []string{"hung", "healthy"} {
 			dir := filepath.Join(root, name)
 			if err := os.Mkdir(dir, 0o750); err != nil {
@@ -960,7 +958,6 @@ func TestLaunchDiscoveryDeadlines(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, wrapCause := range tc.wrapCauses {
 				t.Run(fmt.Sprintf("wrapCause=%t", wrapCause), func(t *testing.T) {
-					// The plain version-error case starts a real process in this directory.
 					root := t.TempDir()
 					synctest.Test(t, func(t *testing.T) {
 						checkLaunchDiscoveryDeadline(t, root, tc, wrapCause)
@@ -1133,11 +1130,12 @@ func TestLaunchSuccessfulDiscoveryAfterDeadline(t *testing.T) {
 }
 
 func TestLaunchRejectsSuccessfulVersionAfterDeadline(t *testing.T) {
+	root := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
 		r := &launchBlockingRunner{
 			entered: make(chan struct{}), version: true, succeedAfterDeadline: true,
 		}
-		server := newRunnerTestServer(t, t.TempDir(), r)
+		server := newRunnerTestServer(t, root, r)
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		timeout := int64(50)
@@ -1169,9 +1167,10 @@ func TestLaunchRejectsSuccessfulVersionAfterDeadline(t *testing.T) {
 func TestLaunchRediscoveryDeadline(t *testing.T) {
 	for _, wrapCause := range []bool{false, true} {
 		t.Run(fmt.Sprintf("wrapCause=%t", wrapCause), func(t *testing.T) {
+			root := t.TempDir()
 			synctest.Test(t, func(t *testing.T) {
 				r := &launchBlockingRunner{entered: make(chan struct{}), wrapCause: wrapCause}
-				server := newRunnerTestServer(t, t.TempDir(), r)
+				server := newRunnerTestServer(t, root, r)
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
 				timeout := int64(50)
@@ -1213,9 +1212,10 @@ func TestLaunchRediscoveryDeadline(t *testing.T) {
 }
 
 func TestLaunchRejectsSuccessfulBuildAfterRediscoveryDeadline(t *testing.T) {
+	root := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
 		r := &launchBlockingRunner{entered: make(chan struct{}), succeedAfterDeadline: true}
-		server := newRunnerTestServer(t, t.TempDir(), r)
+		server := newRunnerTestServer(t, root, r)
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		timeout := int64(50)

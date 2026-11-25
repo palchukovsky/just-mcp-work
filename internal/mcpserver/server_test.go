@@ -3063,7 +3063,7 @@ func (candidate *scopedCommandTrackingRunner) BuildCommand(
 		return nil, err
 	}
 	candidate.buildCalls++
-	return candidate.handlerRunner.BuildCommand(ctx, projectDir, task, args)
+	return candidate.buildCommand(ctx, projectDir, task, args)
 }
 
 func (candidate *scopedCommandTrackingRunner) BuildScopedCommand(
@@ -3077,7 +3077,7 @@ func (candidate *scopedCommandTrackingRunner) BuildScopedCommand(
 	}
 	candidate.scopedBuildCalls++
 	if candidate.marker == "" {
-		return candidate.handlerRunner.BuildCommand(ctx, projectDir, task, args)
+		return candidate.buildCommand(ctx, projectDir, task, args)
 	}
 	// #nosec G204 -- the executable and arguments are fixed; marker is an isolated test-owned path.
 	cmd := exec.CommandContext(

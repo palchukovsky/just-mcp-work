@@ -100,10 +100,7 @@ func TestRunToolsTaskTimeoutExecution(t *testing.T) {
 				diagnostic := "task_timeout_ms"
 				var server *Server
 				if (tool == "run_task" || tool == "start_task") && want == runstore.StatusTimeout {
-					server = newRunnerTestServer(t, t.TempDir(), &launchBlockingRunner{
-						entered:   make(chan struct{}),
-						discovery: true,
-					})
+					server = newLaunchDiscoveryTimeoutTestServer(t)
 					want = runstore.StatusSpawnError
 					diagnostic = "exceeded its task timeout of 1ms"
 				} else {
@@ -212,10 +209,7 @@ func TestSynchronousTaskTimeoutIsIndependentFromWait(t *testing.T) {
 			want := runstore.StatusTimeout
 			var server *Server
 			if tool == "run_task" {
-				server = newRunnerTestServer(t, t.TempDir(), &launchBlockingRunner{
-					entered:   make(chan struct{}),
-					discovery: true,
-				})
+				server = newLaunchDiscoveryTimeoutTestServer(t)
 				want = runstore.StatusSpawnError
 			} else {
 				server = newTaskTimeoutTestServer(t)
@@ -278,6 +272,14 @@ func taskTimeoutRunID(t *testing.T, receipt map[string]any) string {
 	return runID
 }
 
+func newLaunchDiscoveryTimeoutTestServer(t *testing.T) *Server {
+	t.Helper()
+	return newRunnerTestServer(t, t.TempDir(), &launchBlockingRunner{
+		entered:   make(chan struct{}),
+		discovery: true,
+	})
+}
+
 func newTaskTimeoutTestServer(t *testing.T) *Server {
 	t.Helper()
 	server := newRunnerTestServer(t, t.TempDir(), taskTimeoutRunner{})
@@ -304,7 +306,7 @@ func (candidate taskTimeoutRunner) BuildCommand(
 	if err := checkFakeLaunchBudget(ctx); err != nil {
 		return nil, err
 	}
-	cmd, err := candidate.handlerRunner.BuildCommand(ctx, projectDir, task, args)
+	cmd, err := candidate.buildCommand(ctx, projectDir, task, args)
 	if err != nil {
 		return nil, err
 	}
