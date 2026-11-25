@@ -38,10 +38,9 @@ type Manager struct {
 }
 
 type launchReservation struct {
-	cause     error
-	cancel    context.CancelCauseFunc
-	resolved  chan struct{}
-	cancelled bool
+	cause    error
+	cancel   context.CancelCauseFunc
+	resolved chan struct{}
 }
 
 // New creates an empty run manager. onFinish, when set, is called once per run
@@ -94,23 +93,24 @@ func (m *Manager) Release(runID string) {
 }
 
 // CancelLaunch cancels a reserved launch and returns its resolution signal.
-func (m *Manager) CancelLaunch(runID string, cause error) (<-chan struct{}, bool) {
+// A nil cause returns an error without cancelling or changing the reservation.
+// A cancelled reservation makes WithLaunchGate and Start refuse with its cause.
+func (m *Manager) CancelLaunch(runID string, cause error) (<-chan struct{}, bool, error) {
+	if cause == nil {
+		return nil, false, fmt.Errorf("launch cancellation cause is required")
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	reservation, ok := m.reserved[runID]
 	if !ok {
-		return nil, false
+		return nil, false, nil
 	}
-	if !reservation.cancelled {
-		if cause == nil {
-			cause = context.Canceled
-		}
-		reservation.cancelled = true
+	if reservation.cause == nil {
 		reservation.cause = cause
 		m.reserved[runID] = reservation
 		reservation.cancel(cause)
 	}
-	return reservation.resolved, true
+	return reservation.resolved, true, nil
 }
 
 // Start registers a started run and promotes a prior reservation when present.
@@ -146,7 +146,7 @@ func (m *Manager) Start(run *executor.Run) error {
 		return ErrServerShutdown
 	}
 	if reservation, reserved := m.reserved[runID]; reserved {
-		if reservation.cancelled {
+		if reservation.cause != nil {
 			m.mu.Unlock()
 			return reservation.cause
 		}
@@ -265,7 +265,7 @@ func (m *Manager) WithLaunchGate(runID string, start func()) error {
 		m.mu.Unlock()
 		return ErrServerShutdown
 	}
-	if reservation, ok := m.reserved[runID]; ok && reservation.cancelled {
+	if reservation, ok := m.reserved[runID]; ok && reservation.cause != nil {
 		m.mu.Unlock()
 		return reservation.cause
 	}
@@ -282,8 +282,7 @@ func (m *Manager) Shutdown(ctx context.Context) {
 	m.closing = true
 	resolved := make([]<-chan struct{}, 0, len(m.reserved))
 	for runID, reservation := range m.reserved {
-		if !reservation.cancelled {
-			reservation.cancelled = true
+		if reservation.cause == nil {
 			reservation.cause = ErrServerShutdown
 			m.reserved[runID] = reservation
 			reservation.cancel(ErrServerShutdown)

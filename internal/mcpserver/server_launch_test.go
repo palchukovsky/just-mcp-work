@@ -1394,7 +1394,7 @@ func TestLaunchingTaskHoldsConcurrencySlot(t *testing.T) {
 	server.manager.Release("after-cancellation")
 }
 
-func TestStopLaunchPromotedToLiveRun(t *testing.T) {
+func TestStopLaunchRefusesPromotion(t *testing.T) {
 	server := newTaskTimeoutTestServer(t)
 	handle, err := server.store.Begin(runstore.Meta{TaskID: "fake:echo"})
 	if err != nil {
@@ -1444,11 +1444,14 @@ func TestStopLaunchPromotedToLiveRun(t *testing.T) {
 	assertCancelledPromotion(t, server, run, stopped)
 	select {
 	case receipt := <-stopped:
+		if receipt.Error != nil {
+			t.Fatalf("stop_run failed: %s", receipt.Error.Message)
+		}
 		if receipt.Status != runstore.StatusCancelled || receipt.AlreadyFinished {
-			t.Fatalf("stop promoted launch = %#v, want cancelled", receipt)
+			t.Fatalf("stop refused promotion = %#v, want cancelled", receipt)
 		}
 	case <-ctx.Done():
-		t.Fatal("stop_run did not stop promoted launch")
+		t.Fatal("stop_run did not resolve refused promotion")
 	}
 }
 
@@ -1468,7 +1471,10 @@ func assertCancelledPromotion(
 		t.Error("cancelled promotion registered live run")
 	}
 	select {
-	case <-stopped:
+	case receipt := <-stopped:
+		if receipt.Error != nil {
+			t.Fatalf("stop_run failed: %s", receipt.Error.Message)
+		}
 		t.Fatal("stop_run returned before refused process was terminal")
 	default:
 	}
@@ -1568,10 +1574,10 @@ func TestLaunchCancelledDuringSpawn(t *testing.T) {
 				launchAdmissionContext{
 					Context: context.Background(),
 					onStart: func() {
-						var ok bool
-						resolved, ok = server.manager.CancelLaunch(handle.Meta.RunID, cause)
-						if !ok {
-							t.Error("spawn lost reservation before cancellation")
+						var cancelErr error
+						resolved, _, cancelErr = server.manager.CancelLaunch(handle.Meta.RunID, cause)
+						if cancelErr != nil {
+							t.Errorf("cancel spawn reservation: %v", cancelErr)
 						}
 					},
 				},
@@ -1608,8 +1614,16 @@ func TestLaunchCancelledDuringSpawn(t *testing.T) {
 			want := runstore.StatusCancelled
 			if failSpawn {
 				want = runstore.StatusSpawnError
-			} else if !errors.Is(manageErr, cause) {
-				t.Errorf("promotion error = %v, want cancellation cause", manageErr)
+			} else {
+				wantMessage := "start process: " + cause.Error()
+				if !errors.Is(manageErr, cause) || run.Snapshot().Message != wantMessage {
+					t.Errorf(
+						"spawn cancellation = %v, %q, want %s",
+						manageErr,
+						run.Snapshot().Message,
+						wantMessage,
+					)
+				}
 			}
 			if got := run.Snapshot(); got.Status != want {
 				t.Errorf("cancel during spawn = %#v, want %s", got, want)
@@ -1627,9 +1641,6 @@ func TestLaunchCancelledDuringSpawn(t *testing.T) {
 }
 
 func TestStopLaunchDuringPreparation(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("write scopes require macOS")
-	}
 	for _, path := range []string{"task", "shell"} {
 		for _, reason := range []string{"bound", "request"} {
 			t.Run(path+"/"+reason, func(t *testing.T) {
@@ -1723,8 +1734,9 @@ func assertCancelledPreparation(
 	if _, live := server.manager.Get(runID); live {
 		t.Error("cancelled preparation became a managed process")
 	}
+	assertCancelledLaunchLedger(t, server, receipt)
 	meta, err := server.store.Get(runID)
-	if err != nil || meta.Status == runstore.StatusRunning || meta.PID != 0 {
+	if err != nil || meta.PID != 0 {
 		t.Errorf("cancelled preparation ledger = %#v, %v", meta, err)
 	}
 }

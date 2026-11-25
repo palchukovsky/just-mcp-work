@@ -626,8 +626,8 @@ same task with any arguments. Both report `runs`, `measured_runs`, `last`,
 - One server owns at most 32 concurrent runs, including runs still launching;
   further starts are rejected.
 - Shutdown begins when the client disconnects or the server receives an interrupt
-  or termination signal. Launches cancelled before admission do not start a
-  process and end `cancelled` with a message naming `server shutdown`. If
+  or termination signal. Launches cancelled before the process is started end
+  `cancelled` without starting it, with a message naming `server shutdown`. If
   cancellation arrives during spawn, the process is stopped before registration;
   an already terminal outcome, including `spawn_error`, keeps its status. A
   registered run or a synchronous call already waiting may answer `running`
@@ -635,16 +635,17 @@ same task with any arguments. Both report `runs`, `measured_runs`, `last`,
   has begun.
 - `stop_run` works only for runs this server process started. A run owned by
   another process reports its `owner_pid` and is left alone. It also stops a
-  run still launching: cancellation before admission prevents spawn, and
-  cancellation during spawn stops that process before registration. An already
-  terminal outcome keeps its status. After cancelling a launch,
+  run still launching: cancellation before the process is started prevents
+  spawn, and cancellation during spawn stops that process before registration.
+  An already terminal outcome keeps its status. After cancelling a launch,
   `stop_run` waits at most 5 seconds, or until the request is cancelled. If the
   launch does not resolve in that budget, it returns a tool error naming the run
   and the bound:
   `launch of run "<id>" did not stop within <duration>
   after stop_run cancelled it`. The launch resolves when the synchronous
   preparation step returns or honours cancellation; the timeout does not
-  interrupt that step. A cancelled launch cannot pass admission after it returns.
+  interrupt that step. A cancelled launch cannot start a process after
+  `stop_run` returns.
 - When the client sends a progress token, a synchronous run emits progress
   notifications every 10 seconds.
 

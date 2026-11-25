@@ -1708,9 +1708,7 @@ func (s *Server) startManagedRun(
 	}
 	manageErr := s.manager.Start(run)
 	if manageErr != nil {
-		if errors.Is(manageErr, runmanager.ErrServerShutdown) {
-			manageErr = fmt.Errorf("start process: %w", manageErr)
-		}
+		manageErr = fmt.Errorf("start process: %w", manageErr)
 		if stopErr := run.StopWithReason(manageErr.Error()); stopErr != nil {
 			s.config.Logger.Warn(
 				"stop refused task run failed",
@@ -2333,10 +2331,13 @@ func (s *Server) stopRun(
 		output.AlreadyFinished = true
 		return nil, output, nil
 	}
-	resolved, launching := s.manager.CancelLaunch(
+	resolved, launching, err := s.manager.CancelLaunch(
 		input.RunID,
 		fmt.Errorf("launch stopped by stop_run"),
 	)
+	if err != nil {
+		return toolErrorResult(err), s.rejectedStatus(err), nil
+	}
 	if launching {
 		budget := shutdownBudget(s.config.Grace)
 		timer := time.NewTimer(budget)
