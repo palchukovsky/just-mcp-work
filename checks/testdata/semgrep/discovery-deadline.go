@@ -166,3 +166,79 @@ func nestedBoundedDiscovery(parent context.Context, scoped bool) {
 		provider.IncludedProjectDirs(ctx, dir)
 	}
 }
+
+func callContextReread(ctx context.Context) {
+	callCtx, cancel := runner.CallContext(ctx, step, deadline)
+	defer cancel()
+	candidate.ListTasks(callCtx, dir)
+	expired, err := runner.AttachCause(callCtx, err)
+	// ok: discovery-context-reread
+	if ctx.Err() != nil {
+		return
+	}
+	// ok: discovery-context-reread
+	consume(context.Cause(ctx))
+	// ruleid: discovery-context-reread
+	if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+		return
+	}
+	// ruleid: discovery-context-reread
+	consume(context.Cause(callCtx))
+	if expired {
+		// ruleid: discovery-context-reread
+		consume(callCtx.Err())
+		// ruleid: discovery-context-reread
+		consume(context.Cause(callCtx))
+	}
+}
+
+func launchContextChecks(launchCtx context.Context) {
+	versionCtx, cancel := runner.CallContext(launchCtx, step, deadline)
+	defer cancel()
+	candidate.RunnerVersion(versionCtx)
+	// ok: discovery-context-reread
+	consume(launchCtx.Err())
+	// ok: discovery-context-reread
+	consume(context.Cause(launchCtx))
+	// ruleid: discovery-context-reread
+	consume(versionCtx.Err())
+	// ruleid: discovery-context-reread
+	consume(context.Cause(versionCtx))
+}
+
+func unboundContext(ctx context.Context) {
+	// ok: discovery-context-reread
+	consume(ctx.Err())
+	// ok: discovery-context-reread
+	consume(context.Cause(ctx))
+}
+
+func doneAfterBinding(ctx context.Context) {
+	callCtx, cancel := runner.CallContext(ctx, step, deadline)
+	defer cancel()
+	select {
+	// ruleid: discovery-context-reread
+	case <-callCtx.Done():
+		return
+	// ok: discovery-context-reread
+	case <-ctx.Done():
+		return
+	}
+	if scoped {
+		// ruleid: discovery-context-reread
+		consume(callCtx.Done())
+	}
+}
+
+// Documented limit: helper calls are not inspected for context observations.
+func helperAfterBinding(ctx context.Context) {
+	callCtx, cancel := runner.CallContext(ctx, step, deadline)
+	defer cancel()
+	// ok: discovery-context-reread
+	consume(isExpired(callCtx))
+	// ok: discovery-context-reread
+	consume(callCtx.Deadline())
+	// ok: discovery-context-reread
+	readError := callCtx.Err
+	consume(readError())
+}

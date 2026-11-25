@@ -1,4 +1,4 @@
-# Runner calls require a preceding runner.CallContext binding. Wired into check-semgrep.
+# Runner calls require bounded contexts. Wired into check-semgrep.
 #
 # A hung runner process can hold list_tasks, list_projects or a launch with no
 # deadline. runner.CallContext bounds each subprocess call, not the whole scan.
@@ -14,6 +14,13 @@
 # Reassigning or shadowing the bound variable is not detected. The rule checks
 # the binding, not a fresh deadline for each call, the deadline's value, or
 # expiry handling after the call through runner.AttachCause.
+# discovery-context-reread rejects Err, Done and context.Cause reads after a
+# CallContext binding; use AttachCause's returned flag instead. Parent contexts
+# are not matched. Known limits: only short declarations using the literal
+# runner.CallContext name are bound; import/context aliases, reassignment and
+# shadowing are not tracked. Helper calls receiving the context, method values
+# and other context methods (including Deadline) are not inspected. This does
+# not prove AttachCause is called or its flag is used.
 
 rules:
   - id: discovery-without-deadline
@@ -32,6 +39,26 @@ rules:
       - pattern-not-inside: |
           $CTX, $CANCEL := runner.CallContext(...)
           ...
+    paths:
+      include:
+        - "/internal/mcpserver/**"
+        - "/internal/workspace/**"
+      exclude:
+        - "**/*_test.go"
+  - id: discovery-context-reread
+    message: >-
+      Use runner.AttachCause's returned expiry flag instead of reading the
+      runner.CallContext context again.
+    severity: ERROR
+    languages: [go]
+    patterns:
+      - pattern-inside: |
+          $CTX, $CANCEL := runner.CallContext(...)
+          ...
+      - pattern-either:
+          - pattern: $CTX.Err()
+          - pattern: $CTX.Done()
+          - pattern: context.Cause($CTX)
     paths:
       include:
         - "/internal/mcpserver/**"

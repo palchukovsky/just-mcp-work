@@ -1,6 +1,13 @@
-# Runner paths must never wait on a context-free lock across a subprocess.
-# Only the sync.Mutex field DirCache.mutex is exempt; the file is still checked.
+# Runner paths ban context-free lock tokens. Wired into check-semgrep.
+# Any sync.Mutex or sync.RWMutex token fails, including comments, tags and strings.
 # Tests deliberately use locks to coordinate cancellation and are excluded.
+# The one audited DirCache.mutex line uses nosemgrep; a new suppression needs a
+# short rationale and review. It guards only entries and is never held across a
+# runner subprocess or another caller's computation.
+# Known limits: lock types declared or aliased outside internal/runner and used
+# here under another name, types inferred from calls (mu := f() returning a
+# *sync.Mutex), renamed or dot imports of sync, and a comment between sync. and
+# Mutex/RWMutex. Type switch cases containing the token are caught.
 rules:
   - id: runner-context-free-lock
     message: >-
@@ -8,35 +15,7 @@ rules:
       admission such as runner.DirCacheEntry instead of sync.Mutex or sync.RWMutex.
     severity: ERROR
     languages: [go]
-    patterns:
-      - pattern-either:
-          - pattern: var $LOCK $TYPE
-          - pattern: var $LOCK $TYPE = $VALUE
-          - pattern: $TYPE{}
-          - pattern: new($TYPE)
-          - pattern: type $ALIAS $TYPE
-          - pattern: type $ALIAS = $TYPE
-          - pattern: |
-              type $STATE struct {
-                ...
-                $TYPE
-                ...
-              }
-          - patterns:
-              - pattern: |
-                  type $STATE struct {
-                    ...
-                    $LOCK $TYPE
-                    ...
-                  }
-              - metavariable-comparison:
-                  comparison: >-
-                    str($STATE) != "DirCache" or str($LOCK) != "mutex"
-                    or str($TYPE) != "sync.Mutex"
-      - metavariable-regex:
-          metavariable: $TYPE
-          regex: ^\**sync\.(Mutex|RWMutex)$
-      - focus-metavariable: $TYPE
+    pattern-regex: '\bsync\s*\.\s*(?:RW)?Mutex\b'
     paths:
       include:
         - "/internal/runner/**"

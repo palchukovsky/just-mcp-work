@@ -17,7 +17,9 @@ const maxCachedProjects = 512
 // DirCache is a bounded per-directory discovery cache. Its zero value is ready to use.
 type DirCache[V any] struct {
 	entries map[string]*DirCacheEntry[V]
-	mutex   sync.Mutex
+	// Guards only entries; never held across a runner subprocess or another caller's computation.
+	// nosemgrep: runner-context-free-lock
+	mutex sync.Mutex
 }
 
 // DirCacheEntry holds a cached result and its input fingerprint. Callers use Lock/Unlock
