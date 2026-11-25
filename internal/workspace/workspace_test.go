@@ -75,7 +75,7 @@ func (r *deadlineFakeJustRunner) ListTasks(ctx context.Context, dir string) ([]r
 	if err := r.recordCall(ctx); err != nil {
 		return nil, err
 	}
-	tasks, err := r.fakeJustRunner.ListTasks(ctx, dir)
+	tasks, err := r.listTasks(dir)
 	if r.failDir == "" || r.failDir == dir {
 		if r.blockList {
 			<-ctx.Done()
@@ -2679,10 +2679,14 @@ func (fakeJustRunner) Detect(projectDir string) (bool, error) {
 	return false, nil
 }
 
-func (fakeJustRunner) ListTasks(ctx context.Context, projectDir string) ([]runner.Task, error) {
+func (r fakeJustRunner) ListTasks(ctx context.Context, projectDir string) ([]runner.Task, error) {
 	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
 		return nil, err
 	}
+	return r.listTasks(projectDir)
+}
+
+func (fakeJustRunner) listTasks(projectDir string) ([]runner.Task, error) {
 	for _, name := range []string{"justfile", "Justfile", ".justfile"} {
 		// #nosec G304 -- test runner reads one of its fixed justfile names below the test project.
 		data, err := os.ReadFile(filepath.Join(projectDir, name))
