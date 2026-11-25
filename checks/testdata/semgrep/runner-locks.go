@@ -82,6 +82,14 @@ type contextAwareState struct {
 	admission chan struct{}
 }
 
+type precedingLineSuppression struct {
+	// ok: runner-context-free-lock
+	// nosemgrep: runner-context-free-lock
+	mutex sync.Mutex
+	// ruleid: runner-context-free-lock
+	extra sync.RWMutex
+}
+
 var anonymousEmbedded struct {
 	// ruleid: runner-context-free-lock
 	sync.Mutex
@@ -247,7 +255,7 @@ func otherFunctionLiterals() {
 	namedResult := func() (locks []sync.Mutex) { return nil }
 }
 
-// Documented limits: indirect aliases and comments inside selectors.
+// Documented limits: alias use sites and comments inside selectors; the alias definition is caught.
 // ok: runner-context-free-lock
 var indirect lockAlias
 

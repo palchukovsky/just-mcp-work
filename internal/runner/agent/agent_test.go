@@ -19,6 +19,24 @@ import (
 	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
 )
 
+func TestPublicDocumentsIncludeEveryTaskID(t *testing.T) {
+	for _, document := range []string{"SECURITY.md", "docs/agent-guide.md"} {
+		t.Run(document, func(t *testing.T) {
+			content, err := os.ReadFile(filepath.Join("..", "..", "..", document))
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := string(content)
+			for _, spec := range taskSpecs("", "", "", "", "") {
+				id := runnerName + ":" + spec.ID
+				if !strings.Contains(text, "`"+id+"`") {
+					t.Errorf("%s: missing task ID %s", document, id)
+				}
+			}
+		})
+	}
+}
+
 func TestCommandSurvivesCancellation(t *testing.T) {
 	dir := t.TempDir()
 	writeGitFile(t, dir)
