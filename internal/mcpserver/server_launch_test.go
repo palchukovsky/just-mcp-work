@@ -21,6 +21,7 @@ import (
 	"github.com/palchukovsky/just-mcp-work/internal/executor"
 	"github.com/palchukovsky/just-mcp-work/internal/runmanager"
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
+	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
 	"github.com/palchukovsky/just-mcp-work/internal/runstore"
 )
 
@@ -39,7 +40,7 @@ func (candidate failedStartRunner) BuildCommand(
 	task runner.Task,
 	args []string,
 ) (*exec.Cmd, error) {
-	if err := checkFakeLaunchBudget(ctx); err != nil {
+	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
 		return nil, err
 	}
 	cmd, err := candidate.buildCommand(ctx, projectDir, task, args)
@@ -160,7 +161,7 @@ func waitForManagedRun(ctx context.Context, t *testing.T, server *Server) string
 }
 
 func (warningAndFailureRunner) ListTasks(ctx context.Context, _ string) ([]runner.Task, error) {
-	if err := checkFakeLaunchBudget(ctx); err != nil {
+	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
 		return nil, err
 	}
 	return nil, errors.Join(
@@ -278,7 +279,7 @@ func (r slowDiscoveryRunner) ListTasks(ctx context.Context, dir string) ([]runne
 		<-ctx.Done()
 		return nil, fmt.Errorf("list tasks: %w", ctx.Err())
 	}
-	if err := checkFakeLaunchBudget(ctx); err != nil {
+	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
 		return nil, err
 	}
 	if err := waitDiscoveryCall(ctx, r.listDelay); err != nil {
@@ -288,7 +289,7 @@ func (r slowDiscoveryRunner) ListTasks(ctx context.Context, dir string) ([]runne
 }
 
 func (r slowDiscoveryRunner) IncludedProjectDirs(ctx context.Context, _ string) ([]string, error) {
-	if err := checkFakeLaunchBudget(ctx); err != nil {
+	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
 		return nil, err
 	}
 	return nil, waitDiscoveryCall(ctx, r.includedDelay)
@@ -390,7 +391,7 @@ func TestLaunchHealthyScanExceedsCallDeadline(t *testing.T) {
 
 func (r *launchBlockingRunner) RunnerVersion(ctx context.Context) (string, error) {
 	if !r.version || r.versionErr != nil {
-		if err := checkFakeLaunchBudget(ctx); err != nil {
+		if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
 			return "", err
 		}
 	}
@@ -440,7 +441,7 @@ func (r *launchBlockingRunner) BuildCommand(
 	args []string,
 ) (*exec.Cmd, error) {
 	if r.cancelOnBuild != nil {
-		if err := checkFakeLaunchBudget(ctx); err != nil {
+		if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
 			return nil, err
 		}
 		r.cancelOnBuild(errors.New("cancelled after command construction"))

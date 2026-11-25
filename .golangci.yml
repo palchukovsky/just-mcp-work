@@ -52,6 +52,9 @@ linters:
       min-complexity: 15
     govet:
       enable-all: true
+    wrapcheck:
+      ignore-package-globs:
+        - github.com/palchukovsky/just-mcp-work/internal/runner/runnertest
 
   exclusions:
     generated: lax

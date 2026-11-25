@@ -61,7 +61,7 @@ const longTaskDescription = "Run the release gate: formatting, dependency metada
 const maxListTasksResponseBytes = 100_000
 
 func (catalog catalogRunner) ListTasks(ctx context.Context, _ string) ([]runner.Task, error) {
-	if err := checkFakeLaunchBudget(ctx); err != nil {
+	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
 		return nil, err
 	}
 	tasks := []runner.Task{
@@ -148,7 +148,7 @@ func (catalog catalogRunner) BuildCommand(
 	_ runner.Task,
 	arguments []string,
 ) (*exec.Cmd, error) {
-	if err := checkFakeLaunchBudget(ctx); err != nil {
+	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
 		return nil, err
 	}
 	if catalog.runRecorder != nil {

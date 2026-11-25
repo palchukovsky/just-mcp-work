@@ -2957,39 +2957,20 @@ type issueRunner struct {
 func (candidate issueRunner) Name() string { return candidate.name }
 
 func (candidate issueRunner) ListTasks(ctx context.Context, _ string) ([]runner.Task, error) {
-	if err := checkFakeLaunchBudget(ctx); err != nil {
+	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
 		return nil, err
 	}
 	return nil, fmt.Errorf("%s runner failed", candidate.name)
 }
 
 func (unavailableToolRunner) ListTasks(ctx context.Context, _ string) ([]runner.Task, error) {
-	if err := checkFakeLaunchBudget(ctx); err != nil {
+	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
 		return nil, err
 	}
 	return nil, fmt.Errorf("find the fake binary: %w", runner.ErrToolUnavailable)
 }
 
 type handlerRunner struct{}
-
-func checkFakeLaunchBudget(ctx context.Context) error {
-	// go doc testing/synctest (Go 1.27.4): bubbles start in 2000 UTC; none here sleeps a year.
-	if time.Now().UTC().Year() == 2000 {
-		return nil
-	}
-	deadline, ok := ctx.Deadline()
-	if !ok {
-		return nil
-	}
-	if remaining := time.Until(deadline); remaining < 500*time.Millisecond {
-		return fmt.Errorf(
-			"fake step ran unblocked under a short launch budget outside a synctest bubble "+
-				"(%s remaining); its verdict would depend on wall-clock speed",
-			remaining,
-		)
-	}
-	return nil
-}
 
 func (handlerRunner) Name() string { return "fake" }
 
@@ -2999,7 +2980,7 @@ func (handlerRunner) Detect(projectDir string) (bool, error) {
 }
 
 func (candidate handlerRunner) ListTasks(ctx context.Context, _ string) ([]runner.Task, error) {
-	if err := checkFakeLaunchBudget(ctx); err != nil {
+	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
 		return nil, err
 	}
 	return candidate.listTasks()
@@ -3015,7 +2996,7 @@ func (candidate handlerRunner) BuildCommand(
 	task runner.Task,
 	args []string,
 ) (*exec.Cmd, error) {
-	if err := checkFakeLaunchBudget(ctx); err != nil {
+	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
 		return nil, err
 	}
 	return candidate.buildCommand(ctx, projectDir, task, args)
@@ -3059,7 +3040,7 @@ func (candidate *scopedCommandTrackingRunner) BuildCommand(
 	task runner.Task,
 	args []string,
 ) (*exec.Cmd, error) {
-	if err := checkFakeLaunchBudget(ctx); err != nil {
+	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
 		return nil, err
 	}
 	candidate.buildCalls++
@@ -3072,7 +3053,7 @@ func (candidate *scopedCommandTrackingRunner) BuildScopedCommand(
 	task runner.Task,
 	args []string,
 ) (*exec.Cmd, error) {
-	if err := checkFakeLaunchBudget(ctx); err != nil {
+	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
 		return nil, err
 	}
 	candidate.scopedBuildCalls++

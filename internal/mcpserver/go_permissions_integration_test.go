@@ -277,7 +277,7 @@ func (*rejectingVersionRunner) Detect(projectDir string) (bool, error) {
 }
 
 func (*rejectingVersionRunner) ListTasks(ctx context.Context, _ string) ([]runner.Task, error) {
-	if err := checkFakeLaunchBudget(ctx); err != nil {
+	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
 		return nil, err
 	}
 	return []runner.Task{{ID: "rejecting:fixed", Runner: "rejecting", Name: "fixed"}}, nil
@@ -294,7 +294,7 @@ func (r *rejectingVersionRunner) BuildCommand(
 	_ runner.Task,
 	_ []string,
 ) (*exec.Cmd, error) {
-	if err := checkFakeLaunchBudget(ctx); err != nil {
+	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
 		return nil, err
 	}
 	r.buildCalls++
@@ -302,7 +302,7 @@ func (r *rejectingVersionRunner) BuildCommand(
 }
 
 func (r *rejectingVersionRunner) RunnerVersion(ctx context.Context) (string, error) {
-	if err := checkFakeLaunchBudget(ctx); err != nil {
+	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
 		return "", err
 	}
 	r.versionCalls++

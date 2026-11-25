@@ -14,6 +14,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
+	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
 	"github.com/palchukovsky/just-mcp-work/internal/runstore"
 )
 
@@ -303,7 +304,7 @@ func (candidate taskTimeoutRunner) BuildCommand(
 	task runner.Task,
 	args []string,
 ) (*exec.Cmd, error) {
-	if err := checkFakeLaunchBudget(ctx); err != nil {
+	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
 		return nil, err
 	}
 	cmd, err := candidate.buildCommand(ctx, projectDir, task, args)
