@@ -59,17 +59,22 @@ func listTasksDescription() string {
 // runShellCommandDescription describes the ad-hoc escape hatch of this server.
 func runShellCommandDescription() string {
 	return "Run a genuinely ad-hoc command, never a task withheld by a runner mode through this or " +
-		"another shell path. Prefer run_task/start_task, or a normal shell for output too large for a tail. " +
-		"A running receipt with promoted: true is normal: follow it; do not retry. Exactly one of command " +
-		"and block_id selects what runs; block_id comes from define_shell_block; working_directory must " +
-		"not accompany block_id. arguments is the full argv for an argv block, starting with the block's " +
+		"another shell path. Prefer run_task/start_task, or a normal shell for output too large " +
+		"for a tail. " +
+		"A running receipt with promoted: true is normal: follow it; do not retry. " +
+		"Exactly one of command " +
+		"and block_id selects what runs; block_id comes from define_shell_block; " +
+		"working_directory must " +
+		"not accompany block_id. arguments is the full argv for an argv block, " +
+		"starting with the block's " +
 		"own argv. stdout_format=json returns stdout_json or stdout_json_error for completed output up " +
 		"to 65536 bytes."
 }
 
 func startShellCommandDescription() string {
 	return "Start a genuinely ad-hoc command asynchronously, never a task withheld by a runner mode " +
-		"through this or another shell path. Prefer run_task/start_task, or a normal shell for output too " +
+		"through this or another shell path. Prefer run_task/start_task, or a normal shell " +
+		"for output too " +
 		"large for a tail. Exactly one of command and block_id selects what runs; block_id comes from " +
 		"define_shell_block; working_directory must not accompany block_id. arguments is the full argv " +
 		"for an argv block, starting with the block's own argv."
@@ -329,7 +334,8 @@ func (s *Server) newMCPServer() (*mcp.Server, error) {
 			Name: "start_task",
 			Description: "Start a discovered task asynchronously. Arguments are positional; tasks with " +
 				"declared parameters reject name=value. Prefer it for long check/verify gates. A running " +
-				"receipt with run_id is normal: follow it with wait_run or get_run_status; do not start the task again.",
+				"receipt with run_id is normal: follow it with wait_run or get_run_status; " +
+				"do not start the task again.",
 		},
 		recoverTool(withUpdateNotification(s, s.startTask)),
 	)
@@ -476,6 +482,7 @@ type projectOutput struct {
 
 // Worktree identifies a project as a linked Git worktree.
 type Worktree struct {
+	//nolint:lll // Struct tags must remain single string literals to preserve the MCP schema.
 	MainCheckout string `json:"main_checkout" jsonschema:"workspace-relative main checkout path, <outside-workspace>, or <bare-repository>"`
 }
 
@@ -895,7 +902,10 @@ func shortTaskDescription(description string) string {
 	if utf8.RuneCountInString(line) <= compactDescriptionRunes {
 		return line
 	}
-	return strings.TrimRightFunc(string([]rune(line)[:compactDescriptionRunes]), unicode.IsSpace) + "..."
+	return strings.TrimRightFunc(
+		string([]rune(line)[:compactDescriptionRunes]),
+		unicode.IsSpace,
+	) + "..."
 }
 
 // resolveTaskFilter validates the task selectors and reports the effective
@@ -1194,7 +1204,13 @@ func (s *Server) startTaskRun(
 	s.repairTerminalMetadata()
 	stats, statsErr := s.stats.For(input.ProjectPath, input.TaskID, input.Arguments)
 	if statsErr != nil {
-		s.config.Logger.Warn("read task duration statistics failed", "task_id", input.TaskID, "error", statsErr)
+		s.config.Logger.Warn(
+			"read task duration statistics failed",
+			"task_id",
+			input.TaskID,
+			"error",
+			statsErr,
+		)
 	}
 	handle, err := s.store.Begin(meta)
 	if err != nil {
@@ -1357,22 +1373,25 @@ func validatePositionalTaskArguments(task runner.Task, arguments []string) error
 		)
 	}
 	return fmt.Errorf(
-		"argument %q must be a positional value; a task with declared parameters rejects the name=value form",
+		"argument %q must be a positional value; "+
+			"a task with declared parameters rejects the name=value form",
 		rejectedArgument,
 	)
 }
 
 //nolint:govet // Field order follows the MCP request shape.
 type runShellCommandInput struct {
-	Command          string   `json:"command,omitempty" jsonschema:"shell command; exclusive with block_id"`
+	Command string `json:"command,omitempty" jsonschema:"shell command; exclusive with block_id"`
+	//nolint:lll // Struct tags must remain single string literals to preserve the MCP schema.
 	BlockID          string   `json:"block_id,omitempty" jsonschema:"define_shell_block ID; exclusive with command"`
-	Arguments        []string `json:"arguments,omitempty" jsonschema:"full argv; starts with block argv"`
+	Arguments        []string `json:"arguments,omitempty" jsonschema:"full argv; starts with block argv"` //nolint:lll // Struct tags preserve the MCP schema.
 	WorkingDirectory string   `json:"working_directory,omitempty" jsonschema:"directory; default ."`
-	WriteScope       []string `json:"write_scope,omitempty" jsonschema:"paths relative to worktree root"`
-	TaskTimeoutMS    *int64   `json:"task_timeout_ms,omitempty" jsonschema:"ms; omitted inherits server, 0 unlimited"`
-	MaxWaitMS        *int64   `json:"max_wait_ms,omitempty" jsonschema:"ms; 0 now, -1 complete"`
-	TailBytes        *int64   `json:"tail_bytes,omitempty" jsonschema:"tail bytes; 0 off"`
-	StdoutFormat     string   `json:"stdout_format,omitempty" jsonschema:"json or omitted"`
+	WriteScope       []string `json:"write_scope,omitempty" jsonschema:"paths relative to worktree root"` //nolint:lll // Struct tags preserve the MCP schema.
+	//nolint:lll // Struct tags must remain single string literals to preserve the MCP schema.
+	TaskTimeoutMS *int64 `json:"task_timeout_ms,omitempty" jsonschema:"ms; omitted inherits server, 0 unlimited"`
+	MaxWaitMS     *int64 `json:"max_wait_ms,omitempty" jsonschema:"ms; 0 now, -1 complete"`
+	TailBytes     *int64 `json:"tail_bytes,omitempty" jsonschema:"tail bytes; 0 off"`
+	StdoutFormat  string `json:"stdout_format,omitempty" jsonschema:"json or omitted"`
 }
 
 // runShellCommandOutput carries the structured stdout fields that only
@@ -1456,12 +1475,14 @@ func (s *Server) shellCommandReceipt(
 }
 
 type startShellCommandInput struct {
-	TaskTimeoutMS    *int64   `json:"task_timeout_ms,omitempty" jsonschema:"ms; omitted inherits server, 0 unlimited"`
-	Command          string   `json:"command,omitempty" jsonschema:"shell command; exclusive with block_id"`
+	//nolint:lll // Struct tags must remain single string literals to preserve the MCP schema.
+	TaskTimeoutMS *int64 `json:"task_timeout_ms,omitempty" jsonschema:"ms; omitted inherits server, 0 unlimited"`
+	Command       string `json:"command,omitempty" jsonschema:"shell command; exclusive with block_id"`
+	//nolint:lll // Struct tags must remain single string literals to preserve the MCP schema.
 	BlockID          string   `json:"block_id,omitempty" jsonschema:"define_shell_block ID; exclusive with command"`
-	Arguments        []string `json:"arguments,omitempty" jsonschema:"full argv; starts with block argv"`
+	Arguments        []string `json:"arguments,omitempty" jsonschema:"full argv; starts with block argv"` //nolint:lll // Struct tags preserve the MCP schema.
 	WorkingDirectory string   `json:"working_directory,omitempty" jsonschema:"directory; default ."`
-	WriteScope       []string `json:"write_scope,omitempty" jsonschema:"paths relative to worktree root"`
+	WriteScope       []string `json:"write_scope,omitempty" jsonschema:"paths relative to worktree root"` //nolint:lll // Struct tags preserve the MCP schema.
 }
 
 func (s *Server) startShellCommand(
@@ -1698,7 +1719,8 @@ func (s *Server) syncWaitDuration(value *int64) (syncWait, error) {
 	return syncWait{duration: time.Duration(*value) * time.Millisecond}, nil
 }
 
-// Request cancellation only owns a run until this handler returns. A promoted run is server-owned afterwards.
+// Request cancellation only owns a run until this handler returns.
+// A promoted run is server-owned afterwards.
 func (s *Server) waitForSyncReceipt(
 	ctx context.Context,
 	request *mcp.CallToolRequest,
@@ -1723,7 +1745,13 @@ func (s *Server) waitForSyncReceipt(
 		select {
 		case <-run.Done():
 			if err := run.Err(); err != nil {
-				s.config.Logger.Error("task ledger finalization failed", "run_id", run.Snapshot().RunID, "error", err)
+				s.config.Logger.Error(
+					"task ledger finalization failed",
+					"run_id",
+					run.Snapshot().RunID,
+					"error",
+					err,
+				)
 			}
 			s.stats.Invalidate()
 			output = s.finishedReceipt(run, stats, tailBytes)
@@ -1951,7 +1979,8 @@ func (s *Server) runningReceipt(
 	if result.Status == runstore.StatusRunning {
 		details.Promoted = promoted
 		if promoted {
-			result.Message = "Still running as a background run; poll get_run_status or call wait_run with this run_id."
+			result.Message = "Still running as a background run; " +
+				"poll get_run_status or call wait_run with this run_id."
 		}
 		if stdout, tailErr := s.store.ReadLogTail(result.RunID, "stdout", 4096); tailErr == nil {
 			result.StdoutTail = string(stdout)
@@ -2002,7 +2031,13 @@ func (s *Server) progressReporter(
 				Total:    total,
 			},
 		); err != nil {
-			s.config.Logger.Debug("send task progress notification failed", "run_id", result.RunID, "error", err)
+			s.config.Logger.Debug(
+				"send task progress notification failed",
+				"run_id",
+				result.RunID,
+				"error",
+				err,
+			)
 		}
 	}
 	report()
@@ -2324,6 +2359,7 @@ func (s *Server) stopRun(
 
 //nolint:govet // Field order follows the MCP request shape.
 type listRunsInput struct {
+	//nolint:lll // Struct tags must remain single string literals to preserve the MCP schema.
 	Status      []string `json:"status,omitempty" jsonschema:"running, ok, nonzero, timeout, cancelled, or spawn_error"`
 	ProjectPath string   `json:"project_path,omitempty"`
 	TaskID      string   `json:"task_id,omitempty"`

@@ -134,7 +134,10 @@ func (catalog catalogRunner) ListTasks(ctx context.Context, _ string) ([]runner.
 	return tasks, nil
 }
 
-func (catalog catalogInputValidatingRunner) ValidateTaskInput(_ runner.Task, arguments []string) error {
+func (catalog catalogInputValidatingRunner) ValidateTaskInput(
+	_ runner.Task,
+	arguments []string,
+) error {
 	if catalog.runRecorder != nil {
 		catalog.runRecorder.validationCalls++
 		catalog.runRecorder.validatedArguments = slices.Clone(arguments)
@@ -763,8 +766,12 @@ func TestListTasksSelectorsSelectServerSide(t *testing.T) {
 			wantPruned:  taskPruned{Name: 6},
 		},
 		"name prefix": {
-			input:        listTasksInput{ProjectPath: ".", NamePrefix: "check-"},
-			wantIDs:      []string{"catalog:check-debug", "catalog:check-debug-dev", "catalog:check-release"},
+			input: listTasksInput{ProjectPath: ".", NamePrefix: "check-"},
+			wantIDs: []string{
+				"catalog:check-debug",
+				"catalog:check-debug-dev",
+				"catalog:check-release",
+			},
 			wantPruned:   taskPruned{Name: 3},
 			wantReturned: 3,
 		},

@@ -40,7 +40,9 @@ func benchRecipeJSON(name, namepath string, index int) string {
 // aliases and one module of benchModuleRecipes recipes.
 func benchDumpJSON() string {
 	var module strings.Builder
-	module.WriteString(`{"aliases":{},"groups":[],"module_path":"` + benchModuleName + `","modules":{},"recipes":{`)
+	module.WriteString(
+		`{"aliases":{},"groups":[],"module_path":"` + benchModuleName + `","modules":{},"recipes":{`,
+	)
 	for i := range benchModuleRecipes {
 		name := fmt.Sprintf("mod%02d", i)
 		if i > 0 {
@@ -52,7 +54,9 @@ func benchDumpJSON() string {
 
 	var top strings.Builder
 	top.WriteString(`{"aliases":{"b":{"target":"recipe00"},"c":{"target":"recipe01"}},"groups":[],`)
-	top.WriteString(`"module_path":"","modules":{"` + benchModuleName + `":` + module.String() + `},"recipes":{`)
+	top.WriteString(
+		`"module_path":"","modules":{"` + benchModuleName + `":` + module.String() + `},"recipes":{`,
+	)
 	for i := range benchTopRecipes {
 		name := fmt.Sprintf("recipe%02d", i)
 		if i > 0 {
@@ -105,7 +109,12 @@ func BenchmarkTasksFromDump(b *testing.B) {
 	b.Run("match_discovered_task", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			if err := runner.MatchDiscoveredTask(last, tasks, "just recipe", "recipe of this justfile"); err != nil {
+			if err := runner.MatchDiscoveredTask(
+				last,
+				tasks,
+				"just recipe",
+				"recipe of this justfile",
+			); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -126,7 +135,10 @@ func BenchmarkBuildCommandFakeJust(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	index := slices.IndexFunc(listed, func(task runner.Task) bool { return task.ID == "just:recipe00" })
+	index := slices.IndexFunc(
+		listed,
+		func(task runner.Task) bool { return task.ID == "just:recipe00" },
+	)
 	if index < 0 {
 		b.Fatalf("listed tasks have no just:recipe00: %d tasks", len(listed))
 	}

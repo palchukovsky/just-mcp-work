@@ -31,7 +31,11 @@ const (
 
 func TestCommandSurvivesCancellation(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, dockerfileName), []byte("FROM scratch\n"), 0o600); err != nil {
+	if err := os.WriteFile(
+		filepath.Join(dir, dockerfileName),
+		[]byte("FROM scratch\n"),
+		0o600,
+	); err != nil {
 		t.Fatal(err)
 	}
 	r := newTestRunner()
@@ -43,7 +47,11 @@ func TestCommandSurvivesCancellation(t *testing.T) {
 
 func TestBuildCommandRefusesMissingDockerBinary(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, dockerfileName), []byte("FROM scratch\n"), 0o600); err != nil {
+	if err := os.WriteFile(
+		filepath.Join(dir, dockerfileName),
+		[]byte("FROM scratch\n"),
+		0o600,
+	); err != nil {
 		t.Fatal(err)
 	}
 	task := listedDockerTask(t, newTestRunner(), dir, dockerBuildTaskID)

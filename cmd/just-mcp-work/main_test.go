@@ -925,7 +925,11 @@ func TestServeShutdownCancelsLaunchingTask(t *testing.T) {
 		t.Run(trigger, func(t *testing.T) {
 			root := t.TempDir()
 			initializeWorkspaceMode(t, root, false)
-			if err := os.WriteFile(filepath.Join(root, "justfile"), []byte("blocked:\n"), 0o600); err != nil {
+			if err := os.WriteFile(
+				filepath.Join(root, "justfile"),
+				[]byte("blocked:\n"),
+				0o600,
+			); err != nil {
 				t.Fatal(err)
 			}
 			bin := t.TempDir()
@@ -1966,7 +1970,8 @@ func TestInitDryRunWritesOnlyDiffsToResultOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(result.String(), "--- ") ||
-		strings.Contains(result.String(), "Golang runner") || strings.Contains(result.String(), "Mode [") {
+		strings.Contains(result.String(), "Golang runner") ||
+		strings.Contains(result.String(), "Mode [") {
 		t.Fatalf("dry-run result is not diff-only:\n%s", result.String())
 	}
 	if !strings.Contains(diagnostics.String(), "Golang runner") {
@@ -3747,7 +3752,10 @@ func TestServeRecordWriteFailureDoesNotMaskStartupError(t *testing.T) {
 	if !strings.Contains(output, "just-mcp-work: could not write startup failure record:") {
 		t.Fatalf("record-write diagnostic missing from stderr: %q", output)
 	}
-	if _, err := os.Stat(filepath.Join(target, "log", "startup-error.json")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(target, "log", "startup-error.json")); !errors.Is(
+		err,
+		os.ErrNotExist,
+	) {
 		t.Fatalf("startup failure was written through symlink: %v", err)
 	}
 }
@@ -4958,7 +4966,11 @@ func TestInitMachineTargetDiagnosticAndPlanShareCanonicalHome(t *testing.T) {
 	}
 	if strings.Contains(diagnostics.String(), "directory "+homeLink) ||
 		strings.Contains(result.String(), homeLink) {
-		t.Fatalf("machine target exposed divergent lexical home:\n%s\n%s", diagnostics.String(), result.String())
+		t.Fatalf(
+			"machine target exposed divergent lexical home:\n%s\n%s",
+			diagnostics.String(),
+			result.String(),
+		)
 	}
 }
 
@@ -5020,7 +5032,13 @@ func TestInitOffersRecordedInstructionsTargetAsCurrent(t *testing.T) {
 	args := initArgsWithRunnerModesWithoutAI(project)
 	args[3] = string(agentinit.InstructionsTargetProject)
 	args = append(args, "--ai", "codex")
-	if err := initWithBetaTest(false, args, strings.NewReader(""), io.Discard, io.Discard); err != nil {
+	if err := initWithBetaTest(
+		false,
+		args,
+		strings.NewReader(""),
+		io.Discard,
+		io.Discard,
+	); err != nil {
 		t.Fatal(err)
 	}
 	args = append(args[:2], args[4:]...)
@@ -5346,7 +5364,13 @@ func TestInitDryRunPrintsStaleMachineNoteWithoutWritingHome(t *testing.T) {
 	args := initArgsWithRunnerModesWithoutAI(root)
 	args[3] = string(agentinit.InstructionsTargetMachine)
 	args = append(args, "--ai", "codex")
-	if err := initWithBetaTest(false, args, strings.NewReader(""), io.Discard, io.Discard); err != nil {
+	if err := initWithBetaTest(
+		false,
+		args,
+		strings.NewReader(""),
+		io.Discard,
+		io.Discard,
+	); err != nil {
 		t.Fatal(err)
 	}
 	path, err := filepath.EvalSymlinks(filepath.Join(home, ".codex", "AGENTS.md"))

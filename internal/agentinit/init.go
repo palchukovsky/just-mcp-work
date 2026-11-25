@@ -116,6 +116,8 @@ transport: %s`
 // shortPromptText, promptText, and managedBlockText are shellModeText sources:
 // their {{if .Shell}} parts describe the shell tools and are dropped when the
 // workspace policy disables them.
+//
+//nolint:lll // Raw template lines preserve generated instruction text byte-for-byte.
 const shortPromptText = `JMW is this workspace's task runner; it saves context budget.
 
 For build, test, lint, format, and check/verify, use list_tasks with a project_path from list_projects, then run_task or start_task. Trust a green receipt; do not fetch logs of a successful run. On failure, read stdout_tail/stderr_tail first, then a byte range if needed. Status: running with a run_id is normal: follow with wait_run or get_run_status; never launch the task twice.
@@ -124,6 +126,7 @@ Run a command directly only when the full output you need is too large for a tai
 
 Reference: list_tasks filters, pagination, tail_bytes semantics, {{if .Shell}}receipt fields, and shell-tool details{{else}}and receipt fields{{end}} are in "%s"; read it when working with tasks.`
 
+//nolint:lll // Raw template lines preserve generated instruction text byte-for-byte.
 const promptText = `This workspace exposes its runnable project tasks through just-mcp-work (JMW).
 
 JMW exists to save tokens, not to wrap every command. Route work through it
@@ -258,6 +261,8 @@ Run data
 // pointerBlockText is the pointer form of the managed block: the opening
 // sentence of managedBlockText and nothing else. It is what an agent file needs
 // when the client also delivers the server's instructions, which carry the rest.
+//
+//nolint:lll // Raw template lines preserve generated instruction text byte-for-byte.
 const pointerBlockText = `This workspace uses just-mcp-work (JMW) for its runnable tasks; the JMW MCP
 server itself carries the full usage rules.`
 
@@ -266,6 +271,8 @@ server itself carries the full usage rules.`
 // the server is attached, so the two must not drift apart, in either shell
 // mode. It extends pointerBlockText rather than repeating it, so both forms have
 // one source.
+//
+//nolint:lll // Raw template lines preserve generated instruction text byte-for-byte.
 const managedBlockText = pointerBlockText + ` Core rule: JMW is there to save
 tokens. Run a task through it (list_tasks -> run_task/start_task) whenever a
 receipt or short tail is enough for a build, test, lint, format, or check/verify

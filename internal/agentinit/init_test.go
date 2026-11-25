@@ -120,8 +120,16 @@ func validatedTestRunnerModes(
 		return nil, errors.New("test factory must not be called")
 	}
 	catalog, err := runner.NewCatalog(
-		runner.NewRegistration("just", runner.UnreviewedPermissions("Test", "Runs test tasks."), unusedFactory),
-		runner.NewRegistration("go", runner.UnreviewedPermissions("Test", "Runs test tasks."), unusedFactory),
+		runner.NewRegistration(
+			"just",
+			runner.UnreviewedPermissions("Test", "Runs test tasks."),
+			unusedFactory,
+		),
+		runner.NewRegistration(
+			"go",
+			runner.UnreviewedPermissions("Test", "Runs test tasks."),
+			unusedFactory,
+		),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -371,7 +379,10 @@ func TestRetiredAgentGuideRefusesStaleContentUntilInitMigrates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyManagedSurfaces() rejected the migrated workspace: %v", err)
 	}
-	if want := resolvedTestPath(t, filepath.Join(dir, guideFile)); managedSurfaces.AgentGuidePath != want {
+	if want := resolvedTestPath(
+		t,
+		filepath.Join(dir, guideFile),
+	); managedSurfaces.AgentGuidePath != want {
 		t.Fatalf("AgentGuidePath = %q, want %q", managedSurfaces.AgentGuidePath, want)
 	}
 }
@@ -806,9 +817,10 @@ func TestApplyBetaTestPreservesOperatorTextOutsideManagedBlocks(t *testing.T) {
 		{agent: "claude", path: "CLAUDE.md", header: "# Workspace instructions\n\n"},
 		{agent: "codex", path: "AGENTS.md", header: "# Workspace instructions\n\n"},
 		{
-			agent:  "cursor",
-			path:   ".cursor/rules/just-mcp-work.mdc",
-			header: "---\ndescription: Use workspace tasks through just-mcp-work\nalwaysApply: true\n---\n\n",
+			agent: "cursor",
+			path:  ".cursor/rules/just-mcp-work.mdc",
+			header: "---\ndescription: Use workspace tasks through just-mcp-work\n" +
+				"alwaysApply: true\n---\n\n",
 		},
 	}
 	want := make(map[string][]byte, len(targets))
@@ -848,7 +860,12 @@ func TestApplyBetaTestPreservesOperatorTextOutsideManagedBlocks(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !bytes.Equal(data, expected) {
-			t.Fatalf("beta apply changed operator text outside managed markers in %s\ngot:  %q\nwant: %q", path, data, expected)
+			t.Fatalf(
+				"beta apply changed operator text outside managed markers in %s\ngot:  %q\nwant: %q",
+				path,
+				data,
+				expected,
+			)
 		}
 	}
 }
@@ -1342,7 +1359,11 @@ func TestApplyLocalCleanupPreservesScopeWhenHigherMCPConfigExists(t *testing.T) 
 		t.Fatal(err)
 	}
 	localMCPPath := filepath.Join(scope, mcpConfig)
-	localMCPBefore, err := mergeMCPConfig(nil, ".", testAIFamilies().ProfileFor(aiprofile.FamilyClaude))
+	localMCPBefore, err := mergeMCPConfig(
+		nil,
+		".",
+		testAIFamilies().ProfileFor(aiprofile.FamilyClaude),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1400,7 +1421,11 @@ func TestApplyRejectsNonRegularHigherMCPConfigBeforeLocalCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	localMCPPath := filepath.Join(scope, mcpConfig)
-	localMCPBefore, err := mergeMCPConfig(nil, ".", testAIFamilies().ProfileFor(aiprofile.FamilyClaude))
+	localMCPBefore, err := mergeMCPConfig(
+		nil,
+		".",
+		testAIFamilies().ProfileFor(aiprofile.FamilyClaude),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2002,9 +2027,11 @@ func resolvedTestPath(t *testing.T, path string) string {
 func TestPromptDescribesTheTokenSavingContract(t *testing.T) {
 	const qualifiedRoutingRule = "Route work through it whenever a receipt or a tail answers the " +
 		"question, and run directly only when the output you need is too large for a tail."
-	const shortQualifiedRoutingRule = "Run a command directly only when the full output you need is too large for a tail."
+	const shortQualifiedRoutingRule = "Run a command directly only when the full output you need " +
+		"is too large for a tail."
 	unqualifiedRoutingRules := []string{
-		"Route work through it when the full output is not what you need, and run the command directly when it is.",
+		"Route work through it when the full output is not what you need, " +
+			"and run the command directly when it is.",
 		"Run a command directly when full output is the answer.",
 	}
 	for name, test := range map[string]struct {
@@ -2704,7 +2731,8 @@ func TestPromptDelimitsAGuidePathContainingSpaces(t *testing.T) {
 func TestPromptReferenceCarriesMovedToolDetails(t *testing.T) {
 	byMode := map[policy.Shell][]string{
 		policy.ShellEnabled: {
-			"write_scope on run_task, start_task, run_shell_command, and start_shell_command restricts a run's writes to listed paths relative to worktree_root;",
+			"write_scope on run_task, start_task, run_shell_command, and start_shell_command " +
+				"restricts a run's writes to listed paths relative to worktree_root;",
 			"task_timeout_ms on run_task, start_task, run_shell_command, and start_shell_command overrides",
 			"Task and shell execution",
 			"working_directory is workspace-relative and defaults to the workspace root.",
@@ -2717,15 +2745,18 @@ func TestPromptReferenceCarriesMovedToolDetails(t *testing.T) {
 			"withholds stdout_json when a JSON integer outside 2^53",
 		},
 		policy.ShellDisabled: {
-			"write_scope on run_task and start_task restricts a run's writes to listed paths relative to worktree_root;",
+			"write_scope on run_task and start_task restricts a run's writes to listed paths " +
+				"relative to worktree_root;",
 			"task_timeout_ms on run_task and start_task overrides",
 			"Task execution",
 			"through a shell path. Run data",
 		},
 	}
 	shared := []string{
-		"omitted leaves it unrestricted, empty errors; JMW adds the temp directory and, for agent tasks, the agent state directory,",
-		"returns effective list as write_scope in receipt; macOS only, elsewhere scoped runs are refused.",
+		"omitted leaves it unrestricted, empty errors; JMW adds the temp directory and, " +
+			"for agent tasks, the agent state directory,",
+		"returns effective list as write_scope in receipt; " +
+			"macOS only, elsewhere scoped runs are refused.",
 		"returned rel_path as project_path for task tools",
 		"first 160 runes of the first description line",
 		"drops runner metadata and run statistics",
@@ -2738,7 +2769,8 @@ func TestPromptReferenceCarriesMovedToolDetails(t *testing.T) {
 		"do not edit build files unless asked",
 		"default limit of 65536 bytes and a maximum of 1048576 bytes",
 		"search_run_logs returns bounded matches whose offsets go straight to get_run_logs.",
-		"Receipt fields include status, exit_code (absent until the run has finished), message, run_id, duration_ms, promoted",
+		"Receipt fields include status, exit_code (absent until the run has finished), " +
+			"message, run_id, duration_ms, promoted",
 		"completed status views set stdout_truncated or stderr_truncated",
 	}
 	for _, shell := range testShellModes() {
@@ -3107,7 +3139,8 @@ func TestApplyKeepsCRLFLineEndings(t *testing.T) {
 		filepath.Join(dir, "AGENTS.md"): "# Notes\r\n",
 		filepath.Join(dir, codexConfig): "# notes\r\n",
 		filepath.Join(dir, mcpConfig):   " \r\n",
-		settings:                        "{\r\n  \"permissions\": {\r\n    \"allow\": [\r\n    ]\r\n  }\r\n}\r\n",
+		settings: "{\r\n  \"permissions\": {\r\n" +
+			"    \"allow\": [\r\n    ]\r\n  }\r\n}\r\n",
 	}
 	for path, content := range files {
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
@@ -3768,7 +3801,10 @@ func TestApplyKeepsManagedConfigurationInsideActiveWorktree(t *testing.T) {
 		t.Fatalf("main checkout config changed: %q, %v", mainAfter, err)
 	}
 	wantArgs := []string{"serve", "--root", worktreeDir, "--ai", string(aiprofile.FamilyClaude)}
-	if args := readJSONServerArgs(t, filepath.Join(worktreeDir, mcpConfig)); !slices.Equal(args, wantArgs) {
+	if args := readJSONServerArgs(t, filepath.Join(worktreeDir, mcpConfig)); !slices.Equal(
+		args,
+		wantArgs,
+	) {
 		t.Fatalf("worktree MCP args = %#v, want %#v", args, wantArgs)
 	}
 	assertCodexMCPConfig(t, filepath.Join(worktreeDir, codexConfig), worktreeDir)
@@ -4680,7 +4716,10 @@ func TestApplyRejectsPolicyCollisionThroughSymlinkedWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if linkErr := os.Symlink(filepath.Base(policyPath), filepath.Join(realScope, "AGENTS.md")); linkErr != nil {
+	if linkErr := os.Symlink(
+		filepath.Base(policyPath),
+		filepath.Join(realScope, "AGENTS.md"),
+	); linkErr != nil {
 		t.Fatal(linkErr)
 	}
 
@@ -5319,7 +5358,12 @@ func TestApplyDisabledShellKeepsForeignClaudeEntries(t *testing.T) {
 			shellRules := claudeToolRules("define_shell_block", "run_shell_command", "start_shell_command")
 			for _, rule := range shellRules {
 				if !slices.Contains(enabledAllow, rule) && !slices.Contains(enabledAsk, rule) {
-					t.Fatalf("enabled run wrote no %s rule: allow = %#v, ask = %#v", rule, enabledAllow, enabledAsk)
+					t.Fatalf(
+						"enabled run wrote no %s rule: allow = %#v, ask = %#v",
+						rule,
+						enabledAllow,
+						enabledAsk,
+					)
 				}
 			}
 
@@ -6553,7 +6597,10 @@ func TestApplyChangedInstructionsTargetRemovesPreviousBlock(t *testing.T) {
 	if got := readTestFile(t, rootInstructions); !bytes.Equal(got, []byte("operator text\r\n")) {
 		t.Fatalf("previous block removal changed CRLF or foreign text: %q", got)
 	}
-	if got := readTestFile(t, filepath.Join(project, "CLAUDE.md")); !bytes.Contains(got, []byte(beginMarker)) {
+	if got := readTestFile(t, filepath.Join(project, "CLAUDE.md")); !bytes.Contains(
+		got,
+		[]byte(beginMarker),
+	) {
 		t.Fatalf("new project instructions have no managed block:\n%s", got)
 	}
 }

@@ -721,7 +721,8 @@ func parseGitCoreConfig(content string) (gitCoreConfig, error) {
 				return gitCoreConfig{}, fmt.Errorf("line %d: %w", lineNumber+1, sectionErr)
 			}
 			if sectionName == "include" || sectionName == "includeif" {
-				return gitCoreConfig{}, fmt.Errorf("line %d: include-driven config is unsupported", lineNumber+1)
+				return gitCoreConfig{},
+					fmt.Errorf("line %d: include-driven config is unsupported", lineNumber+1)
 			}
 			section = sectionName
 			continue

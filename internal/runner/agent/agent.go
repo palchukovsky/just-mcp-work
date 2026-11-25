@@ -107,9 +107,29 @@ func taskSpecs(
 				argv:             []string{"exec"},
 				scopedArgvPrefix: []string{"--sandbox", "danger-full-access"},
 				params: []taskParam{
-					{Param: runner.Param{Name: "prompt", Kind: runner.ParamSingular, Doc: "task prompt"}, argv: []string{"--", "<prompt>"}},
-					{Param: runner.Param{Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: "optional model"}, argv: []string{"-m", "<model>"}},
-					{Param: runner.Param{Name: "effort", Kind: runner.ParamSingular, Default: &empty, Doc: "optional model reasoning effort"}, argv: []string{"-c", "model_reasoning_effort=<effort>"}, allowedValues: codexEfforts},
+					{
+						Param: runner.Param{Name: "prompt", Kind: runner.ParamSingular, Doc: "task prompt"},
+						argv:  []string{"--", "<prompt>"},
+					},
+					{
+						Param: runner.Param{
+							Name:    "model",
+							Kind:    runner.ParamSingular,
+							Default: &empty,
+							Doc:     "optional model",
+						},
+						argv: []string{"-m", "<model>"},
+					},
+					{
+						Param: runner.Param{
+							Name:    "effort",
+							Kind:    runner.ParamSingular,
+							Default: &empty,
+							Doc:     "optional model reasoning effort",
+						},
+						argv:          []string{"-c", "model_reasoning_effort=<effort>"},
+						allowedValues: codexEfforts,
+					},
 				},
 			},
 		},
@@ -126,9 +146,29 @@ func taskSpecs(
 				stateDirEnv: "CLAUDE_CONFIG_DIR",
 				argv:        []string{"-p"},
 				params: []taskParam{
-					{Param: runner.Param{Name: "prompt", Kind: runner.ParamSingular, Doc: "task prompt"}, argv: []string{"--", "<prompt>"}},
-					{Param: runner.Param{Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: "optional model"}, argv: []string{"--model", "<model>"}},
-					{Param: runner.Param{Name: "effort", Kind: runner.ParamSingular, Default: &empty, Doc: "optional effort"}, argv: []string{"--effort", "<effort>"}, allowedValues: claudeEfforts},
+					{
+						Param: runner.Param{Name: "prompt", Kind: runner.ParamSingular, Doc: "task prompt"},
+						argv:  []string{"--", "<prompt>"},
+					},
+					{
+						Param: runner.Param{
+							Name:    "model",
+							Kind:    runner.ParamSingular,
+							Default: &empty,
+							Doc:     "optional model",
+						},
+						argv: []string{"--model", "<model>"},
+					},
+					{
+						Param: runner.Param{
+							Name:    "effort",
+							Kind:    runner.ParamSingular,
+							Default: &empty,
+							Doc:     "optional effort",
+						},
+						argv:          []string{"--effort", "<effort>"},
+						allowedValues: claudeEfforts,
+					},
 				},
 			},
 		},
@@ -236,16 +276,18 @@ func taskSpecs(
 
 func taskTable(specs []taskSpec) runner.TaskTable[agentCommand] {
 	return runner.TaskTable[agentCommand]{
-		Runner:  runnerName,
-		Noun:    "agent",
-		Title:   "AI agent",
-		Summary: "Launches Codex, Claude Code, Antigravity CLI, Cursor Agent, or Grok Build with a prompt.",
+		Runner: runnerName,
+		Noun:   "agent",
+		Title:  "AI agent",
+		Summary: "Launches Codex, Claude Code, Antigravity CLI, Cursor Agent, " +
+			"or Grok Build with a prompt.",
 		Default: runner.ModeSafe,
 		Choices: []runner.PermissionChoice{
 			{
-				Mode:        runner.ModeSafe,
-				Label:       "Enabled (safe default)",
-				Description: "Expose only the fixed coding-agent prompt tasks; no extra CLI flags are accepted.",
+				Mode:  runner.ModeSafe,
+				Label: "Enabled (safe default)",
+				Description: "Expose only the fixed coding-agent prompt tasks; " +
+					"no extra CLI flags are accepted.",
 				Warning: "The launched coding agent can act with your permissions in this checkout; " +
 					"JMW does not sandbox it. Cursor uses --trust --force to apply edits and " +
 					"commands without confirmation; Cursor deny rules and JMW write_scope still apply.",
@@ -352,7 +394,8 @@ func (r *Runner) buildCommand(
 	if !detected {
 		return nil, fmt.Errorf("find %s in %q: %w", gitPath, projectDir, fs.ErrNotExist)
 	}
-	// #nosec G204 -- binary and flags come from the fixed task table; values are validated and passed as separate argv elements.
+	// #nosec G204 -- binary and flags come from the fixed task table;
+	// values are validated and passed as separate argv elements.
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), spec.Command.binary, argv...)
 	cmd.Dir = projectDir
 	return cmd, nil
@@ -396,7 +439,9 @@ func (r *Runner) commandArgs(task runner.Task, args []string) (taskSpec, []strin
 		return taskSpec{}, nil, fmt.Errorf("task %q requires a prompt argument", task.ID)
 	}
 	if len(args) > len(spec.Command.params) {
-		return taskSpec{}, nil, fmt.Errorf("task %q accepts at most %d arguments", task.ID, len(spec.Command.params))
+		return taskSpec{},
+			nil,
+			fmt.Errorf("task %q accepts at most %d arguments", task.ID, len(spec.Command.params))
 	}
 	if strings.TrimSpace(args[0]) == "" {
 		return taskSpec{}, nil, fmt.Errorf("task %q requires a non-empty prompt", task.ID)
@@ -404,16 +449,31 @@ func (r *Runner) commandArgs(task runner.Task, args []string) (taskSpec, []strin
 	for index, value := range args[1:] {
 		param := spec.Command.params[index+1]
 		if value != strings.TrimSpace(value) {
-			return taskSpec{}, nil, fmt.Errorf("task %q parameter %q must not have surrounding whitespace", task.ID, param.Name)
+			return taskSpec{},
+				nil,
+				fmt.Errorf(
+					"task %q parameter %q must not have surrounding whitespace",
+					task.ID,
+					param.Name,
+				)
 		}
 		if value == "" {
 			continue
 		}
 		if strings.HasPrefix(value, "-") {
-			return taskSpec{}, nil, fmt.Errorf("task %q parameter %q must be a value, not a flag", task.ID, param.Name)
+			return taskSpec{},
+				nil,
+				fmt.Errorf("task %q parameter %q must be a value, not a flag", task.ID, param.Name)
 		}
 		if len(param.allowedValues) > 0 && !slices.Contains(param.allowedValues, value) {
-			return taskSpec{}, nil, fmt.Errorf("task %q parameter %q must be one of %s", task.ID, param.Name, strings.Join(param.allowedValues, ", "))
+			return taskSpec{},
+				nil,
+				fmt.Errorf(
+					"task %q parameter %q must be one of %s",
+					task.ID,
+					param.Name,
+					strings.Join(param.allowedValues, ", "),
+				)
 		}
 	}
 

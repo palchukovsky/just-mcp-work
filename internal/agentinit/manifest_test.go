@@ -124,7 +124,11 @@ func TestApplyWritesManifestForEveryManagedSurfaceAndIsIdempotent(t *testing.T) 
 	}
 	_, afterSecond := readManagedManifest(t, dir)
 	if !bytes.Equal(afterSecond, manifestBytes) {
-		t.Fatalf("second apply changed manifest bytes:\nfirst: %s\nsecond: %s", manifestBytes, afterSecond)
+		t.Fatalf(
+			"second apply changed manifest bytes:\nfirst: %s\nsecond: %s",
+			manifestBytes,
+			afterSecond,
+		)
 	}
 }
 
@@ -1588,7 +1592,13 @@ func assertManifestSurfaces(
 	}
 	for index, expected := range want {
 		if got[index].Path != expected.path || got[index].Kind != expected.kind {
-			t.Fatalf("surface %d = %#v, want path %q kind %q", index, got[index], expected.path, expected.kind)
+			t.Fatalf(
+				"surface %d = %#v, want path %q kind %q",
+				index,
+				got[index],
+				expected.path,
+				expected.kind,
+			)
 		}
 	}
 }
@@ -3420,7 +3430,8 @@ func TestReadRecordedInstructionsTarget(t *testing.T) {
 		} {
 			root := t.TempDir()
 			writeTestFile(t, filepath.Join(root, manifestFile), content)
-			if target, found, err := ReadRecordedInstructionsTarget(root); err != nil || found || target != "" {
+			if target, found, err := ReadRecordedInstructionsTarget(root); err != nil ||
+				found || target != "" {
 				t.Fatalf("ReadRecordedInstructionsTarget() = %q, %t, %v", target, found, err)
 			}
 		}

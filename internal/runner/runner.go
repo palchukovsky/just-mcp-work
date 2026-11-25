@@ -209,7 +209,12 @@ type WriteScopeProvider interface {
 	TaskWriteScope(task Task) ([]string, error)
 	// BuildScopedCommand builds the task command for a launch that JMW wraps
 	// in a write boundary. ctx bounds discovery, not the returned command's lifetime.
-	BuildScopedCommand(ctx context.Context, projectDir string, task Task, args []string) (*exec.Cmd, error)
+	BuildScopedCommand(
+		ctx context.Context,
+		projectDir string,
+		task Task,
+		args []string,
+	) (*exec.Cmd, error)
 }
 
 // TaskInputValidator is an optional, side-effect-free authorization check run

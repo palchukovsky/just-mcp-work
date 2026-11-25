@@ -24,7 +24,8 @@ const (
 )
 
 func searchRunLogsDescription() string {
-	return "Search persisted run logs. Exactly one: literal query or RE2 regex. Case-sensitive; use regex " +
+	return "Search persisted run logs. Exactly one: literal query or RE2 regex. " +
+		"Case-sensitive; use regex " +
 		"(?i) to ignore case. No stream: stderr before stdout; max_matches shared. Match offset is " +
 		"line's first byte; send to get_run_logs. next_offset resumes; more_matches points to an " +
 		"unreturned match."
@@ -38,7 +39,7 @@ type searchRunLogsInput struct {
 	Stream       string  `json:"stream,omitempty" jsonschema:"stdout or stderr; default both"`
 	Offset       int64   `json:"offset,omitempty" jsonschema:"resume byte; requires stream"`
 	MaxMatches   *int    `json:"max_matches,omitempty" jsonschema:"total; default 20; max 200"`
-	ContextLines int     `json:"context_lines,omitempty" jsonschema:"before and after; default 0; max 5"`
+	ContextLines int     `json:"context_lines,omitempty" jsonschema:"before and after; default 0; max 5"` //nolint:lll // Struct tags preserve the MCP schema.
 }
 
 //nolint:govet // Field order follows the stable search response shape.

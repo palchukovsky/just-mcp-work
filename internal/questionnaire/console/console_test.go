@@ -321,7 +321,10 @@ func TestAskListReadsTypedValuesAndAsksAgainAfterARefusal(t *testing.T) {
 	if !slices.Equal(answers["dirs"], []string{"x", "y"}) {
 		t.Fatalf("answers = %v, want x and y", answers)
 	}
-	for _, refusal := range []string{"list at least one directory\n", `"bad" is not a directory` + "\n"} {
+	for _, refusal := range []string{
+		"list at least one directory\n",
+		`"bad" is not a directory` + "\n",
+	} {
 		if !strings.Contains(output, refusal) {
 			t.Fatalf("output = %q, want the refusal %q", output, refusal)
 		}

@@ -26,7 +26,8 @@ func ResolveRegistry(
 	if err != nil {
 		return nil, err //nolint:wrapcheck // The catalog error already names the registration.
 	}
-	return catalog.Resolve(selections) //nolint:wrapcheck // The resolve error already names the runner.
+	//nolint:wrapcheck // The resolve error already names the runner.
+	return catalog.Resolve(selections)
 }
 
 // StaticRegistration registers a runner under its own name and returns the

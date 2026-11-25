@@ -128,7 +128,11 @@ func TestArgvShellBlockPassesArgumentsVerbatim(t *testing.T) {
 		"nested",
 		root,
 	)
-	_, listed, err := server.listRuns(context.Background(), nil, listRunsInput{TaskID: "shell:command"})
+	_, listed, err := server.listRuns(
+		context.Background(),
+		nil,
+		listRunsInput{TaskID: "shell:command"},
+	)
 	if err != nil || len(listed.Runs) != 1 || !slices.Equal(listed.Runs[0].Args, fullArgv) {
 		t.Fatalf("listed argv = %#v, %v; want %#v", listed.Runs, err, fullArgv)
 	}

@@ -230,7 +230,12 @@ func jsonAppendMember(
 		return nil, fmt.Errorf("encode object key: %w", err)
 	}
 	insertion := "," + lead + string(encodedKey) + ": " + string(rendered)
-	return jsonReplace(data, jsonSpan{start: last.span.end, end: last.span.end}, []byte(insertion)), nil
+	return jsonReplace(
+			data,
+			jsonSpan{start: last.span.end, end: last.span.end},
+			[]byte(insertion),
+		),
+		nil
 }
 
 // jsonRewriteStringList rebuilds the string array at span: elements that drop
