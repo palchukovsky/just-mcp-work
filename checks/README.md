@@ -88,17 +88,19 @@ The others match at any depth on purpose: `**/*_test.go`, `**/vendor/**`,
 file needs at least one `ruleid:` case and one `ok:` case in its fixture.
 `semgrep-test` in `scripts/dev.py` runs `semgrep --test` and fails on a rule
 file without a fixture, a fixture without a rule file, a failing case, a rule
-missing either kind of case, or a subdirectory or non-`.yml` file where files
-are paired by stem. Fixtures are deliberate violations, so `.semgrepignore`
-keeps them out of the tree scan.
+missing either kind of case, a Go fixture without the MIT header, or a
+subdirectory or non-`.yml` file where files are paired by stem. Fixtures are
+deliberate violations, so `.semgrepignore` keeps them out of the tree scan.
+Semgrep errors from both runs use the same formatter.
 
 `semgrep --test` ignores `paths.include`, `paths.exclude` and
 `.semgrepignore`: the tests prove patterns, not path scope. What `semgrep-test`
 adds is a reach probe: for every rule with `paths.include` it scans the tree
-with that rule alone and fails when no file is scanned. An include-only rule
-over `*_test.go` reaches files only while a `.semgrepignore` file exists (see
-its header). Exclude filters are not proven by any test; the clean tree scan is
-their only check.
+with that rule alone and fails when no file is scanned. It skips rule files
+with configuration errors and rules already reported with engine errors.
+An include-only rule over `*_test.go` reaches files only while a
+`.semgrepignore` file exists (see its header). The clean tree scan provides the
+only check of exclude filters.
 
 ## Documented exceptions
 

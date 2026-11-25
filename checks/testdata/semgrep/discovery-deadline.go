@@ -1,3 +1,7 @@
+// Copyright (c) Eugene V. Palchukovsky
+// SPDX-License-Identifier: MIT
+// Please see https://github.com/palchukovsky/just-mcp-work for details.
+
 // Fixture for checks/semgrep/discovery-deadline.yml. It is parsed by Semgrep
 // and never compiled.
 
