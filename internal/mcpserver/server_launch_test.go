@@ -1581,7 +1581,7 @@ func TestLaunchCancelledDuringSpawn(t *testing.T) {
 			cmd.Dir = handle.WorktreeRoot()
 			cmd.Env = append(os.Environ(), "JMW_TEST_HELPER_PROCESS=sleep")
 			if failSpawn {
-				cmd.Path = filepath.Join(t.TempDir(), "missing-executable")
+				cmd.Dir = filepath.Join(t.TempDir(), "missing-directory")
 			}
 			var run *executor.Run
 			var startErr, manageErr error
