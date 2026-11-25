@@ -85,8 +85,12 @@ Safe exposes only the fixed `agent:codex`, `agent:claude`, `agent:grok`,
 `agent:antigravity` and `agent:cursor` tasks. The caller supplies the non-blank
 `prompt`, arbitrary text that becomes the launched agent's instructions. Codex,
 Claude and Cursor place it after literal `--`; Grok and Antigravity bind it to
-`--single=<prompt>` and `--print=<prompt>`. A flag-shaped prompt is accepted in
-every case. `model` is free-form, but may not have surrounding whitespace or
+`--single=<prompt>` and `--print=<prompt>`. `agent:cursor` rejects prompts with
+exactly one whitespace-delimited word, including flag-shaped text: cursor-agent
+may interpret it as one of its own subcommands even after `--`. Supply more than
+one word; accepted prompts remain unchanged in one argv element after `--`.
+Other agents accept single-word and flag-shaped prompts. `model` is free-form,
+but may not have surrounding whitespace or
 start with `-`; only `effort` is restricted to a fixed vocabulary, and
 `agent:cursor` takes no `effort`. The binary and flag skeleton are fixed, but
 this is not an isolation boundary: the launched agent inherits the operator's

@@ -208,14 +208,18 @@ nothing explains itself without a second call.
   `agent:cursor` launches Cursor Agent through the `cursor-agent` compatibility
   alias with `--print --output-format text --trust --force`, a required `prompt`,
   and an optional `model` rendered as `--model <model>`. Cursor has no effort parameter.
+  Cursor prompts must contain more than one whitespace-delimited word:
+  cursor-agent may interpret a single word as one of its own subcommands even
+  after `--`. JMW rejects single-word prompts, including flag-shaped text,
+  before starting a process; accepted prompts remain unchanged in one argv element.
   The trust flag acknowledges this checkout. The force flag enables file edits
   and command execution without confirmation while retaining configured deny
   rules. The fixed `safe` task surface does not sandbox the agent: unrestricted
   runs act with the operator's access, and scoped runs retain JMW's outer write
   boundary. JMW does not resolve Cursor through the ambiguous `agent` executable.
-  Codex, Claude, and Cursor place prompts after `--`; Grok and Antigravity bind
-  prompts
-  to `--single=<prompt>` and `--print=<prompt>`, preserving flag-shaped text.
+  Codex, Claude, and Cursor place accepted prompts after `--`; Grok and
+  Antigravity bind prompts to `--single=<prompt>` and `--print=<prompt>`,
+  preserving flag-shaped text.
   Tasks appear only for binaries found in `PATH`; listing never executes them.
   Agent runs have an empty `runner_version` because one runner covers several
   binaries. Other coding agents retain their configured tool permissions;

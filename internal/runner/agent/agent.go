@@ -446,6 +446,13 @@ func (r *Runner) commandArgs(task runner.Task, args []string) (taskSpec, []strin
 	if strings.TrimSpace(args[0]) == "" {
 		return taskSpec{}, nil, fmt.Errorf("task %q requires a non-empty prompt", task.ID)
 	}
+	if spec.ID == "cursor" && len(strings.Fields(args[0])) == 1 {
+		return taskSpec{}, nil, fmt.Errorf(
+			"task %q prompt may be interpreted by cursor-agent as one of its own subcommands; "+
+				"provide a prompt of more than one word",
+			task.ID,
+		)
+	}
 	for index, value := range args[1:] {
 		param := spec.Command.params[index+1]
 		if value != strings.TrimSpace(value) {
@@ -478,12 +485,11 @@ func (r *Runner) commandArgs(task runner.Task, args []string) (taskSpec, []strin
 	}
 
 	argv := slices.Clone(spec.Command.argv)
-	for index, param := range spec.Command.params[1:] {
-		argumentIndex := index + 1
-		if len(args) <= argumentIndex || args[argumentIndex] == "" {
+	for index, value := range args[1:] {
+		if value == "" {
 			continue
 		}
-		argv = append(argv, param.render(args[argumentIndex])...)
+		argv = append(argv, spec.Command.params[index+1].render(value)...)
 	}
 	argv = append(argv, spec.Command.params[0].render(args[0])...)
 	return spec, argv, nil
