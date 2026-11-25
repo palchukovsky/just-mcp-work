@@ -579,6 +579,8 @@ type plannedEdit struct {
 // Apply makes the current invocation authoritative for every workspace-local
 // surface owned by JMW. All paths and contents are planned before the first
 // write, so a malformed later target cannot leave an earlier one updated.
+// On a write failure, Apply returns the Result for edits already applied together
+// with the error. Those edits are not rolled back.
 func Apply(options Options) (Result, error) {
 	options, err := validateOptions(options)
 	if err != nil {
