@@ -28,11 +28,12 @@ The generic rules (`text-style.yml`, `isolation.yml`, `ascii-punctuation.yml`,
 can read across the whole tree (`.go`, `.py`, `.md`, `.yml`, `.json`,
 justfiles, `.gitignore`/`.gitattributes`), not only source files.
 `errors-go.yml`, `runner-defaults.yml`, `docker-test-fixtures.yml`,
-`mcp-run-output.yml` and `discovery-deadline.yml` are Go-specific by
-`languages: [go]`; `registry-built-outside-resolve`,
-`docker-test-project-fixture`, both `mcp-run-output.yml` rules and
-`discovery-without-deadline` also have include lists. Each rule's own
-`paths.exclude` is what narrows it, and every exclusion is documented in the
+`mcp-run-output.yml`, `discovery-deadline.yml` and `runner-locks.yml` are
+Go-specific by `languages: [go]`; `registry-built-outside-resolve`,
+`docker-test-project-fixture`, both `mcp-run-output.yml` rules,
+both `discovery-deadline.yml` rules and `runner-context-free-lock` also have
+include lists. Each rule's own `paths.exclude` is what narrows it, and every
+exclusion is documented in the
 rule file it appears in. Filters that name one repository location are
 anchored with a leading `/` (the `runnertest` exclude, the `internal/runner`,
 `internal/runner/docker`, `internal/mcpserver` and `internal/workspace`
@@ -75,11 +76,28 @@ The others match at any depth on purpose: `**/*_test.go`, `**/vendor/**`,
   registry and are not matched. A binding covers later calls in its block or
   nested blocks. One binding shared by two calls passes; a fresh deadline for
   each call, reassignment, shadowing, the deadline's value and expiry handling
-  through `runner.AttachCause` are not checked.
-- `runner-locks.yml` - no `sync.Mutex` or `sync.RWMutex` on runner paths:
-  waits must honour cancellation. Scoped to `/internal/runner/**` with tests
-  excluded; only the `sync.Mutex` field `DirCache.mutex` is exempt. Tested by
-  `runner-locks.go`.
+  through `runner.AttachCause` are not checked by `discovery-without-deadline`.
+  `discovery-context-reread` rejects `.Err()`, `.Done()` and `context.Cause(...)`
+  reads on a context bound by `runner.CallContext` earlier in the same block
+  or an enclosing block; use the expiry flag returned by `runner.AttachCause`.
+  Parent context checks stay allowed. Known limits: only short declarations
+  using the literal `runner.CallContext` name are bound; import/context aliases,
+  reassignment and shadowing are not tracked. Helper calls receiving the context
+  (such as `isExpired(callCtx)`), method values and other context methods
+  (including `.Deadline()`) are not inspected. This syntactic check does not
+  prove that `AttachCause` is called and its flag used.
+- `runner-locks.yml` - bans every `sync.Mutex` or `sync.RWMutex` token on
+  runner paths: waits must honour cancellation. Scoped to `/internal/runner/**`
+  with tests excluded; comments, tags and strings naming the token fail loudly.
+  The one audited `DirCache.mutex` line uses an exact `nosemgrep` suppression:
+  it guards only the entries map and is never held across a runner subprocess
+  or another caller's computation. A new suppression needs a short rationale
+  and review. Tested by `runner-locks.go`, including type assertions,
+  conversions, generic arguments, constraints and type switch cases.
+  Known limits: a lock type declared or aliased outside `internal/runner` and
+  used here under another name, a lock whose type is inferred from a call
+  (`mu := f()` returning `*sync.Mutex`), a renamed or dot import of `sync`,
+  and a comment between `sync.` and `Mutex`/`RWMutex`.
 
 ## Rule tests
 

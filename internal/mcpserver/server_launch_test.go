@@ -367,7 +367,7 @@ func TestLaunchHealthyScanExceedsCallDeadline(t *testing.T) {
 
 func (r *launchBlockingRunner) RunnerVersion(ctx context.Context) (string, error) {
 	if r.versionErr != nil {
-		return "", r.versionErr
+		return "discarded-test-version", r.versionErr
 	}
 	if r.version {
 		close(r.entered)

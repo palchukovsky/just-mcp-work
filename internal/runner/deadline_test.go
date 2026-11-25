@@ -104,16 +104,13 @@ func (ctx *observedContext) Err() error {
 }
 
 func TestAttachCauseBeforeExpiry(t *testing.T) {
-	ctx, cancel := CallContext(
-		context.Background(),
-		"runner call",
-		Deadline{Timeout: 100 * time.Millisecond},
-	)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
 	observed := &observedContext{Context: ctx}
 	err := errors.New("runner failed before expiry")
 	done, got := AttachCause(observed, err)
-	<-ctx.Done()
+	cause := errors.New("runner call expired")
+	cancel(cause)
 	if observed.observations != 1 {
 		t.Fatalf("context observations = %d, want 1", observed.observations)
 	}
@@ -123,5 +120,9 @@ func TestAttachCauseBeforeExpiry(t *testing.T) {
 	//nolint:errorlint // Identity proves the error agrees with the original observation.
 	if got != err {
 		t.Fatalf("attached cause = %v, want unchanged %v", got, err)
+	}
+	done, got = AttachCause(observed, err)
+	if !done || !errors.Is(got, cause) || !errors.Is(got, err) {
+		t.Fatalf("attached cause after cancellation = %t, %v, want cause and error", done, got)
 	}
 }
