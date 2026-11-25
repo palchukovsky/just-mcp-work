@@ -929,7 +929,11 @@ func TestComposeCacheCancelledWaiter(t *testing.T) {
 		t.Fatal("cancelled compose discovery waited for held cache entry")
 	}
 	if len(stub.calls) != 0 || cache.Valid {
-		t.Fatalf("cancelled wait ran listing or cached a result: calls=%v, valid=%v", stub.calls, cache.Valid)
+		t.Fatalf(
+			"cancelled wait ran listing or cached a result: calls=%v, valid=%v",
+			stub.calls,
+			cache.Valid,
+		)
 	}
 }
 

@@ -54,18 +54,22 @@ func TestAttachCause(t *testing.T) {
 		want    error
 		name    string
 		combine bool
+		done    bool
 	}{
-		{name: "own expiry nil", ctx: ctx, want: cause},
-		{name: "own expiry wrapped", ctx: ctx, err: wrapped, want: wrapped},
+		{name: "own expiry nil", ctx: ctx, want: cause, done: true},
+		{name: "own expiry wrapped", ctx: ctx, err: wrapped, want: wrapped, done: true},
 		{
-			name: "own expiry unwrapped", ctx: ctx, err: other, combine: true,
+			name: "own expiry unwrapped", ctx: ctx, err: other, combine: true, done: true,
 			want: fmt.Errorf("%w: %w", cause, other),
 		},
 		{name: "no expiry", ctx: active, err: other, want: other},
 		{name: "nil", ctx: context.Background()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := AttachCause(tc.ctx, tc.err)
+			done, got := AttachCause(tc.ctx, tc.err)
+			if done != tc.done {
+				t.Fatalf("context done = %t, want %t", done, tc.done)
+			}
 			if !tc.combine {
 				//nolint:errorlint // Identity proves the original error was returned unchanged.
 				if got != tc.want {
@@ -81,5 +85,43 @@ func TestAttachCause(t *testing.T) {
 				t.Fatalf("attached cause lost runner error: %v", got)
 			}
 		})
+	}
+}
+
+type observedContext struct {
+	context.Context
+	observations int
+}
+
+func (ctx *observedContext) Value(key any) any {
+	ctx.observations++
+	return ctx.Context.Value(key)
+}
+
+func (ctx *observedContext) Err() error {
+	ctx.observations++
+	return ctx.Context.Err() //nolint:wrapcheck // Preserve the observed context's exact error.
+}
+
+func TestAttachCauseBeforeExpiry(t *testing.T) {
+	ctx, cancel := CallContext(
+		context.Background(),
+		"runner call",
+		Deadline{Timeout: 100 * time.Millisecond},
+	)
+	defer cancel()
+	observed := &observedContext{Context: ctx}
+	err := errors.New("runner failed before expiry")
+	done, got := AttachCause(observed, err)
+	<-ctx.Done()
+	if observed.observations != 1 {
+		t.Fatalf("context observations = %d, want 1", observed.observations)
+	}
+	if done {
+		t.Fatal("completed call became expired after the observation")
+	}
+	//nolint:errorlint // Identity proves the error agrees with the original observation.
+	if got != err {
+		t.Fatalf("attached cause = %v, want unchanged %v", got, err)
 	}
 }

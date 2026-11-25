@@ -1277,14 +1277,14 @@ func (s *Server) startTaskRun(
 		)
 		defer cancelVersion()
 		runnerVersion, versionErr := versionProvider.RunnerVersion(versionCtx)
-		versionErr = runner.AttachCause(versionCtx, versionErr)
+		expired, versionErr := runner.AttachCause(versionCtx, versionErr)
 		if launchCtx.Err() != nil {
 			reason := fmt.Errorf("runner version for task %q: %w", task.ID, context.Cause(launchCtx))
 			return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
 		}
 		if versionErr == nil {
 			handle.Meta.RunnerVersion = runnerVersion
-		} else if errors.Is(versionCtx.Err(), context.DeadlineExceeded) {
+		} else if expired {
 			return nil, stats, receiptForHandle(handle, s.reject(handle, versionErr))
 		}
 	}
@@ -1316,7 +1316,7 @@ func (s *Server) startTaskRun(
 	} else {
 		cmd, err = candidate.BuildCommand(buildCtx, project.Dir, task, input.Arguments)
 	}
-	err = runner.AttachCause(buildCtx, err)
+	_, err = runner.AttachCause(buildCtx, err)
 	if launchCtx.Err() != nil {
 		reason := fmt.Errorf("rediscovery of task %q: %w", task.ID, context.Cause(launchCtx))
 		return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))

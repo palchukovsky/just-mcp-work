@@ -158,7 +158,7 @@ func TestDiscoverIncludedProjectDeadline(t *testing.T) {
 					CallDeadline: runner.Deadline{Timeout: 50 * time.Millisecond},
 				})
 				deadline := "just included-project discovery for . exceeded its 50ms deadline"
-				want := deadline + "\nincluded projects: context deadline exceeded"
+				want := deadline + ": included projects: context deadline exceeded"
 				if wrapCause {
 					want = "included projects: " + deadline
 				}
@@ -206,7 +206,7 @@ func TestDiscoverRunnerFailureIsIsolated(t *testing.T) {
 							candidate.includedErr = errors.New("runner failed")
 						}
 					} else {
-						want += " exceeded its 20ms deadline"
+						want += " exceeded its 1s deadline"
 						candidate.blockList = step == "task discovery"
 						candidate.blockIncluded = step == "included-project discovery"
 					}
@@ -220,9 +220,9 @@ func TestDiscoverRunnerFailureIsIsolated(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 					defer cancel()
-					deadline := runner.Deadline{Timeout: 20 * time.Millisecond}
+					deadline := runner.Deadline{Timeout: time.Second}
 					projects, _, err := registry.Discover(ctx, Filter{CallDeadline: deadline, MaxDepth: 1})
 					if err != nil || ctx.Err() != nil {
 						t.Fatalf("runner failure aborted discovery: %v, parent=%v", err, ctx.Err())

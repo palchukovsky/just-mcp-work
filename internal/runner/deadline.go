@@ -34,16 +34,17 @@ func CallContext(
 	return context.WithTimeoutCause(ctx, d.Timeout, deadline)
 }
 
-// AttachCause returns the context's cause for a nil err, including late success,
-// or wraps err with the cause unless err already wraps it. With no cause it
-// returns err unchanged. Callers handle parent cancellation before relying on it.
-func AttachCause(ctx context.Context, err error) error {
+// AttachCause reads context.Cause once and returns whether that observation found
+// a cause. It returns the cause for a nil err, including late success, or wraps err
+// with the cause unless err already wraps it. With no cause it returns err unchanged.
+// Callers handle parent cancellation before using the returned flag.
+func AttachCause(ctx context.Context, err error) (bool, error) {
 	cause := context.Cause(ctx)
 	if err == nil {
-		return cause //nolint:wrapcheck // The cause already names the step and its deadline.
+		return cause != nil, cause //nolint:wrapcheck // The cause already names the step and deadline.
 	}
 	if cause != nil && !errors.Is(err, cause) {
-		return fmt.Errorf("%w: %w", cause, err)
+		return true, fmt.Errorf("%w: %w", cause, err)
 	}
-	return err
+	return cause != nil, err
 }

@@ -626,10 +626,9 @@ same task with any arguments. Both report `runs`, `measured_runs`, `last`,
 - `stop_run` works only for runs this server process started. A run owned by
   another process reports its `owner_pid` and is left alone. It also stops a
   run still launching, which ends `cancelled`. After cancelling a launch,
-  `stop_run` waits at most twice the configured shutdown grace period plus one
-  second (the shutdown budget), or until the request is cancelled. If the launch
-  does not resolve in that budget, it returns a tool error naming the run and
-  the bound:
+  `stop_run` waits at most 5 seconds, or until the request is cancelled. If the
+  launch does not resolve in that budget, it returns a tool error naming the run
+  and the bound:
   `launch of run "<id>" did not stop within <duration>
   after stop_run cancelled it`.
 - When the client sends a progress token, a synchronous run emits progress
@@ -922,8 +921,10 @@ preflight refuses and names the files and the widened selection.
   wider `path` or `max_depth` when the project is absent from the list.
 - `<runner> task discovery for <path> exceeded its 30s deadline` - the named
   runner's task discovery hung on that project. Check its task file or the
-  service it waits on. The call error may embed the deadline in the runner's
-  own error (see the deadline rule above).
+  service it waits on. The expiry is recorded in the project's `errors` under
+  that runner's name, and its tasks in that project are discarded. A launch is
+  refused with `spawn_error` and
+  `unknown task_id ...; <runner> discovery error: ...`.
 - `<runner> included-project discovery for <path> exceeded its 30s deadline` -
   the named runner's included-project discovery hung on that project. Check
   its task file or the service it waits on. The deadline bounds that call,
@@ -949,7 +950,8 @@ preflight refuses and names the files and the widened selection.
 - An empty task list with a project warning - the build tool is missing on this
   host. Nothing in the checkout is broken.
 - `status: error` on a project - read `errors`. Under a runner name a task file
-  could not be parsed and the other runners still work; under `worktree` the
+  could not be parsed, or that runner's discovery call failed or expired; the
+  other runners still work. Under `worktree` the
   Git worktree metadata could not be classified and every runner is fine, only
   the `worktree.main_checkout` annotation is missing.
 - `names and query must not be combined` - two exclusive task selectors in one

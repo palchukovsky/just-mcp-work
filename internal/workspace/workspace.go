@@ -322,12 +322,11 @@ func (r *Registry) markIncluded(
 			deadline,
 		)
 		dirs, err := provider.IncludedProjectDirs(callCtx, project.Dir)
-		err = runner.AttachCause(callCtx, err)
+		expired, err := runner.AttachCause(callCtx, err)
 		if ctx.Err() != nil {
 			cancelCall()
 			return fmt.Errorf("find included projects for %s: %w", project.RelPath, ctx.Err())
 		}
-		expired := errors.Is(callCtx.Err(), context.DeadlineExceeded)
 		cancelCall()
 		if err != nil {
 			if expired {
@@ -520,7 +519,7 @@ func (r *Registry) inspect(
 			deadline,
 		)
 		tasks, listErr := candidate.ListTasks(callCtx, dir)
-		listErr = runner.AttachCause(callCtx, listErr)
+		expired, listErr := runner.AttachCause(callCtx, listErr)
 		if ctx.Err() != nil {
 			cancelCall()
 			return Project{}, false, fmt.Errorf(
@@ -530,7 +529,7 @@ func (r *Registry) inspect(
 				ctx.Err(),
 			)
 		}
-		if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+		if expired {
 			tasks = nil
 		}
 		cancelCall()
