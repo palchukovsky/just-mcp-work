@@ -276,7 +276,10 @@ func (*rejectingVersionRunner) Detect(projectDir string) (bool, error) {
 	return err == nil, nil
 }
 
-func (*rejectingVersionRunner) ListTasks(context.Context, string) ([]runner.Task, error) {
+func (*rejectingVersionRunner) ListTasks(ctx context.Context, _ string) ([]runner.Task, error) {
+	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
+		return nil, err
+	}
 	return []runner.Task{{ID: "rejecting:fixed", Runner: "rejecting", Name: "fixed"}}, nil
 }
 
@@ -286,16 +289,22 @@ func (r *rejectingVersionRunner) ValidateTaskInput(runner.Task, []string) error 
 }
 
 func (r *rejectingVersionRunner) BuildCommand(
-	context.Context,
-	string,
-	runner.Task,
-	[]string,
+	ctx context.Context,
+	_ string,
+	_ runner.Task,
+	_ []string,
 ) (*exec.Cmd, error) {
+	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
+		return nil, err
+	}
 	r.buildCalls++
 	return nil, errors.New("unexpected command construction")
 }
 
-func (r *rejectingVersionRunner) RunnerVersion(context.Context) (string, error) {
+func (r *rejectingVersionRunner) RunnerVersion(ctx context.Context) (string, error) {
+	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
+		return "", err
+	}
 	r.versionCalls++
 	return "unexpected", nil
 }

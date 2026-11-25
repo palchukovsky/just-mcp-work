@@ -2977,11 +2977,17 @@ type issueRunner struct {
 
 func (candidate issueRunner) Name() string { return candidate.name }
 
-func (candidate issueRunner) ListTasks(context.Context, string) ([]runner.Task, error) {
+func (candidate issueRunner) ListTasks(ctx context.Context, _ string) ([]runner.Task, error) {
+	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
+		return nil, err
+	}
 	return nil, fmt.Errorf("%s runner failed", candidate.name)
 }
 
-func (unavailableToolRunner) ListTasks(context.Context, string) ([]runner.Task, error) {
+func (unavailableToolRunner) ListTasks(ctx context.Context, _ string) ([]runner.Task, error) {
+	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
+		return nil, err
+	}
 	return nil, fmt.Errorf("find the fake binary: %w", runner.ErrToolUnavailable)
 }
 
@@ -2994,11 +3000,30 @@ func (handlerRunner) Detect(projectDir string) (bool, error) {
 	return err == nil, nil
 }
 
-func (handlerRunner) ListTasks(context.Context, string) ([]runner.Task, error) {
+func (candidate handlerRunner) ListTasks(ctx context.Context, _ string) ([]runner.Task, error) {
+	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
+		return nil, err
+	}
+	return candidate.listTasks()
+}
+
+func (handlerRunner) listTasks() ([]runner.Task, error) {
 	return []runner.Task{{ID: "fake:echo", Runner: "fake", Name: "echo"}}, nil
 }
 
-func (handlerRunner) BuildCommand(
+func (candidate handlerRunner) BuildCommand(
+	ctx context.Context,
+	projectDir string,
+	task runner.Task,
+	args []string,
+) (*exec.Cmd, error) {
+	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
+		return nil, err
+	}
+	return candidate.buildCommand(ctx, projectDir, task, args)
+}
+
+func (handlerRunner) buildCommand(
 	ctx context.Context,
 	projectDir string,
 	task runner.Task,
@@ -3036,8 +3061,11 @@ func (candidate *scopedCommandTrackingRunner) BuildCommand(
 	task runner.Task,
 	args []string,
 ) (*exec.Cmd, error) {
+	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
+		return nil, err
+	}
 	candidate.buildCalls++
-	return candidate.handlerRunner.BuildCommand(ctx, projectDir, task, args)
+	return candidate.buildCommand(ctx, projectDir, task, args)
 }
 
 func (candidate *scopedCommandTrackingRunner) BuildScopedCommand(
@@ -3046,9 +3074,12 @@ func (candidate *scopedCommandTrackingRunner) BuildScopedCommand(
 	task runner.Task,
 	args []string,
 ) (*exec.Cmd, error) {
+	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
+		return nil, err
+	}
 	candidate.scopedBuildCalls++
 	if candidate.marker == "" {
-		return candidate.handlerRunner.BuildCommand(ctx, projectDir, task, args)
+		return candidate.buildCommand(ctx, projectDir, task, args)
 	}
 	// #nosec G204 -- the executable and arguments are fixed; marker is an isolated test-owned path.
 	cmd := exec.CommandContext(

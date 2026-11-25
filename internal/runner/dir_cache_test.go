@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -76,27 +77,30 @@ func TestDirCacheLockDeadlineCause(t *testing.T) {
 }
 
 func TestDirCacheLockAlreadyCancelled(t *testing.T) {
-	var cache DirCache[string]
-	entry := cache.Entry(t.TempDir())
-	cause := errors.New("step already cancelled")
-	ctx, cancel := context.WithCancelCause(t.Context())
-	cancel(cause)
-	// Exercise both ready select cases: cancellation must also win after admission.
-	for range 128 {
-		if err := entry.Lock(ctx); !errors.Is(err, cause) {
-			if err == nil {
-				entry.Unlock()
+	root := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		var cache DirCache[string]
+		entry := cache.Entry(root)
+		cause := errors.New("step already cancelled")
+		ctx, cancel := context.WithCancelCause(t.Context())
+		cancel(cause)
+		// Exercise both ready select cases: cancellation must also win after admission.
+		for range 128 {
+			if err := entry.Lock(ctx); !errors.Is(err, cause) {
+				if err == nil {
+					entry.Unlock()
+				}
+				t.Fatalf("cancelled free-entry lock = %v, want %v", err, cause)
 			}
-			t.Fatalf("cancelled free-entry lock = %v, want %v", err, cause)
+			live, stop := context.WithTimeout(t.Context(), 500*time.Millisecond)
+			err := entry.Lock(live)
+			stop()
+			if err != nil {
+				t.Fatalf("cancelled lock left entry occupied: %v", err)
+			}
+			entry.Unlock()
 		}
-		live, stop := context.WithTimeout(t.Context(), 500*time.Millisecond)
-		err := entry.Lock(live)
-		stop()
-		if err != nil {
-			t.Fatalf("cancelled lock left entry occupied: %v", err)
-		}
-		entry.Unlock()
-	}
+	})
 }
 
 func TestDirCacheLockSerializesComputation(t *testing.T) {
