@@ -6,7 +6,10 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -139,6 +142,95 @@ func TestRunToolsTaskTimeoutExecution(t *testing.T) {
 					}
 				})
 			})
+		}
+	}
+}
+
+func TestTaskTimeoutRunPhase(t *testing.T) {
+	t.Parallel()
+	for _, tool := range []string{"run_task", "start_task"} {
+		for _, tc := range []struct {
+			override  *int64
+			name      string
+			serverMS  int64
+			unlimited bool
+			sync      bool
+		}{
+			{name: "inherit", serverMS: 2000},
+			{name: "shorten", serverMS: 10000, override: new(int64(2000))},
+			{name: "enable", unlimited: true, override: new(int64(2000))},
+			{name: "synchronous", serverMS: 10000, override: new(int64(2000)), sync: true},
+		} {
+			if tc.sync && tool != "run_task" {
+				continue
+			}
+			t.Run(tool+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				marker := filepath.Join(t.TempDir(), "started")
+				server := newTaskTimeoutTestServer(t, taskTimeoutRunner{marker: marker})
+				server.config.Timeout = time.Duration(tc.serverMS) * time.Millisecond
+				server.config.TimeoutUnlimited = tc.unlimited
+				withMCPClientSession(t, server, func(session *mcp.ClientSession) {
+					ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+					defer cancel()
+					args := taskTimeoutArguments(tool)
+					if tc.override != nil {
+						args["task_timeout_ms"] = *tc.override
+					}
+					if tc.sync {
+						args["max_wait_ms"] = -1
+					}
+					finished := make(chan struct {
+						result *mcp.CallToolResult
+						err    error
+					}, 1)
+					go func() {
+						result, err := session.CallTool(ctx, &mcp.CallToolParams{
+							Name: tool, Arguments: args,
+						})
+						finished <- struct {
+							result *mcp.CallToolResult
+							err    error
+						}{result: result, err: err}
+					}()
+					waitForTaskTimeoutStart(ctx, t, marker)
+					response := <-finished
+					receipt := requireToolOutput(t, tool, response.result, response.err)
+					if !tc.sync {
+						receipt = callToolOutput(t, session, "wait_run", map[string]any{
+							"run_id":      taskTimeoutRunID(t, receipt),
+							"max_wait_ms": 5000,
+						})
+					}
+					if receipt["status"] != string(runstore.StatusTimeout) {
+						t.Fatalf("started task status = %v, want timeout", receipt["status"])
+					}
+					if message, ok := receipt["message"].(string); !ok ||
+						!strings.Contains(message, "task_timeout_ms") {
+						t.Fatalf("run-phase timeout diagnostic = %v", receipt["message"])
+					}
+				})
+			})
+		}
+	}
+}
+
+func waitForTaskTimeoutStart(ctx context.Context, t *testing.T, marker string) {
+	t.Helper()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		data, err := os.ReadFile(marker)
+		if err == nil && strings.TrimSpace(string(data)) == "started" {
+			return
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatal("child did not print its start marker")
 		}
 	}
 }
@@ -281,9 +373,12 @@ func newLaunchDiscoveryTimeoutTestServer(t *testing.T) *Server {
 	})
 }
 
-func newTaskTimeoutTestServer(t *testing.T) *Server {
+func newTaskTimeoutTestServer(t *testing.T, candidates ...runner.Runner) *Server {
 	t.Helper()
-	server := newRunnerTestServer(t, t.TempDir(), taskTimeoutRunner{})
+	if len(candidates) == 0 {
+		candidates = []runner.Runner{taskTimeoutRunner{}}
+	}
+	server := newRunnerTestServer(t, t.TempDir(), candidates...)
 	server.config.Grace = 5 * time.Millisecond
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -296,7 +391,10 @@ func newTaskTimeoutTestServer(t *testing.T) *Server {
 	return server
 }
 
-type taskTimeoutRunner struct{ handlerRunner }
+type taskTimeoutRunner struct {
+	handlerRunner
+	marker string
+}
 
 func (candidate taskTimeoutRunner) BuildCommand(
 	ctx context.Context,
@@ -306,6 +404,9 @@ func (candidate taskTimeoutRunner) BuildCommand(
 ) (*exec.Cmd, error) {
 	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
 		return nil, err
+	}
+	if candidate.marker != "" {
+		return shellCommand(projectDir, shellMarkerCommand(candidate.marker))
 	}
 	cmd, err := candidate.buildCommand(ctx, projectDir, task, args)
 	if err != nil {
