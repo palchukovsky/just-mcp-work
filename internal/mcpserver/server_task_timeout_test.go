@@ -301,6 +301,9 @@ func (candidate taskTimeoutRunner) BuildCommand(
 	task runner.Task,
 	args []string,
 ) (*exec.Cmd, error) {
+	if err := checkFakeLaunchBudget(ctx); err != nil {
+		return nil, err
+	}
 	cmd, err := candidate.handlerRunner.BuildCommand(ctx, projectDir, task, args)
 	if err != nil {
 		return nil, err

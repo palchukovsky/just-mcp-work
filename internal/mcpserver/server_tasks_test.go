@@ -60,7 +60,10 @@ const longTaskDescription = "Run the release gate: formatting, dependency metada
 // as four ASCII bytes per token. The fixture contains only ASCII payloads.
 const maxListTasksResponseBytes = 100_000
 
-func (catalog catalogRunner) ListTasks(context.Context, string) ([]runner.Task, error) {
+func (catalog catalogRunner) ListTasks(ctx context.Context, _ string) ([]runner.Task, error) {
+	if err := checkFakeLaunchBudget(ctx); err != nil {
+		return nil, err
+	}
 	tasks := []runner.Task{
 		{Name: "build", Description: "Build every package in the module."},
 		{Name: "check-debug", Description: "Run the debug gate."},
@@ -145,6 +148,9 @@ func (catalog catalogRunner) BuildCommand(
 	_ runner.Task,
 	arguments []string,
 ) (*exec.Cmd, error) {
+	if err := checkFakeLaunchBudget(ctx); err != nil {
+		return nil, err
+	}
 	if catalog.runRecorder != nil {
 		catalog.runRecorder.buildCalls++
 		catalog.runRecorder.builtArguments = slices.Clone(arguments)

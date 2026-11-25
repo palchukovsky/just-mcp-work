@@ -2956,19 +2956,25 @@ type issueRunner struct {
 
 func (candidate issueRunner) Name() string { return candidate.name }
 
-func (candidate issueRunner) ListTasks(context.Context, string) ([]runner.Task, error) {
+func (candidate issueRunner) ListTasks(ctx context.Context, _ string) ([]runner.Task, error) {
+	if err := checkFakeLaunchBudget(ctx); err != nil {
+		return nil, err
+	}
 	return nil, fmt.Errorf("%s runner failed", candidate.name)
 }
 
-func (unavailableToolRunner) ListTasks(context.Context, string) ([]runner.Task, error) {
+func (unavailableToolRunner) ListTasks(ctx context.Context, _ string) ([]runner.Task, error) {
+	if err := checkFakeLaunchBudget(ctx); err != nil {
+		return nil, err
+	}
 	return nil, fmt.Errorf("find the fake binary: %w", runner.ErrToolUnavailable)
 }
 
 type handlerRunner struct{}
 
 func checkFakeLaunchBudget(ctx context.Context) error {
-	// go doc testing/synctest (Go 1.27.4): bubbles start in 2000; no test here sleeps a year.
-	if time.Now().Year() == 2000 {
+	// go doc testing/synctest (Go 1.27.4): bubbles start in 2000 UTC; none here sleeps a year.
+	if time.Now().UTC().Year() == 2000 {
 		return nil
 	}
 	deadline, ok := ctx.Deadline()
@@ -3053,6 +3059,9 @@ func (candidate *scopedCommandTrackingRunner) BuildCommand(
 	task runner.Task,
 	args []string,
 ) (*exec.Cmd, error) {
+	if err := checkFakeLaunchBudget(ctx); err != nil {
+		return nil, err
+	}
 	candidate.buildCalls++
 	return candidate.handlerRunner.BuildCommand(ctx, projectDir, task, args)
 }
