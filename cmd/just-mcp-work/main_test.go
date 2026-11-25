@@ -25,6 +25,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/palchukovsky/just-mcp-work/internal/agentinit"
+	"github.com/palchukovsky/just-mcp-work/internal/mcptest"
 	"github.com/palchukovsky/just-mcp-work/internal/policy"
 	"github.com/palchukovsky/just-mcp-work/internal/questionnaire"
 	"github.com/palchukovsky/just-mcp-work/internal/questionnaire/console"
@@ -888,9 +889,11 @@ func startServeMCP(
 		&mcp.Implementation{Name: "test-client", Version: "v1"},
 		nil,
 	)
+	var recorded mcptest.StdoutRecorder
+	reader := recorded.Reader(stdout)
 	session, err := client.Connect(
 		ctx,
-		&mcp.IOTransport{Reader: stdout, Writer: stdin},
+		&mcp.IOTransport{Reader: reader, Writer: stdin},
 		nil,
 	)
 	if err != nil {
@@ -907,7 +910,7 @@ func startServeMCP(
 				t.Fatal(err)
 			}
 		}
-		err := command.Wait()
+		err := recorded.Wait(t, session, command)
 		return stderr.String(), err
 	}
 	return ctx, session, finish

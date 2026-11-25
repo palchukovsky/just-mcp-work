@@ -27,6 +27,11 @@ SEMGREP_FIXTURES = ROOT / "checks" / "testdata" / "semgrep"
 # The comment prefixes and the optional single space are the ones `semgrep
 # --test` itself accepts; todoruleid and todook never match.
 SEMGREP_ANNOTATION = re.compile(r"(?:#|//|<!--|\(\*) ?(ruleid|ok):(.*)")
+GO_MIT_HEADER = (
+    "// Copyright (c) Eugene V. Palchukovsky\n"
+    "// SPDX-License-Identifier: MIT\n"
+    "// Please see https://github.com/palchukovsky/just-mcp-work for details.\n"
+)
 TARGETS = [
     ("linux", "amd64"),
     ("linux", "arm64"),
@@ -69,12 +74,7 @@ def semgrep_scan(args: argparse.Namespace) -> None:
     )
     if not isinstance(report, dict):
         raise SystemExit(f"semgrep-scan: expected a JSON object, got {report!r}")
-    problems: list[str] = []
-    errors = report.get("errors")
-    if isinstance(errors, list):
-        problems.extend(format_semgrep_error(error) for error in errors)
-    else:
-        problems.append(f"semgrep-scan: expected an errors list, got {errors!r}")
+    problems = format_semgrep_errors(report.get("errors"))
     results = report.get("results")
     if isinstance(results, list):
         for result in results:
@@ -120,45 +120,149 @@ def semgrep_test(args: argparse.Namespace) -> None:
             problems.append(f"{path.relative_to(ROOT)}: subdirectories are not paired")
         else:
             fixtures.setdefault(path.stem, []).append(path)
+            if path.suffix == ".go":
+                with path.open(encoding="utf-8") as fixture:
+                    if fixture.read(len(GO_MIT_HEADER)) != GO_MIT_HEADER:
+                        problems.append(f"{path.relative_to(ROOT)}: missing MIT header")
     for stem, paths in fixtures.items():
         if stem not in rule_files:
             problems.append(f"{paths[0].relative_to(ROOT)}: no rule file {stem}.yml")
         if len(paths) > 1:
             problems.append(f"fixture stem {stem}: more than one fixture: {paths}")
 
-    # Exit 1 means failing checks, which the JSON reports per rule.
-    report = semgrep_json(
-        args.semgrep,
-        (0, 1),
-        "--test",
-        "--config",
-        str(SEMGREP_RULES),
-        str(SEMGREP_FIXTURES),
-    )
-    for config in report["config_missing_tests"]:
-        problems.append(f"{config}: rule file has no fixture")
-    for config in report["config_with_errors"]:
-        problems.append(f"{config}: rule file has errors")
-    for config, result in report["results"].items():
+    rules_by_file = {}
+    invalid_configs: set[Path] = set()
+    for stem, path in rule_files.items():
+        try:
+            content = path.read_text(encoding="utf-8")
+            yaml = YAML(typ="safe")
+            try:
+                document = yaml.load(content)
+            except Exception as error:
+                # YAML constructors can raise errors outside the parser's hierarchy.
+                raise ValueError(f"{type(error).__name__}: {error}") from error
+            if not isinstance(document, dict):
+                raise ValueError("expected a mapping document")
+            if "rules" not in document:
+                raise ValueError("missing rules list")
+            rules = document["rules"]
+            if not isinstance(rules, list):
+                raise ValueError("rules must be a list")
+            for index, rule in enumerate(rules):
+                if not isinstance(rule, dict):
+                    raise ValueError(f"rules[{index}] must be a mapping")
+                if "id" not in rule or not isinstance(rule["id"], str):
+                    raise ValueError(f"rules[{index}] must have a string id")
+                if "paths" in rule and not isinstance(rule["paths"], dict):
+                    raise ValueError(f"rules[{index}].paths must be a mapping")
+            rules_by_file[stem] = rules
+        except ValueError as error:
+            invalid_configs.add(path.resolve())
+            config_file = str(path.relative_to(ROOT))
+            errors = semgrep_config_errors(args.semgrep, config_file)
+            if errors:
+                problems.extend(f"{config_file}: {error}" for error in errors)
+            else:
+                cause = " ".join(str(error).splitlines())
+                problems.append(f"{config_file}: {cause}")
+            if stem not in fixtures:
+                problems.append(f"{config_file}: rule file has no fixture")
+
+    # Keep invalid files out of test mode so other checks still finish.
+    configs = [(SEMGREP_RULES, SEMGREP_FIXTURES)]
+    if invalid_configs:
+        configs = []
+        for stem, path in rule_files.items():
+            if path.resolve() in invalid_configs:
+                continue
+            if stem not in fixtures:
+                problems.append(f"{path.relative_to(ROOT)}: rule file has no fixture")
+            elif len(fixtures[stem]) == 1:
+                configs.append((path, fixtures[stem][0]))
+            else:
+                problems.append(
+                    f"{path.relative_to(ROOT)}: not tested: more than one fixture"
+                )
+    report = {"config_missing_tests": [], "config_with_errors": [], "results": {}}
+    for config, target in configs:
+        # Exit 1 means failing checks, which the JSON reports per rule.
+        try:
+            tested = semgrep_json(
+                args.semgrep,
+                (0, 1),
+                "--test",
+                "--config",
+                str(config.relative_to(ROOT)),
+                str(target),
+            )
+        except SystemExit as error:
+            problems.append(str(error))
+            continue
+        report["config_missing_tests"].extend(tested["config_missing_tests"])
+        report["config_with_errors"].extend(tested["config_with_errors"])
+        report["results"].update(tested["results"])
+    for config_file in report["config_missing_tests"]:
+        problems.append(f"{config_file}: rule file has no fixture")
+    for entry in report["config_with_errors"]:
+        config_file = entry["filename"]
+        invalid_configs.add((ROOT / config_file).resolve())
+        problem = f"{config_file}: rule file has errors"
+        errors = semgrep_config_errors(args.semgrep, config_file)
+        if errors:
+            problems.append(problem)
+            problems.extend(f"{config_file}: {error}" for error in errors)
+        else:
+            traceback = entry.get("error")
+            if not isinstance(traceback, str):
+                traceback = f"Semgrep error: unexpected entry {traceback!r}"
+            problems.append(
+                f"{problem}; the rescan reproduced none; semgrep --test said:\n"
+                f"{traceback}"
+            )
+    engine_error_rules: set[tuple[Path, str]] = set()
+    for config_file, result in report["results"].items():
+        config_path = (ROOT / config_file).resolve()
+        reported_errors: set[str] = set()
         for rule_id, check in result["checks"].items():
-            if check["passed"] and not check["errors"]:
+            errors = check["errors"]
+            if not isinstance(errors, list):
+                problems.extend(
+                    f"{config_file}: rule {rule_id}: {error}"
+                    for error in format_semgrep_errors(errors)
+                )
+                engine_error_rules.add((config_path, rule_id))
+                continue
+            # Semgrep copies the config's errors into every check's result.
+            for error in errors:
+                error_id = error.get("rule_id") if isinstance(error, dict) else None
+                if isinstance(error_id, str) and error_id:
+                    engine_error_rules.add((config_path, error_id))
+                problem = f"{config_file}: {format_semgrep_error(error)}"
+                if problem not in reported_errors:
+                    problems.append(problem)
+                    reported_errors.add(problem)
+            if check["passed"] or (config_path, rule_id) in engine_error_rules:
                 continue
             lines = {
-                Path(fixture).name: lines for fixture, lines in check["matches"].items()
+                Path(fixture).name: match for fixture, match in check["matches"].items()
             }
-            problems.append(
-                f"{config}: rule {rule_id} failed its fixture: "
-                f"{lines} errors={check['errors']}"
-            )
+            if not errors or any(
+                match["expected_lines"] != match["reported_lines"]
+                for match in lines.values()
+            ):
+                problems.append(
+                    f"{config_file}: rule {rule_id} failed its fixture: {lines}"
+                )
 
     rules_by_file = {
-        stem: YAML(typ="safe").load(path.read_text(encoding="utf-8"))["rules"]
-        for stem, path in rule_files.items()
+        stem: rules
+        for stem, rules in rules_by_file.items()
+        if rule_files[stem].resolve() not in invalid_configs
     }
-    for stem, rule_file in rule_files.items():
+    for stem, rules in rules_by_file.items():
         if stem not in fixtures:
             continue
-        rules = rules_by_file[stem]
+        rule_file = rule_files[stem]
         annotated: dict[str, set[str]] = {"ruleid": set(), "ok": set()}
         for fixture in fixtures[stem]:
             for line in fixture.read_text(encoding="utf-8").splitlines():
@@ -177,29 +281,58 @@ def semgrep_test(args: argparse.Namespace) -> None:
                     )
 
     # semgrep --test ignores paths.include and .semgrepignore, so the reach of
-    # every rule with an include is proven by a real scan of the tree with that
-    # rule alone: it must scan at least one file.
+    # each include rule without engine errors is checked by a real scan of
+    # the tree with that rule alone.
     with tempfile.TemporaryDirectory(prefix="semgrep-reach-") as temporary:
         for stem, rules in rules_by_file.items():
             rule_file = rule_files[stem]
+            rule_path = rule_file.resolve()
             for rule in rules:
                 if "include" not in rule.get("paths", {}):
                     continue
+                rule_id = rule["id"]
+                if (rule_path, rule_id) in engine_error_rules:
+                    continue
+                prefix = f"{rule_file.relative_to(ROOT)}: rule {rule_id}"
                 config = Path(temporary) / "rule.yml"
-                # JSON is valid YAML, so a rule file holding one rule needs no dumper.
-                config.write_text(json.dumps({"rules": [rule]}), encoding="utf-8")
-                scan = semgrep_json(args.semgrep, (0,), "--config", str(config), ".")
-                for error in scan["errors"]:
-                    problems.append(f"rule {rule['id']}: scan error: {error}")
+                with config.open("w", encoding="utf-8") as probe:
+                    YAML(typ="safe").dump({"rules": [rule]}, probe)
+                try:
+                    scan = semgrep_json(
+                        args.semgrep, (0,), "--config", str(config), "."
+                    )
+                except SystemExit as error:
+                    problems.append(f"{prefix}: {error}")
+                    continue
+                problems.extend(
+                    f"{prefix}: {error}"
+                    for error in format_semgrep_errors(scan.get("errors"))
+                )
                 if not scan["paths"]["scanned"]:
                     problems.append(
-                        f"{rule_file.relative_to(ROOT)}: rule {rule['id']} scans no "
-                        "file; check its paths.include (an include-only rule over "
+                        f"{prefix} scans no file; check its paths.include "
+                        "(an include-only rule over "
                         "*_test.go also needs .semgrepignore to exist)"
                     )
 
     if problems:
         raise SystemExit("\n".join(problems))
+
+
+def semgrep_config_errors(semgrep: str, config_file: str) -> list[str]:
+    try:
+        scan = semgrep_json(
+            semgrep, (0,), "--config", config_file, "--timeout", "0", "."
+        )
+    except SystemExit as error:
+        return [" ".join(str(error).splitlines())]
+    return format_semgrep_errors(scan.get("errors"))
+
+
+def format_semgrep_errors(errors: object) -> list[str]:
+    if not isinstance(errors, list):
+        return [f"Semgrep: expected an errors list, got {errors!r}"]
+    return [format_semgrep_error(error) for error in errors]
 
 
 def format_semgrep_error(error: object) -> str:
@@ -209,22 +342,19 @@ def format_semgrep_error(error: object) -> str:
 
     kind = error.get("type")
     positions = error.get("spans", [])
-    position_file = "file"
     if isinstance(kind, list) and kind:
-        if kind[0] == "PartialParsing":
-            if len(kind) != 2:
-                return unexpected
-            positions = kind[1]
-            position_file = "path"
         kind = kind[0]
 
     level = error.get("level")
     if not isinstance(kind, str) or not isinstance(level, str):
         return unexpected
-    path, rule, message = (error.get(key) for key in ("path", "rule_id", "message"))
+    path, rule, message, long_msg, short_msg = (
+        error.get(key)
+        for key in ("path", "rule_id", "message", "long_msg", "short_msg")
+    )
     if any(
         value is not None and not isinstance(value, str)
-        for value in (path, rule, message)
+        for value in (path, rule, message, long_msg, short_msg)
     ):
         return unexpected
     if not isinstance(positions, list):
@@ -233,7 +363,7 @@ def format_semgrep_error(error: object) -> str:
     locations = []
     for position in positions:
         try:
-            file = position[position_file]
+            file = position["file"]
             start = position["start"]["line"]
             end = position["end"]["line"]
         except (KeyError, TypeError):
@@ -247,8 +377,9 @@ def format_semgrep_error(error: object) -> str:
     if rule:
         locations.append(f"rule {rule}")
     parts = [f"Semgrep {level}: {kind}", *dict.fromkeys(locations)]
-    if message:
-        parts.append(message.splitlines()[0])
+    cause = message or long_msg or short_msg
+    if cause:
+        parts.append(" ".join(line.strip() for line in cause.splitlines()))
     return ": ".join(parts)
 
 
@@ -278,7 +409,7 @@ def semgrep_json(
         errors = report.get("errors") if isinstance(report, dict) else None
         detail = completed.stderr[-2000:]
         if isinstance(errors, list) and errors:
-            detail = "\n".join(format_semgrep_error(error) for error in errors)
+            detail = "\n".join(format_semgrep_errors(errors))
         raise SystemExit(
             f"semgrep {' '.join(arguments)} exited {completed.returncode}, "
             f"want one of {accepted}:\n{detail}"

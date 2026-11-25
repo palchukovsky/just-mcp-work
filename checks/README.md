@@ -104,17 +104,38 @@ The others match at any depth on purpose: `**/*_test.go`, `**/vendor/**`,
 file needs at least one `ruleid:` case and one `ok:` case in its fixture.
 `semgrep-test` in `scripts/dev.py` runs `semgrep --test` and fails on a rule
 file without a fixture, a fixture without a rule file, a failing case, a rule
-missing either kind of case, or a subdirectory or non-`.yml` file where files
-are paired by stem. Fixtures are deliberate violations, so `.semgrepignore`
-keeps them out of the tree scan.
+missing either kind of case, a Go fixture without the MIT header, or a
+subdirectory or non-`.yml` file where files are paired by stem. Fixtures are
+deliberate violations, so `.semgrepignore` keeps them out of the tree scan.
+Semgrep errors from both runs use the same formatter. Every rule file is read
+as UTF-8, parsed and shape-checked before testing: the document must be a
+mapping with a `rules` list, each rule must be a mapping with a string `id`,
+and `paths`, when present, must be a mapping.
+Semgrep rescans the tree with each invalid file as its only config, and the
+file is reported with Semgrep's full cause, even without a fixture. If Semgrep
+prints no JSON, or exits non-zero with a missing or empty `errors` list, the
+cause is the last 2000 characters of its stderr, joined onto one line. If
+Semgrep exits non-zero with a non-empty `errors` list, those errors are
+printed in full. If the rescan exits 0 with an empty `errors` list, a YAML
+loading error includes its exception type and full message on one line;
+decoding and shape errors are also printed in full.
+If the rescan exits 0 with a missing or non-list `errors` value in its JSON,
+the gate prints `Semgrep: expected an errors list, got ...` instead.
+The invalid files are skipped, and the remaining checks continue.
+With no invalid file, `semgrep --test --json` runs once on the directories;
+otherwise it runs separately for each valid rule file with exactly one
+fixture. A valid file with multiple fixtures is explicitly reported as not
+tested in that mode, alongside the duplicate-fixture problem. A failed test
+invocation is collected as a problem, and the remaining checks continue.
 
 `semgrep --test` ignores `paths.include`, `paths.exclude` and
 `.semgrepignore`: the tests prove patterns, not path scope. What `semgrep-test`
 adds is a reach probe: for every rule with `paths.include` it scans the tree
-with that rule alone and fails when no file is scanned. An include-only rule
-over `*_test.go` reaches files only while a `.semgrepignore` file exists (see
-its header). Exclude filters are not proven by any test; the clean tree scan is
-their only check.
+with that rule alone and fails when no file is scanned. It skips rule files
+with configuration errors and rules already reported with engine errors.
+An include-only rule over `*_test.go` reaches files only while a
+`.semgrepignore` file exists (see its header). The clean tree scan provides the
+only check of exclude filters.
 
 ## Documented exceptions
 
