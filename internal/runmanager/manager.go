@@ -38,8 +38,10 @@ type Manager struct {
 }
 
 type launchReservation struct {
-	cancel   context.CancelCauseFunc
-	resolved chan struct{}
+	cause     error
+	cancel    context.CancelCauseFunc
+	resolved  chan struct{}
+	cancelled bool
 }
 
 // New creates an empty run manager. onFinish, when set, is called once per run
@@ -99,7 +101,15 @@ func (m *Manager) CancelLaunch(runID string, cause error) (<-chan struct{}, bool
 	if !ok {
 		return nil, false
 	}
-	reservation.cancel(cause)
+	if !reservation.cancelled {
+		if cause == nil {
+			cause = context.Canceled
+		}
+		reservation.cancelled = true
+		reservation.cause = cause
+		m.reserved[runID] = reservation
+		reservation.cancel(cause)
+	}
 	return reservation.resolved, true
 }
 
@@ -136,6 +146,10 @@ func (m *Manager) Start(run *executor.Run) error {
 		return ErrServerShutdown
 	}
 	if reservation, reserved := m.reserved[runID]; reserved {
+		if reservation.cancelled {
+			m.mu.Unlock()
+			return reservation.cause
+		}
 		delete(m.reserved, runID)
 		close(reservation.resolved)
 	} else {
@@ -242,16 +256,20 @@ func (m *Manager) RepairTerminals() (int, error) {
 	return repaired, repairErr
 }
 
-// WithLaunchGate refuses starts after shutdown begins, before any process is spawned.
+// WithLaunchGate refuses starts cancelled before admission or after shutdown begins.
 // An admitted start must hold a Reserve reservation and keep it until its run is
 // registered or has finished, so Shutdown waits for the start through that reservation.
-func (m *Manager) WithLaunchGate(start func()) error {
+func (m *Manager) WithLaunchGate(runID string, start func()) error {
 	m.mu.Lock()
-	closing := m.closing
-	m.mu.Unlock()
-	if closing {
+	if m.closing {
+		m.mu.Unlock()
 		return ErrServerShutdown
 	}
+	if reservation, ok := m.reserved[runID]; ok && reservation.cancelled {
+		m.mu.Unlock()
+		return reservation.cause
+	}
+	m.mu.Unlock()
 	start()
 	return nil
 }
@@ -263,8 +281,13 @@ func (m *Manager) Shutdown(ctx context.Context) {
 	m.mu.Lock()
 	m.closing = true
 	resolved := make([]<-chan struct{}, 0, len(m.reserved))
-	for _, reservation := range m.reserved {
-		reservation.cancel(ErrServerShutdown)
+	for runID, reservation := range m.reserved {
+		if !reservation.cancelled {
+			reservation.cancelled = true
+			reservation.cause = ErrServerShutdown
+			m.reserved[runID] = reservation
+			reservation.cancel(ErrServerShutdown)
+		}
 		resolved = append(resolved, reservation.resolved)
 	}
 	runs := make(map[string]*executor.Run, len(m.runs))
@@ -275,6 +298,7 @@ func (m *Manager) Shutdown(ctx context.Context) {
 	}
 	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		var wait sync.WaitGroup
 		stop := func(runID string, run *executor.Run) {
 			wait.Add(1)
@@ -290,10 +314,13 @@ func (m *Manager) Shutdown(ctx context.Context) {
 			stop(runID, run)
 		}
 		for _, resolution := range resolved {
-			<-resolution
+			select {
+			case <-resolution:
+			case <-ctx.Done():
+				return
+			}
 		}
 		wait.Wait()
-		close(done)
 	}()
 	select {
 	case <-done:

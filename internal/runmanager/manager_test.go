@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/palchukovsky/just-mcp-work/internal/executor"
@@ -145,8 +146,30 @@ func TestManagerCancellableReservations(t *testing.T) {
 			}
 			if mode == "release" {
 				manager.Release(runID)
-			} else if err := manager.Start(run); err != nil {
-				t.Fatal(err)
+			} else {
+				startErr := manager.Start(run)
+				if mode == "promote" {
+					if !errors.Is(startErr, cause) {
+						t.Errorf("cancelled promotion = %v, want supplied cause", startErr)
+					}
+					select {
+					case <-resolved:
+						t.Error("cancelled promotion resolved a live reservation")
+					default:
+					}
+					if _, live := manager.Get(runID); live {
+						t.Error("cancelled promotion registered a live run")
+					}
+					if err := manager.Reserve("excess", cancel); err == nil {
+						t.Error("refused promotion released concurrency slot")
+					}
+					stop(t, run)
+					if err := manager.Start(run); err != nil {
+						t.Fatal(err)
+					}
+				} else if startErr != nil {
+					t.Fatal(startErr)
+				}
 			}
 			select {
 			case <-resolved:
@@ -157,19 +180,45 @@ func TestManagerCancellableReservations(t *testing.T) {
 			if _, ok := manager.CancelLaunch(runID, cause); ok {
 				t.Fatal("resolved launch still cancellable")
 			}
-			if mode == "promote" {
-				if got, ok := manager.Get(runID); !ok || got != run {
-					t.Fatal("release after promotion removed live run")
-				}
-				if err := manager.Reserve("excess", cancel); err == nil {
-					t.Fatal("promotion released concurrency slot")
-				}
-			}
 			if ch, ok := manager.CancelLaunch("unknown", cause); ok || ch != nil {
 				t.Fatal("unknown launch was cancellable")
 			}
 		})
 	}
+}
+
+func TestManagerCancelledLaunchGate(t *testing.T) {
+	manager := New(nil, 1)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	if err := manager.Reserve("launch", cancel); err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Release("launch")
+	cause := errors.New("cancel at admission")
+	manager.CancelLaunch("launch", cause)
+	called := false
+	err := manager.WithLaunchGate("launch", func() { called = true })
+	if !errors.Is(err, cause) || called || !errors.Is(context.Cause(ctx), cause) {
+		t.Fatalf("cancelled gate = %v, called = %t, want supplied cause without spawn", err, called)
+	}
+}
+
+func TestManagerShutdownCoordinatorsRespectDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		manager := New(nil, 1)
+		_, cancel := context.WithCancelCause(t.Context())
+		defer cancel(nil)
+		if err := manager.Reserve("unresolved", cancel); err != nil {
+			t.Fatal(err)
+		}
+		ctx, expire := context.WithCancel(t.Context())
+		expire()
+		for range 8 {
+			manager.Shutdown(ctx)
+		}
+		synctest.Wait()
+	})
 }
 
 func TestManagerShutdownStopsRunsAndFinalizesLedger(t *testing.T) {
@@ -245,7 +294,7 @@ func TestManagerLaunchGateRefusesAfterShutdown(t *testing.T) {
 	manager := New(nil, 0)
 	shutdown(t, manager)
 	called := false
-	err := manager.WithLaunchGate(func() { called = true })
+	err := manager.WithLaunchGate("launch", func() { called = true })
 	if !errors.Is(err, ErrServerShutdown) || called {
 		t.Fatalf("launch after shutdown = %v, called = %t, want refusal without start", err, called)
 	}
@@ -274,7 +323,7 @@ func TestManagerShutdownWaitsForGatedStart(t *testing.T) {
 	var run *executor.Run
 	go func() {
 		var startErr error
-		gateErr := manager.WithLaunchGate(func() {
+		gateErr := manager.WithLaunchGate(handle.Meta.RunID, func() {
 			close(entered)
 			select {
 			case <-proceed:
@@ -368,7 +417,7 @@ func TestManagerStartRefusesWhenShutdownBeginsInsideGate(t *testing.T) {
 	var run *executor.Run
 	var runID string
 	var startErr error
-	gateErr := manager.WithLaunchGate(func() {
+	gateErr := manager.WithLaunchGate("launch", func() {
 		manager.Shutdown(expired)
 		run, runID = startHelper(t, store, "sleep")
 		startErr = manager.Start(run)
@@ -409,7 +458,7 @@ func TestManagerShutdownStopsLiveRunWhileLaunchGateBlocked(t *testing.T) {
 	release := make(chan struct{})
 	started := make(chan error, 1)
 	go func() {
-		started <- manager.WithLaunchGate(func() {
+		started <- manager.WithLaunchGate(launchID, func() {
 			close(entered)
 			<-release
 			manager.Release(launchID)

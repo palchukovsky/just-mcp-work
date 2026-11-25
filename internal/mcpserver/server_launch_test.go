@@ -23,6 +23,7 @@ import (
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
 	"github.com/palchukovsky/just-mcp-work/internal/runstore"
+	"github.com/palchukovsky/just-mcp-work/internal/writescope"
 )
 
 type warningAndFailureRunner struct {
@@ -614,7 +615,15 @@ func TestStartProcessAfterShutdownIsCancelled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, _, receipt := server.startRun(handle, cmd, executor.Config{}, nil, nil, nil)
+	run, _, receipt := server.startRun(
+		context.Background(),
+		handle,
+		cmd,
+		executor.Config{},
+		nil,
+		nil,
+		nil,
+	)
 	if run != nil {
 		defer func() {
 			if stopErr := run.Stop(); stopErr != nil {
@@ -1427,9 +1436,12 @@ func TestStopLaunchPromotedToLiveRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := server.manager.Start(run); err != nil {
-		t.Fatal(err)
-	}
+	defer func() {
+		if stopErr := run.Stop(); stopErr != nil {
+			t.Error(stopErr)
+		}
+	}()
+	assertCancelledPromotion(t, server, run, stopped)
 	select {
 	case receipt := <-stopped:
 		if receipt.Status != runstore.StatusCancelled || receipt.AlreadyFinished {
@@ -1437,6 +1449,34 @@ func TestStopLaunchPromotedToLiveRun(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("stop_run did not stop promoted launch")
+	}
+}
+
+func assertCancelledPromotion(
+	t *testing.T,
+	server *Server,
+	run *executor.Run,
+	stopped <-chan runStatusOutput,
+) {
+	t.Helper()
+	runID := run.Snapshot().RunID
+	if err := server.manager.Start(run); err == nil ||
+		!strings.Contains(err.Error(), "launch stopped by stop_run") {
+		t.Errorf("cancelled promotion = %v, want stop_run cause", err)
+	}
+	if _, live := server.manager.Get(runID); live {
+		t.Error("cancelled promotion registered live run")
+	}
+	select {
+	case <-stopped:
+		t.Fatal("stop_run returned before refused process was terminal")
+	default:
+	}
+	if err := run.StopWithReason("launch stopped by stop_run"); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.manager.Start(run); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -1494,6 +1534,198 @@ func TestStopLaunchCacheWait(t *testing.T) {
 		assertCancelledLaunchLedger(t, server, receipt)
 	case <-ctx.Done():
 		t.Fatal("cache-blocked launch did not resolve")
+	}
+}
+
+type launchAdmissionContext struct {
+	context.Context
+	onStart func()
+}
+
+func (ctx launchAdmissionContext) Done() <-chan struct{} {
+	ctx.onStart()
+	return nil
+}
+
+func TestLaunchCancelledDuringSpawn(t *testing.T) {
+	for _, failSpawn := range []bool{false, true} {
+		t.Run(fmt.Sprintf("spawn-error=%t", failSpawn), func(t *testing.T) {
+			server := newTaskTimeoutTestServer(t)
+			handle, err := server.store.Begin(runstore.Meta{TaskID: "fake:echo"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			if err := server.manager.Reserve(handle.Meta.RunID, cancel); err != nil {
+				t.Fatal(err)
+			}
+			defer server.manager.Release(handle.Meta.RunID)
+			cause := errors.New("cancel after gate admission")
+			var resolved <-chan struct{}
+			// #nosec G204,G702 -- the test re-executes its own fixed helper process.
+			cmd := exec.CommandContext(
+				launchAdmissionContext{
+					Context: context.Background(),
+					onStart: func() {
+						var ok bool
+						resolved, ok = server.manager.CancelLaunch(handle.Meta.RunID, cause)
+						if !ok {
+							t.Error("spawn lost reservation before cancellation")
+						}
+					},
+				},
+				os.Args[0],
+				"-test.run=TestMCPServerHelperProcess",
+			)
+			cmd.Dir = handle.WorktreeRoot()
+			cmd.Env = append(os.Environ(), "JMW_TEST_HELPER_PROCESS=sleep")
+			if failSpawn {
+				cmd.Path = filepath.Join(t.TempDir(), "missing-executable")
+			}
+			var run *executor.Run
+			var startErr, manageErr error
+			if err := server.manager.WithLaunchGate(handle.Meta.RunID, func() {
+				run, startErr, manageErr = server.startManagedRun(
+					handle,
+					cmd,
+					executor.Config{
+						TimeoutUnlimited: true,
+						Grace:            time.Millisecond,
+					},
+				)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if run == nil {
+				t.Fatalf("spawn returned no run: %v", startErr)
+			}
+			defer func() {
+				if err := run.Stop(); err != nil {
+					t.Error(err)
+				}
+			}()
+			want := runstore.StatusCancelled
+			if failSpawn {
+				want = runstore.StatusSpawnError
+			} else if !errors.Is(manageErr, cause) {
+				t.Errorf("promotion error = %v, want cancellation cause", manageErr)
+			}
+			if got := run.Snapshot(); got.Status != want {
+				t.Errorf("cancel during spawn = %#v, want %s", got, want)
+			}
+			if _, live := server.manager.Get(handle.Meta.RunID); live {
+				t.Error("cancelled spawn registered a live process")
+			}
+			select {
+			case <-resolved:
+			default:
+				t.Error("terminal spawn did not resolve reservation")
+			}
+		})
+	}
+}
+
+func TestStopLaunchDuringPreparation(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("write scopes require macOS")
+	}
+	for _, path := range []string{"task", "shell"} {
+		for _, reason := range []string{"bound", "request"} {
+			t.Run(path+"/"+reason, func(t *testing.T) {
+				server := newTaskTimeoutTestServer(t)
+				server.config.Grace = time.Millisecond
+				entered, release := make(chan struct{}), make(chan struct{})
+				server.resolveWriteScope = func(
+					root string,
+					declared, _ []string,
+				) (writescope.Scope, error) {
+					close(entered)
+					<-release
+					return writescope.Resolve(root, declared, nil)
+				}
+				ctx, cancel := context.WithCancelCause(t.Context())
+				defer cancel(nil)
+				type launchResult struct {
+					run     *executor.Run
+					receipt runTaskOutput
+				}
+				started := make(chan launchResult, 1)
+				go func() {
+					var run *executor.Run
+					var receipt runTaskOutput
+					unlimited := int64(0)
+					if path == "task" {
+						run, _, receipt = server.startTaskRun(ctx, runTaskInput{
+							ProjectPath:   ".",
+							TaskID:        "fake:echo",
+							WriteScope:    []string{"."},
+							TaskTimeoutMS: &unlimited,
+						})
+					} else {
+						run, _, receipt = server.startShellRun(ctx, runShellCommandInput{
+							WorkingDirectory: ".",
+							Command:          "sleep 60",
+							WriteScope:       []string{"."},
+							TaskTimeoutMS:    &unlimited,
+						})
+					}
+					started <- launchResult{run, receipt}
+				}()
+				<-entered
+				_, listed, listErr := server.listRuns(ctx, nil, listRunsInput{})
+				if listErr != nil || len(listed.Runs) != 1 {
+					close(release)
+					t.Fatalf("launching runs = %#v, %v", listed, listErr)
+				}
+				runID := listed.Runs[0].RunID
+				stopCtx, cancelStop := context.WithCancel(t.Context())
+				defer cancelStop()
+				if reason == "request" {
+					cancelStop()
+				}
+				result, stopped, err := server.stopRun(stopCtx, nil, stopRunInput{RunID: runID})
+				switch {
+				case err != nil || result == nil || !result.IsError || stopped.Error == nil:
+					t.Errorf("stop blocked preparation = %#v, %v, want bounded error", stopped, err)
+				case reason == "request":
+					if stopped.Error.Message != context.Canceled.Error() {
+						t.Errorf("stop error = %q, want request cancellation", stopped.Error.Message)
+					}
+				case !strings.Contains(stopped.Error.Message, "did not stop within"):
+					t.Errorf("stop error = %q, want resolution bound", stopped.Error.Message)
+				}
+				close(release)
+				launched := <-started
+				assertCancelledPreparation(t, server, runID, launched.run, launched.receipt)
+			})
+		}
+	}
+}
+
+func assertCancelledPreparation(
+	t *testing.T,
+	server *Server,
+	runID string,
+	run *executor.Run,
+	receipt runTaskOutput,
+) {
+	t.Helper()
+	if run != nil {
+		t.Error("process started AFTER stop_run returned")
+		if err := run.Stop(); err != nil {
+			t.Error(err)
+		}
+	}
+	if receipt.Status != runstore.StatusCancelled {
+		t.Errorf("released launch = %#v, want terminal cancelled", receipt)
+	}
+	if _, live := server.manager.Get(runID); live {
+		t.Error("cancelled preparation became a managed process")
+	}
+	meta, err := server.store.Get(runID)
+	if err != nil || meta.Status == runstore.StatusRunning || meta.PID != 0 {
+		t.Errorf("cancelled preparation ledger = %#v, %v", meta, err)
 	}
 }
 

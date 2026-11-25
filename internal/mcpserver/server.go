@@ -103,13 +103,14 @@ type Config struct {
 
 // Server owns MCP handlers and their workspace dependencies.
 type Server struct {
-	workspace *workspace.Registry
-	runners   *runner.Registry
-	store     *runstore.Store
-	manager   *runmanager.Manager
-	stats     *runstats.Collector
-	updates   *updatecheck.Checker
-	config    Config
+	resolveWriteScope func(string, []string, []string) (writescope.Scope, error)
+	workspace         *workspace.Registry
+	runners           *runner.Registry
+	store             *runstore.Store
+	manager           *runmanager.Manager
+	stats             *runstats.Collector
+	updates           *updatecheck.Checker
+	config            Config
 
 	shellBlocks   map[string]shellBlock
 	shellBlocksMu sync.Mutex
@@ -198,6 +199,7 @@ func New(
 		config:               config,
 		shellBlocks:          make(map[string]shellBlock),
 		listDiscoveryTimeout: discoveryDeadline,
+		resolveWriteScope:    writescope.Resolve,
 	}, nil
 }
 
@@ -1348,7 +1350,7 @@ func (s *Server) startTaskRun(
 	if err != nil {
 		return nil, stats, receiptForHandle(handle, s.reject(handle, err))
 	}
-	return s.startRun(handle, cmd, config, stats, input.WriteScope, runnerWriteScope)
+	return s.startRun(launchCtx, handle, cmd, config, stats, input.WriteScope, runnerWriteScope)
 }
 
 var parameterAssignmentPrefix = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*=`)
@@ -1586,7 +1588,7 @@ func (s *Server) startShellRun(
 			return nil, stats, receiptForHandle(handle, s.reject(handle, err))
 		}
 	}
-	return s.startRun(handle, cmd, config, stats, input.WriteScope, nil)
+	return s.startRun(launchCtx, handle, cmd, config, stats, input.WriteScope, nil)
 }
 
 func (s *Server) configureTaskTimeout(
@@ -1617,6 +1619,7 @@ func (s *Server) configureTaskTimeout(
 }
 
 func (s *Server) startRun(
+	ctx context.Context,
 	handle *runstore.Handle,
 	cmd *exec.Cmd,
 	config executor.Config,
@@ -1624,25 +1627,41 @@ func (s *Server) startRun(
 	declaredWriteScope []string,
 	runnerWriteScope []string,
 ) (*executor.Run, *runstats.Stats, runTaskOutput) {
+	if ctx.Err() != nil {
+		reason := fmt.Errorf("prepare process: %w", context.Cause(ctx))
+		return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
+	}
 	if declaredWriteScope != nil {
 		extra := make([]string, 1, len(runnerWriteScope)+1)
 		extra[0] = os.TempDir()
 		extra = append(extra, runnerWriteScope...)
-		scope, err := writescope.Resolve(handle.WorktreeRoot(), declaredWriteScope, extra)
+		scope, err := s.resolveWriteScope(handle.WorktreeRoot(), declaredWriteScope, extra)
 		if err != nil {
 			return nil, stats, receiptForHandle(handle, s.reject(handle, err))
+		}
+		if ctx.Err() != nil {
+			reason := fmt.Errorf("prepare process: %w", context.Cause(ctx))
+			return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
 		}
 		handle.Meta.WriteScope = scope.Roots()
 		if err := handle.PersistRunning(); err != nil {
 			return nil, stats, receiptForHandle(handle, s.reject(handle, err))
 		}
+		if ctx.Err() != nil {
+			reason := fmt.Errorf("prepare process: %w", context.Cause(ctx))
+			return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
+		}
 		if err := writescope.Wrap(cmd, scope); err != nil {
 			return nil, stats, receiptForHandle(handle, s.reject(handle, err))
 		}
 	}
+	if ctx.Err() != nil {
+		reason := fmt.Errorf("prepare process: %w", context.Cause(ctx))
+		return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
+	}
 	var run *executor.Run
 	var startErr, manageErr error
-	if err := s.manager.WithLaunchGate(func() {
+	if err := s.manager.WithLaunchGate(handle.Meta.RunID, func() {
 		run, startErr, manageErr = s.startManagedRun(handle, cmd, config)
 	}); err != nil {
 		reason := fmt.Errorf("start process: %w", err)
