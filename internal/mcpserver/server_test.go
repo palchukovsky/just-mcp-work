@@ -2966,6 +2966,25 @@ func (unavailableToolRunner) ListTasks(context.Context, string) ([]runner.Task, 
 
 type handlerRunner struct{}
 
+func checkFakeLaunchBudget(ctx context.Context) error {
+	// go doc testing/synctest (Go 1.27.4): bubbles start in 2000; no test here sleeps a year.
+	if time.Now().Year() == 2000 {
+		return nil
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return nil
+	}
+	if remaining := time.Until(deadline); remaining < 500*time.Millisecond {
+		return fmt.Errorf(
+			"fake step ran unblocked under a short launch budget outside a synctest bubble "+
+				"(%s remaining); its verdict would depend on wall-clock speed",
+			remaining,
+		)
+	}
+	return nil
+}
+
 func (handlerRunner) Name() string { return "fake" }
 
 func (handlerRunner) Detect(projectDir string) (bool, error) {
@@ -2973,11 +2992,30 @@ func (handlerRunner) Detect(projectDir string) (bool, error) {
 	return err == nil, nil
 }
 
-func (handlerRunner) ListTasks(context.Context, string) ([]runner.Task, error) {
+func (candidate handlerRunner) ListTasks(ctx context.Context, _ string) ([]runner.Task, error) {
+	if err := checkFakeLaunchBudget(ctx); err != nil {
+		return nil, err
+	}
+	return candidate.listTasks()
+}
+
+func (handlerRunner) listTasks() ([]runner.Task, error) {
 	return []runner.Task{{ID: "fake:echo", Runner: "fake", Name: "echo"}}, nil
 }
 
-func (handlerRunner) BuildCommand(
+func (candidate handlerRunner) BuildCommand(
+	ctx context.Context,
+	projectDir string,
+	task runner.Task,
+	args []string,
+) (*exec.Cmd, error) {
+	if err := checkFakeLaunchBudget(ctx); err != nil {
+		return nil, err
+	}
+	return candidate.buildCommand(ctx, projectDir, task, args)
+}
+
+func (handlerRunner) buildCommand(
 	ctx context.Context,
 	projectDir string,
 	task runner.Task,
@@ -3025,6 +3063,9 @@ func (candidate *scopedCommandTrackingRunner) BuildScopedCommand(
 	task runner.Task,
 	args []string,
 ) (*exec.Cmd, error) {
+	if err := checkFakeLaunchBudget(ctx); err != nil {
+		return nil, err
+	}
 	candidate.scopedBuildCalls++
 	if candidate.marker == "" {
 		return candidate.handlerRunner.BuildCommand(ctx, projectDir, task, args)

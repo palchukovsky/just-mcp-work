@@ -96,7 +96,19 @@ func TestRunToolsTaskTimeoutExecution(t *testing.T) {
 	for _, tool := range taskTimeoutTools() {
 		for _, tc := range cases {
 			t.Run(tool+"/"+tc.name, func(t *testing.T) {
-				server := newTaskTimeoutTestServer(t)
+				want := tc.want
+				diagnostic := "task_timeout_ms"
+				var server *Server
+				if (tool == "run_task" || tool == "start_task") && want == runstore.StatusTimeout {
+					server = newRunnerTestServer(t, t.TempDir(), &launchBlockingRunner{
+						entered:   make(chan struct{}),
+						discovery: true,
+					})
+					want = runstore.StatusSpawnError
+					diagnostic = "exceeded its task timeout of 1ms"
+				} else {
+					server = newTaskTimeoutTestServer(t)
+				}
 				server.config.Timeout = time.Duration(tc.serverMS) * time.Millisecond
 				server.config.TimeoutUnlimited = tc.unlimited
 				withMCPClientSession(t, server, func(session *mcp.ClientSession) {
@@ -118,12 +130,12 @@ func TestRunToolsTaskTimeoutExecution(t *testing.T) {
 							"max_wait_ms": 5000,
 						})
 					}
-					if receipt["status"] != string(tc.want) {
-						t.Fatalf("run after timeout = %#v, want %s", receipt, tc.want)
+					if receipt["status"] != string(want) {
+						t.Fatalf("run after timeout = %#v, want %s", receipt, want)
 					}
 					if tc.want == runstore.StatusTimeout {
 						message, ok := receipt["message"].(string)
-						if !ok || !strings.Contains(message, "task_timeout_ms") {
+						if !ok || !strings.Contains(message, diagnostic) {
 							t.Fatalf("timeout diagnostic = %#v", receipt["message"])
 						}
 					}
@@ -195,18 +207,36 @@ func TestTaskTimeoutOverrideIsIsolatedFromConcurrentRuns(t *testing.T) {
 }
 
 func TestSynchronousTaskTimeoutIsIndependentFromWait(t *testing.T) {
-	server := newTaskTimeoutTestServer(t)
-	withMCPClientSession(t, server, func(session *mcp.ClientSession) {
-		for _, tool := range []string{"run_task", "run_shell_command"} {
-			args := taskTimeoutArguments(tool)
-			args["task_timeout_ms"] = 1
-			args["max_wait_ms"] = -1
-			finished := callToolOutput(t, session, tool, args)
-			if finished["status"] != string(runstore.StatusTimeout) {
-				t.Fatalf("synchronous overridden timeout = %#v", finished)
+	for _, tool := range []string{"run_task", "run_shell_command"} {
+		t.Run(tool, func(t *testing.T) {
+			want := runstore.StatusTimeout
+			var server *Server
+			if tool == "run_task" {
+				server = newRunnerTestServer(t, t.TempDir(), &launchBlockingRunner{
+					entered:   make(chan struct{}),
+					discovery: true,
+				})
+				want = runstore.StatusSpawnError
+			} else {
+				server = newTaskTimeoutTestServer(t)
 			}
-		}
-	})
+			withMCPClientSession(t, server, func(session *mcp.ClientSession) {
+				args := taskTimeoutArguments(tool)
+				args["task_timeout_ms"] = 1
+				args["max_wait_ms"] = -1
+				finished := callToolOutput(t, session, tool, args)
+				if finished["status"] != string(want) {
+					t.Fatalf("synchronous overridden timeout = %#v", finished)
+				}
+				if tool == "run_task" {
+					message, ok := finished["message"].(string)
+					if !ok || !strings.Contains(message, "exceeded its task timeout of 1ms") {
+						t.Fatalf("launch timeout diagnostic = %#v", finished["message"])
+					}
+				}
+			})
+		})
+	}
 }
 
 func taskTimeoutTools() []string {
