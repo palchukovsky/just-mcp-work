@@ -29,17 +29,14 @@ func ResolveRegistry(
 	return catalog.Resolve(selections) //nolint:wrapcheck // The resolve error already names the runner.
 }
 
-// StaticRegistration registers candidate under name with a factory that
-// returns it for every mode. The name is explicit so a typed-nil candidate is
-// never asked for it; Resolve rejects such a candidate, and one whose Name
-// differs from name.
+// StaticRegistration registers a runner under its own name and returns the
+// same runner from the factory for every mode.
 func StaticRegistration(
-	name string,
 	candidate runner.Runner,
 	permissions runner.PermissionDeclaration,
 ) runner.Registration {
 	return runner.NewRegistration(
-		name,
+		candidate.Name(),
 		permissions,
 		func(runner.Mode) (runner.Runner, error) { return candidate, nil },
 	)

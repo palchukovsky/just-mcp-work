@@ -1018,7 +1018,7 @@ func TestGetRunLogsPreservesUTF8ByteOffsets(t *testing.T) {
 	}
 }
 
-func TestMCPServerHelperProcess(*testing.T) {
+func TestMCPServerHelperProcess(_ *testing.T) {
 	switch os.Getenv("JMW_TEST_HELPER_PROCESS") {
 	case "1":
 		//nolint:errcheck // The helper exits immediately when test output is unavailable.
@@ -1072,6 +1072,95 @@ func TestMCPServerHelperProcess(*testing.T) {
 	}
 }
 
+type mcpStdoutRecorder struct {
+	data []byte
+	mu   sync.Mutex
+}
+
+func (r *mcpStdoutRecorder) Write(data []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.data = append(r.data, data...)
+	return len(data), nil
+}
+
+func (r *mcpStdoutRecorder) String() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return string(r.data)
+}
+
+func assertMCPHelperStdout(t *testing.T, stdout string) {
+	t.Helper()
+	for line := range strings.SplitSeq(stdout, "\n") {
+		if line == "" || line == "\r" {
+			continue
+		}
+		var message map[string]json.RawMessage
+		var version string
+		if json.Unmarshal([]byte(line), &message) != nil ||
+			json.Unmarshal(message["jsonrpc"], &version) != nil || version != "2.0" {
+			t.Fatalf("MCP helper wrote non-JSON-RPC stdout: %q", line)
+		}
+	}
+}
+
+func runMCPInstructionsHelper(t *testing.T, env []string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	//nolint:gosec // The test intentionally reexecutes the current test binary.
+	command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestMCPServerHelperProcess$")
+	command.Env = env
+	stdin, err := command.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := command.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr strings.Builder
+	command.Stderr = &stderr
+	if startErr := command.Start(); startErr != nil {
+		t.Fatal(startErr)
+	}
+	defer func() {
+		if command.ProcessState == nil {
+			cancel()
+			if waitErr := command.Wait(); waitErr != nil {
+				t.Logf("MCP helper stopped during cleanup: %v", waitErr)
+			}
+		}
+	}()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v1"}, nil)
+	var recorded mcpStdoutRecorder
+	reader := struct {
+		io.Reader
+		io.Closer
+	}{Reader: io.TeeReader(stdout, &recorded), Closer: stdout}
+	session, err := client.Connect(ctx, &mcp.IOTransport{Reader: reader, Writer: stdin}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stdin.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Wait for the client to read EOF before command.Wait closes stdout.
+	sessionErr := session.Wait()
+	helperErr := command.Wait()
+	assertMCPHelperStdout(t, recorded.String())
+	// The transport also closes stdin when the session ends.
+	if sessionErr != nil && !errors.Is(sessionErr, os.ErrClosed) {
+		t.Fatalf("MCP client session failed: %v", sessionErr)
+	}
+	if helperErr != nil {
+		t.Fatalf("MCP helper failed: %v: %s", helperErr, stderr.String())
+	}
+	return session.InitializeResult().Instructions
+}
+
 func TestMCPServerInstructionsFollowBetaTestMode(t *testing.T) {
 	const betaClause = "JMW bug, friction, missing capability, or improvement"
 	for _, testCase := range []struct {
@@ -1090,38 +1179,18 @@ func TestMCPServerInstructionsFollowBetaTestMode(t *testing.T) {
 			if testCase.agentGuide {
 				guidePath = filepath.Join(t.TempDir(), ".just-mcp-work", "guide.txt")
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			//nolint:gosec // The test intentionally reexecutes the current test binary.
-			command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestMCPServerHelperProcess$")
-			command.Env = append(os.Environ(), "JMW_TEST_HELPER_PROCESS=mcp", "JMW_TEST_MCP_ROOT="+t.TempDir())
+			env := append(
+				os.Environ(),
+				"JMW_TEST_HELPER_PROCESS=mcp",
+				"JMW_TEST_MCP_ROOT="+t.TempDir(),
+			)
 			if testCase.betaTest {
-				command.Env = append(command.Env, "JMW_TEST_BETA=true")
+				env = append(env, "JMW_TEST_BETA=true")
 			}
 			if testCase.agentGuide {
-				command.Env = append(command.Env, "JMW_TEST_AGENT_GUIDE_PATH="+guidePath)
+				env = append(env, "JMW_TEST_AGENT_GUIDE_PATH="+guidePath)
 			}
-			stdin, err := command.StdinPipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			stdout, err := command.StdoutPipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			var stderr strings.Builder
-			command.Stderr = &stderr
-			err = command.Start()
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v1"}, nil)
-			session, err := client.Connect(ctx, &mcp.IOTransport{Reader: stdout, Writer: stdin}, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			instructions := strings.Join(strings.Fields(session.InitializeResult().Instructions), " ")
+			instructions := strings.Join(strings.Fields(runMCPInstructionsHelper(t, env)), " ")
 			if count := strings.Count(instructions, betaClause); count != testCase.wantCount {
 				t.Fatalf("beta clause count = %d, want %d: %s", count, testCase.wantCount, instructions)
 			}
@@ -1133,12 +1202,6 @@ func TestMCPServerInstructionsFollowBetaTestMode(t *testing.T) {
 					testCase.agentGuide,
 					instructions,
 				)
-			}
-			if err := stdin.Close(); err != nil {
-				t.Fatal(err)
-			}
-			if err := command.Wait(); err != nil {
-				t.Fatalf("MCP helper failed: %v: %s", err, stderr.String())
 			}
 		})
 	}
@@ -3123,7 +3186,10 @@ func TestListProjectsAnnotatesLinkedWorktreeOnly(t *testing.T) {
 }
 
 func testRegistration(candidate runner.Runner) runner.Registration {
-	return runnertest.StaticRegistration(candidate.Name(), candidate, runner.UnreviewedPermissions("Test", "Runs test tasks."))
+	return runnertest.StaticRegistration(
+		candidate,
+		runner.UnreviewedPermissions("Test", "Runs test tasks."),
+	)
 }
 
 // TestClaudePermissionsCoverEveryRegisteredTool guards the managed Claude

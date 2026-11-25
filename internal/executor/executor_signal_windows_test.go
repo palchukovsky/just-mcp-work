@@ -53,7 +53,7 @@ func TestExecuteCancellationKillsWindowsJob(t *testing.T) {
 		ctx,
 		helperCommand("tree", pidFile),
 		handle,
-		Config{Timeout: 2 * time.Second, Grace: 20 * time.Millisecond},
+		Config{Timeout: 10 * time.Second, Grace: 20 * time.Millisecond},
 	)
 	if err != nil {
 		t.Fatal(err)

@@ -2653,7 +2653,10 @@ func canonicalTestPath(t *testing.T, path string) string {
 }
 
 func testRegistration(candidate runner.Runner) runner.Registration {
-	return runnertest.StaticRegistration(candidate.Name(), candidate, runner.UnreviewedPermissions("Test", "Runs test tasks."))
+	return runnertest.StaticRegistration(
+		candidate,
+		runner.UnreviewedPermissions("Test", "Runs test tasks."),
+	)
 }
 
 func (fakeJustRunner) Detect(projectDir string) (bool, error) {
