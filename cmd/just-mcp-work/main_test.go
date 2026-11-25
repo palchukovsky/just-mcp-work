@@ -3417,6 +3417,61 @@ func TestParseServeOptionsResolvesDeadlinePrecedence(t *testing.T) {
 	}
 }
 
+func TestParseServeOptionsRequiresPositiveDurations(t *testing.T) {
+	for _, duration := range []struct {
+		flag string
+		env  string
+	}{
+		{flag: "--sync-deadline", env: "JMW_SYNC_DEADLINE"},
+		{flag: "--retention", env: "JMW_RETENTION"},
+	} {
+		for _, value := range []struct {
+			text     string
+			duration time.Duration
+		}{
+			{text: "0s"},
+			{text: "-1s", duration: -time.Second},
+		} {
+			for _, source := range []string{"flag", "environment", "override"} {
+				t.Run(duration.flag+"/"+value.text+"/"+source, func(t *testing.T) {
+					t.Setenv("JMW_SYNC_DEADLINE", "1m")
+					t.Setenv("JMW_RETENTION", "72h")
+					args := []string{duration.flag, value.text}
+					wantSource := duration.flag
+					wantValue := value.duration
+					switch source {
+					case "environment":
+						t.Setenv(duration.env, value.text)
+						args = nil
+						wantSource = duration.env
+					case "override":
+						t.Setenv(duration.env, value.text)
+						args = []string{duration.flag, "5s"}
+						wantSource = ""
+						wantValue = 5 * time.Second
+					}
+					options, _, err := parseServeOptions(args)
+					gotValue := options.SyncDeadline
+					if duration.flag == "--retention" {
+						gotValue = options.Retention
+					}
+					if !options.FlagsParsed || gotValue != wantValue {
+						t.Errorf("parsed options = %#v, want duration %s", options, wantValue)
+					}
+					if wantSource == "" {
+						if err != nil {
+							t.Fatalf("positive flag over invalid environment: %v", err)
+						}
+					} else if err == nil || !strings.Contains(err.Error(), wantSource) ||
+						!strings.Contains(err.Error(), wantValue.String()) {
+						t.Fatalf("duration error = %v, want %s and %s", err, wantSource, wantValue)
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestParseServeOptionsTracksExplicitRoot(t *testing.T) {
 	t.Setenv("JMW_ROOT", "")
 	options, _, err := parseServeOptions(nil)

@@ -2653,6 +2653,57 @@ func TestNewRejectsSubMillisecondTaskTimeout(t *testing.T) {
 	}
 }
 
+func TestNewValidatesServeDurations(t *testing.T) {
+	root := t.TempDir()
+	runners, err := runnertest.NewRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspaceRegistry, err := workspace.NewRegistry(root, runners, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := runstore.NewForWorktree(root, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"SyncDeadline", "Retention"} {
+		for _, value := range []time.Duration{-time.Second, 0, 2 * time.Second} {
+			t.Run(field+"/"+value.String(), func(t *testing.T) {
+				config := Config{Shell: policy.ShellEnabled}
+				if field == "SyncDeadline" {
+					config.SyncDeadline = value
+				} else {
+					config.Retention = value
+				}
+				server, err := New(workspaceRegistry, runners, store, config)
+				if value < 0 {
+					if err == nil || !strings.Contains(err.Error(), field) {
+						t.Fatalf("negative %s: server = %v, error = %v", field, server, err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, want := server.config.SyncDeadline, value
+				if field == "Retention" {
+					got = server.config.Retention
+				}
+				if value == 0 {
+					want = time.Minute
+					if field == "Retention" {
+						want = 72 * time.Hour
+					}
+				}
+				if got != want {
+					t.Fatalf("%s = %s, want %s", field, got, want)
+				}
+			})
+		}
+	}
+}
+
 // setTestTempDir points os.TempDir at a fixture on every platform. Windows
 // reads TMP and TEMP and never TMPDIR, so a POSIX-only override leaves the real
 // user temp in place and the fixture silently decides nothing.

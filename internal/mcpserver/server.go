@@ -92,11 +92,13 @@ type Config struct {
 	AIProfile        aiprofile.Profile
 	Timeout          time.Duration
 	TimeoutUnlimited bool
-	SyncDeadline     time.Duration
-	Retention        time.Duration
-	Grace            time.Duration
-	Logger           *slog.Logger
-	Updates          *updatecheck.Checker
+	// SyncDeadline must not be negative; zero uses the default synchronous wait of one minute.
+	SyncDeadline time.Duration
+	// Retention must not be negative; zero uses the default retention of 72 hours.
+	Retention time.Duration
+	Grace     time.Duration
+	Logger    *slog.Logger
+	Updates   *updatecheck.Checker
 }
 
 // Server owns MCP handlers and their workspace dependencies.
@@ -158,13 +160,19 @@ func New(
 	if config.TimeoutUnlimited {
 		config.Timeout = 0
 	}
-	if config.Retention <= 0 {
+	if config.Retention < 0 {
+		return nil, fmt.Errorf("Config.Retention must not be negative, got %s", config.Retention)
+	}
+	if config.Retention == 0 {
 		config.Retention = 72 * time.Hour
 	}
 	if config.Grace <= 0 {
 		config.Grace = 2 * time.Second
 	}
-	if config.SyncDeadline <= 0 {
+	if config.SyncDeadline < 0 {
+		return nil, fmt.Errorf("Config.SyncDeadline must not be negative, got %s", config.SyncDeadline)
+	}
+	if config.SyncDeadline == 0 {
 		config.SyncDeadline = time.Minute
 	}
 	if config.Logger == nil {
