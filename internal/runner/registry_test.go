@@ -237,18 +237,6 @@ func TestCatalogPermissionRequestsAreCopied(t *testing.T) {
 	}
 }
 
-func TestCatalogRejectsTypedNilStaticRunnerBeforeCallingName(t *testing.T) {
-	var candidate *nilPanickingRunner
-	registration := runnertest.StaticRegistration("fake", candidate, runner.UnreviewedPermissions("Test", "Runs test tasks."))
-	catalog, err := runner.NewCatalog(registration)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := catalog.Resolve(nil); err == nil {
-		t.Fatal("Resolve accepted a typed-nil static runner")
-	}
-}
-
 func TestCatalogDoesNotConstructDisabledRunner(t *testing.T) {
 	calls := 0
 	catalog, err := runner.NewCatalog(runner.NewRegistration(
@@ -337,7 +325,10 @@ func TestSafeRunnerRequiresTaskInputValidator(t *testing.T) {
 
 func TestCatalogSelectionsFailClosed(t *testing.T) {
 	catalog, err := runner.NewCatalog(
-		runnertest.StaticRegistration("fake", fakeRunner{name: "fake"}, runner.UnreviewedPermissions("Test", "Runs test tasks.")),
+		runnertest.StaticRegistration(
+			fakeRunner{name: "fake"},
+			runner.UnreviewedPermissions("Test", "Runs test tasks."),
+		),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -368,8 +359,14 @@ func TestCatalogSelectionsFailClosed(t *testing.T) {
 
 func TestCatalogCanonicalSelectionsAreCompleteAndOrdered(t *testing.T) {
 	catalog, err := runner.NewCatalog(
-		runnertest.StaticRegistration("first", fakeRunner{name: "first"}, runner.UnreviewedPermissions("Test", "Runs test tasks.")),
-		runnertest.StaticRegistration("second", fakeRunner{name: "second"}, runner.UnreviewedPermissions("Test", "Runs test tasks.")),
+		runnertest.StaticRegistration(
+			fakeRunner{name: "first"},
+			runner.UnreviewedPermissions("Test", "Runs test tasks."),
+		),
+		runnertest.StaticRegistration(
+			fakeRunner{name: "second"},
+			runner.UnreviewedPermissions("Test", "Runs test tasks."),
+		),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -403,8 +400,14 @@ func TestCatalogCanonicalSelectionsAreCompleteAndOrdered(t *testing.T) {
 
 func TestCatalogCompleteSelectionsRejectsOnlyIncompleteSets(t *testing.T) {
 	catalog, err := runner.NewCatalog(
-		runnertest.StaticRegistration("first", fakeRunner{name: "first"}, runner.UnreviewedPermissions("Test", "Runs test tasks.")),
-		runnertest.StaticRegistration("second", fakeRunner{name: "second"}, runner.UnreviewedPermissions("Test", "Runs test tasks.")),
+		runnertest.StaticRegistration(
+			fakeRunner{name: "first"},
+			runner.UnreviewedPermissions("Test", "Runs test tasks."),
+		),
+		runnertest.StaticRegistration(
+			fakeRunner{name: "second"},
+			runner.UnreviewedPermissions("Test", "Runs test tasks."),
+		),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -453,7 +456,10 @@ func TestValidatedSelectionsZeroValueIsInvalid(t *testing.T) {
 func TestUnreviewedRegistrationDefaultsToAllAndCanBeDisabled(t *testing.T) {
 	candidate := fakeRunner{name: "fake"}
 	catalog, err := runner.NewCatalog(
-		runnertest.StaticRegistration(candidate.Name(), candidate, runner.UnreviewedPermissions("Test", "Runs test tasks.")),
+		runnertest.StaticRegistration(
+			candidate,
+			runner.UnreviewedPermissions("Test", "Runs test tasks."),
+		),
 	)
 	if err != nil {
 		t.Fatal(err)

@@ -307,7 +307,10 @@ func TestTaskInputValidationPrecedesRunnerVersionAndProcessStart(t *testing.T) {
 	}
 	candidate := &rejectingVersionRunner{}
 	registry, err := runnertest.NewRegistry(
-		runnertest.StaticRegistration(candidate.Name(), candidate, runner.UnreviewedPermissions("Test", "Runs test tasks.")),
+		runnertest.StaticRegistration(
+			candidate,
+			runner.UnreviewedPermissions("Test", "Runs test tasks."),
+		),
 	)
 	if err != nil {
 		t.Fatal(err)
