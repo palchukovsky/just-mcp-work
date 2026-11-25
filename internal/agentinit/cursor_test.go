@@ -449,6 +449,43 @@ func TestCursorPermissionsCarriedShellModeChange(t *testing.T) {
 	}
 }
 
+func TestCarriedPermissionsOnlyNameSurfacesChangedByShellMode(t *testing.T) {
+	root := t.TempDir()
+	options := nativeTestOptions(t, root, "cursor")
+	options.Agents = []string{"claude", "codex", "cursor"}
+	options.PointerInstructions = true
+	options.Shell = policy.ShellEnabled
+	options.ShellPermission = ShellPermissionAsk
+	options.WriteMCPConfig = true
+	options.ClaudePermissions = ClaudePermissionsYes
+	if _, err := Apply(options); err != nil {
+		t.Fatal(err)
+	}
+	before := treeFilesForTest(t, root)
+	cursorBefore := cursorPermissionsContent(t, root)
+
+	options.Agents = []string{"codex"}
+	options.Shell = policy.ShellDisabled
+	options.ShellPermission = ""
+	_, err := Apply(options)
+	want := "cannot change shell mode with --agents codex: managed permission files " +
+		"outside the selection: " + claudeSettings + "; re-run with --agents claude,codex"
+	if err == nil || err.Error() != want {
+		t.Errorf("shell mode change error = %v, want %q", err, want)
+	}
+	if after := treeFilesForTest(t, root); !maps.EqualFunc(before, after, bytes.Equal) {
+		t.Fatal("refused shell mode change wrote a file")
+	}
+
+	options.Agents = []string{"claude", "codex"}
+	if _, err = Apply(options); err != nil {
+		t.Fatalf("shell mode change with Claude selected: %v", err)
+	}
+	if !bytes.Equal(cursorBefore, cursorPermissionsContent(t, root)) {
+		t.Fatal("carried Cursor permissions changed")
+	}
+}
+
 // treeFilesForTest reads every regular file below root, keyed by its path.
 func treeFilesForTest(t *testing.T, root string) map[string][]byte {
 	t.Helper()

@@ -302,7 +302,7 @@ func planManifest(
 					strings.Join(requiredNames, ","),
 				)
 			}
-			permissionShellChanged := false
+			changedPermissionPaths := make(map[string]string)
 			for _, config := range permissionAgents {
 				if _, isSelected := selected[config.agent]; isSelected {
 					continue
@@ -327,8 +327,9 @@ func planManifest(
 					if otherDigestErr != nil {
 						return nil, nil, otherDigestErr
 					}
-					permissionShellChanged = permissionShellChanged ||
-						(otherShellDigest != "" && carriedSurface.SHA256 == otherShellDigest)
+					if otherShellDigest != "" && carriedSurface.SHA256 == otherShellDigest {
+						changedPermissionPaths[config.agent] = carriedSurface.Path
+					}
 					surfaces = append(surfaces, *carriedSurface)
 					// The disabled shell mode has no shell permission to record.
 					if shell == policy.ShellEnabled && recordedShellPermission == "" {
@@ -343,20 +344,25 @@ func planManifest(
 			if existingShellPermission == "" {
 				existingShellPermission = ShellPermissionAsk
 			}
-			if permissionShellChanged || (recordedShellPermission != "" &&
-				existingShellPermission != ShellPermission(recordedShellPermission)) {
+			permissionShellChanged := len(changedPermissionPaths) > 0
+			permissionChanged := recordedShellPermission != "" &&
+				existingShellPermission != ShellPermission(recordedShellPermission)
+			if permissionShellChanged || permissionChanged {
 				var missingPaths []string
 				missingAgents := make(map[string]struct{})
 				for _, config := range permissionAgents {
 					if _, isSelected := selected[config.agent]; isSelected {
 						continue
 					}
+					changedPath, modeChanged := changedPermissionPaths[config.agent]
 					for _, recordedSurface := range recorded.Surfaces {
 						if recordedSurface.Kind != config.kind ||
-							slices.Contains(missingPaths, recordedSurface.Path) {
+							(!permissionChanged && (!modeChanged || recordedSurface.Path != changedPath)) {
 							continue
 						}
-						missingPaths = append(missingPaths, recordedSurface.Path)
+						if !slices.Contains(missingPaths, recordedSurface.Path) {
+							missingPaths = append(missingPaths, recordedSurface.Path)
+						}
 						missingAgents[config.agent] = struct{}{}
 					}
 				}
@@ -858,23 +864,29 @@ func otherShellInstructionBlockDigest(
 	recorded managedManifest,
 	shell policy.Shell,
 ) (string, error) {
+	return otherShellModeDigest(shell, func(mode policy.Shell) (string, error) {
+		return instructionBlockDigest(recorded.BetaTest, recorded.InstructionsPointer, mode)
+	})
+}
+
+// otherShellModeDigest returns the other mode's digest only when it differs.
+func otherShellModeDigest(
+	shell policy.Shell,
+	digest func(policy.Shell) (string, error),
+) (string, error) {
 	other, err := otherShellMode(shell)
 	if err != nil {
 		return "", fmt.Errorf("validate shell mode: %w", err)
 	}
-	current, err := instructionBlockDigest(recorded.BetaTest, recorded.InstructionsPointer, shell)
+	otherDigest, err := digest(other)
 	if err != nil {
 		return "", err
 	}
-	otherDigest, err := instructionBlockDigest(
-		recorded.BetaTest,
-		recorded.InstructionsPointer,
-		other,
-	)
+	currentDigest, err := digest(shell)
 	if err != nil {
 		return "", err
 	}
-	if otherDigest == current {
+	if otherDigest == currentDigest {
 		return "", nil
 	}
 	return otherDigest, nil
@@ -896,19 +908,15 @@ func otherShellPermissionDigest(
 	surface manifestSurface,
 	antigravityServerName string,
 ) (string, error) {
-	other, err := otherShellMode(shell)
-	if err != nil {
-		return "", fmt.Errorf("validate shell mode: %w", err)
-	}
-	enabledPermission, err := recordedEnabledShellPermission(recorded.ShellPermission)
-	if err != nil {
-		return "", fmt.Errorf(
-			"read shell permission from managed manifest %s: %w",
-			manifestPath,
-			err,
-		)
-	}
-	digest := func(mode policy.Shell) (string, error) {
+	enabledPermission, permissionErr := recordedEnabledShellPermission(recorded.ShellPermission)
+	return otherShellModeDigest(shell, func(mode policy.Shell) (string, error) {
+		if permissionErr != nil {
+			return "", fmt.Errorf(
+				"read shell permission from managed manifest %s: %w",
+				manifestPath,
+				permissionErr,
+			)
+		}
 		var permission ShellPermission
 		if mode == policy.ShellEnabled {
 			permission = enabledPermission
@@ -927,19 +935,7 @@ func otherShellPermissionDigest(
 			return "", generationErr
 		}
 		return generated.SHA256, nil
-	}
-	otherDigest, err := digest(other)
-	if err != nil {
-		return "", err
-	}
-	currentDigest, err := digest(shell)
-	if err != nil {
-		return "", err
-	}
-	if otherDigest == currentDigest {
-		return "", nil
-	}
-	return otherDigest, nil
+	})
 }
 
 func appendManifestSurface(

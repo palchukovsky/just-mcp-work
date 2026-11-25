@@ -1083,6 +1083,44 @@ func TestApplyModeChangeRejectsDeselectedManagedInstructions(t *testing.T) {
 	}
 }
 
+func TestApplyReportsAliasedInstructionDestinationOnce(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symlinks requires privileges on Windows")
+	}
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	shared := filepath.Join(root, "shared.md")
+	writeTestFile(t, filepath.Join(root, ".mcp.json"), []byte("{}\n"))
+	writeTestFile(t, shared, []byte("# Shared instructions\n"))
+	if err := os.Mkdir(project, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+		if err := os.Symlink(filepath.Join("..", "shared.md"), filepath.Join(project, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := Apply(instructionTargetTestOptions(
+		t,
+		project,
+		InstructionsTargetProject,
+		[]string{"claude", "codex"},
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	destination := resolvedTestPath(t, shared)
+	count := 0
+	for _, path := range result.OutsideDir {
+		if path == destination {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("OutsideDir lists %s %d times, want once: %v", destination, count, result.OutsideDir)
+	}
+}
+
 // TestApplyKeepsAliasedInstructionOfDeselectedAgent covers two agent targets
 // that resolve to one document, the way a workspace can symlink AGENTS.md and
 // CLAUDE.md to a single shared contract. Selecting one of the two agents has to
@@ -5957,8 +5995,8 @@ func TestApplyDisabledShellRemovesEarlierShellPermissions(t *testing.T) {
 }
 
 // assertNoShellPermissions checks the generated permission surfaces of a disabled
-// shell mode: Claude settings allow the task tools only, Codex approves exactly
-// them, and the managed manifest records no shell permission.
+// shell mode: Claude and Cursor allow no shell tool, Codex approves only task
+// tools, and the managed manifest records no shell permission.
 func assertNoShellPermissions(t *testing.T, dir string) {
 	t.Helper()
 	disabled, err := ClaudeManagedTools(policy.ShellDisabled, "")
@@ -5979,6 +6017,7 @@ func assertNoShellPermissions(t *testing.T, dir string) {
 	}
 	codexData := readTestFile(t, filepath.Join(dir, codexConfig))
 	assertCodexShellApprovalModes(t, codexData, disabled)
+	cursorAllow := cursorAllowEntries(t, cursorPermissionsContent(t, dir))
 	for _, tool := range []string{
 		"define_shell_block",
 		"run_shell_command",
@@ -5986,6 +6025,9 @@ func assertNoShellPermissions(t *testing.T, dir string) {
 	} {
 		if strings.Contains(string(codexData), "tools."+tool+".") {
 			t.Fatalf("disabled Codex config carries the shell tool %s:\n%s", tool, codexData)
+		}
+		if rule := "Mcp(" + serverName + ":" + tool + ")"; slices.Contains(cursorAllow, rule) {
+			t.Fatalf("disabled Cursor allow carries the shell rule %q", rule)
 		}
 	}
 	manifest, manifestData := readManagedManifest(t, dir)
@@ -6388,6 +6430,31 @@ func TestApplyWorkspaceInstructionsKeepCanonicalBytes(t *testing.T) {
 	}
 	if got := readTestFile(t, path); !bytes.Equal(got, want) {
 		t.Fatalf("workspace instructions:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestApplyOmitsOutsideDirAtScopeRootWithMachineInstructions(t *testing.T) {
+	root := t.TempDir()
+	home := setTestHome(t)
+	result, err := Apply(instructionTargetTestOptions(
+		t,
+		root,
+		InstructionsTargetMachine,
+		[]string{"claude"},
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	machinePath := resolvedTestPath(t, filepath.Join(home, ".claude", "CLAUDE.md"))
+	if !containsPath(result.Paths, machinePath) {
+		t.Fatalf("updated paths = %v, want %s", result.Paths, machinePath)
+	}
+	if result.ScopeAboveDir || result.OutsideDir != nil {
+		t.Fatalf(
+			"ScopeAboveDir = %t, OutsideDir = %v, want false and nil",
+			result.ScopeAboveDir,
+			result.OutsideDir,
+		)
 	}
 }
 
