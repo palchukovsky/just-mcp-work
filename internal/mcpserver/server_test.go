@@ -2678,7 +2678,7 @@ func TestNewValidatesServeDurations(t *testing.T) {
 			continue
 		}
 		field := configField.Name
-		for _, value := range []time.Duration{-time.Second, 0, 2 * time.Second} {
+		for _, value := range []time.Duration{-time.Second, 0, 3 * time.Second} {
 			t.Run(field+"/"+value.String(), func(t *testing.T) {
 				config := Config{Shell: policy.ShellEnabled}
 				reflect.ValueOf(&config).Elem().FieldByName(field).SetInt(int64(value))
