@@ -148,10 +148,6 @@ func (m *Manager) Start(run *executor.Run) error {
 			return fmt.Errorf("too many concurrent runs: limit is %d", m.maxRuns)
 		}
 	}
-	if _, exists := m.runs[runID]; exists {
-		m.mu.Unlock()
-		return fmt.Errorf("run %q is already managed", runID)
-	}
 	m.runs[runID] = run
 	m.mu.Unlock()
 	go func() {
