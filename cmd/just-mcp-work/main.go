@@ -923,7 +923,7 @@ func initCommandWithIO(
 		},
 	)
 	if err != nil {
-		return fmt.Errorf("apply agent instructions: %w", err)
+		err = fmt.Errorf("apply agent instructions: %w", err)
 	}
 	if result.ScopeAboveDir {
 		if writeErr := writeInitScopeReport(
@@ -932,8 +932,11 @@ func initCommandWithIO(
 			requestedDirectory,
 			*dryRun,
 		); writeErr != nil {
-			return writeErr
+			return errors.Join(err, writeErr)
 		}
+	}
+	if err != nil {
+		return err
 	}
 	for _, note := range result.Notes {
 		if writeErr := writeInitOutput(diagnosticOutput, "%s\n", note); writeErr != nil {

@@ -658,17 +658,17 @@ func Apply(options Options) (Result, error) {
 	if err := validatePlannedEditPaths(edits); err != nil {
 		return Result{}, err
 	}
+	var applyErr error
+	if !options.DryRun {
+		var applied int
+		applied, applyErr = applyEdits(edits)
+		edits = edits[:applied]
+	}
 	result := resultForEdits(edits)
 	result.Scope = scope
 	result.Notes = notes
 	recordOutsideDir(&result, paths.canonicalDir, paths.canonicalScope, edits)
-	if options.DryRun {
-		return result, nil
-	}
-	if err := applyEdits(edits); err != nil {
-		return Result{}, err
-	}
-	return result, nil
+	return result, applyErr
 }
 
 func recordOutsideDir(result *Result, canonicalDir, canonicalScope string, edits []plannedEdit) {
@@ -1438,33 +1438,33 @@ func resultForEdits(edits []plannedEdit) Result {
 	return result
 }
 
-func applyEdits(edits []plannedEdit) error {
-	for _, edit := range edits {
+func applyEdits(edits []plannedEdit) (int, error) {
+	for i, edit := range edits {
 		if !edit.changed {
 			continue
 		}
 		if edit.remove {
 			if err := os.Remove(edit.path); err != nil {
-				return fmt.Errorf("remove %s: %w", edit.path, err)
+				return i, fmt.Errorf("remove %s: %w", edit.path, err)
 			}
 			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(edit.path), 0o750); err != nil {
-			return fmt.Errorf("create directory for %s: %w", edit.path, err)
+			return i, fmt.Errorf("create directory for %s: %w", edit.path, err)
 		}
 		if edit.apply != nil {
 			if err := edit.apply(); err != nil {
-				return fmt.Errorf("write %s: %w", edit.path, err)
+				return i, fmt.Errorf("write %s: %w", edit.path, err)
 			}
 			continue
 		}
 		// #nosec G306,G703 -- every edit path was preflighted against its workspace
 		// or machine-instruction boundary before this write phase began.
 		if err := os.WriteFile(edit.path, edit.after, edit.mode); err != nil {
-			return fmt.Errorf("write %s: %w", edit.path, err)
+			return i, fmt.Errorf("write %s: %w", edit.path, err)
 		}
 	}
-	return nil
+	return len(edits), nil
 }
 
 func confirmClaudePermissions(path string, diff string, options Options) (bool, error) {

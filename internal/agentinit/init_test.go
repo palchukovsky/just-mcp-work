@@ -1938,6 +1938,89 @@ func TestApplyWriteFailureLeavesPreviousPolicyUnchanged(t *testing.T) {
 	}
 }
 
+func TestApplyEditsCountsOriginalPlanPrefix(t *testing.T) {
+	for failAt := 1; failAt <= 5; failAt++ {
+		t.Run(fmt.Sprintf("prefix=%d", failAt), func(t *testing.T) {
+			root := t.TempDir()
+			removed := filepath.Join(root, "removed")
+			blocker := filepath.Join(root, "not-a-directory")
+			writeTestFile(t, removed, []byte("old"))
+			writeTestFile(t, blocker, []byte("blocker"))
+			callbackErr := errors.New("apply callback failed")
+			edits := []plannedEdit{
+				{},
+				{path: filepath.Join(root, "first"), changed: true, after: []byte("new"), mode: 0o600},
+				{path: removed, changed: true, remove: true},
+				{path: filepath.Join(root, "callback"), changed: true, apply: func() error {
+					if failAt == 3 {
+						return callbackErr
+					}
+					return nil
+				}},
+				{path: filepath.Join(root, "last"), changed: true, after: []byte("new"), mode: 0o600},
+			}
+			switch failAt {
+			case 1, 4:
+				edits[failAt].path = filepath.Join(blocker, "child")
+			case 2:
+				edits[failAt].path = filepath.Join(root, "absent")
+			}
+			applied, err := applyEdits(edits)
+			if applied != failAt || (err != nil) != (failAt < len(edits)) {
+				t.Fatalf("applied prefix = %d, %v, want %d", applied, err, failAt)
+			}
+			if failAt == 3 && !errors.Is(err, callbackErr) {
+				t.Errorf("callback error = %v, want original error", err)
+			}
+			if failAt > 2 {
+				if _, err := os.Stat(removed); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("completed deletion missing from prefix: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestApplyReturnsCompletedPrefixOnFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file write permissions are not enforced consistently on Windows")
+	}
+	root := resolvedTestPath(t, t.TempDir())
+	project := filepath.Join(root, "project")
+	if err := os.Mkdir(project, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	anchor := filepath.Join(root, ".mcp.json")
+	config := filepath.Join(root, ".codex", "config.toml")
+	writeTestFile(t, anchor, []byte("{}\n"))
+	writeTestFile(t, config, []byte("# Operator config\n"))
+	if err := os.Chmod(config, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(config, 0o600); err != nil {
+			t.Error(err)
+		}
+	})
+	options := instructionTargetTestOptions(t, project, InstructionsTargetProject, []string{"codex"})
+	options.WriteMCPConfig = true
+	result, err := Apply(options)
+	if err == nil || !strings.Contains(err.Error(), config) {
+		t.Fatalf("Apply = %v, want config write error", err)
+	}
+	if string(readTestFile(t, anchor)) == "{}\n" {
+		t.Fatal("ancestor MCP config was not written before failure")
+	}
+	if !result.ScopeAboveDir || result.Scope != root ||
+		!slices.Equal(result.OutsideDir, []string{anchor}) {
+		t.Errorf("partial outside-dir result = %#v, want ancestor MCP config only", result)
+	}
+	if len(result.Paths) != 2 || !containsPath(result.Paths, anchor) ||
+		containsPath(result.Paths, config) || len(result.Diffs) != len(result.Paths) {
+		t.Errorf("partial edits = %#v, want instructions and ancestor MCP config", result)
+	}
+}
+
 func TestApplyPlanningFailureLeavesWorkspaceUntouched(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, ".claude"), nil, 0o600); err != nil {
@@ -6852,7 +6935,7 @@ func TestMachineInstructionPlanPinsResolvedParentAcrossSwap(t *testing.T) {
 	if err := os.Symlink(outside, lexicalParent); err != nil {
 		t.Fatal(err)
 	}
-	if err := applyEdits([]plannedEdit{*edit}); err != nil {
+	if _, err := applyEdits([]plannedEdit{*edit}); err != nil {
 		t.Fatal(err)
 	}
 	resolvedPath := resolvedTestPath(t, filepath.Join(resolvedParent, "CLAUDE.md"))
@@ -7158,7 +7241,7 @@ func TestPlanMachineAgentInstructionWritesThePointerBlock(t *testing.T) {
 	if planErr != nil {
 		t.Fatal(planErr)
 	}
-	if err := applyEdits([]plannedEdit{*edit}); err != nil {
+	if _, err := applyEdits([]plannedEdit{*edit}); err != nil {
 		t.Fatal(err)
 	}
 	got := readTestFile(t, filepath.Join(home, ".claude", "CLAUDE.md"))

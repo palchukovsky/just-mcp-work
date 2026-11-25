@@ -5196,6 +5196,95 @@ func TestInitReportsWorkspaceChangesOutsideDir(t *testing.T) {
 	}
 }
 
+type scopeReportFailingWriter struct {
+	err error
+	bytes.Buffer
+}
+
+func (w *scopeReportFailingWriter) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("The workspace root is")) {
+		return 0, w.err
+	}
+	n, err := w.Buffer.Write(p)
+	if err != nil {
+		return n, fmt.Errorf("write diagnostics: %w", err)
+	}
+	return n, nil
+}
+
+func partialInitScope(t *testing.T) (string, string, string) {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(root, "project")
+	mkdirs(t, root, "project", ".codex")
+	anchor := filepath.Join(root, ".mcp.json")
+	config := filepath.Join(root, ".codex", "config.toml")
+	if writeErr := os.WriteFile(anchor, []byte("{}\n"), 0o600); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if writeErr := os.WriteFile(config, []byte("# Operator config\n"), 0o600); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if chmodErr := os.Chmod(config, 0o444); chmodErr != nil {
+		t.Fatal(chmodErr)
+	}
+	t.Cleanup(func() {
+		if chmodErr := os.Chmod(config, 0o600); chmodErr != nil {
+			t.Error(chmodErr)
+		}
+	})
+	return project, anchor, config
+}
+
+func TestInitPartialFailureReportsOutsideDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file write permissions are not enforced consistently on Windows")
+	}
+	for _, failReport := range []bool{false, true} {
+		t.Run(fmt.Sprintf("report-error=%t", failReport), func(t *testing.T) {
+			project, anchor, config := partialInitScope(t)
+			args := append(
+				initArgsWithRunnerModesWithoutAI(project),
+				"--instructions-target",
+				"project",
+				"--write-mcp-config=true",
+				"--shell-permission",
+				"allow",
+				"--ai",
+				"codex",
+			)
+			var output, diagnostics bytes.Buffer
+			reportErr := errors.New("scope report output failed")
+			writer := &scopeReportFailingWriter{err: reportErr}
+			var diagnosticOutput io.Writer = &diagnostics
+			if failReport {
+				diagnosticOutput = writer
+			}
+			err := initWithBetaTest(false, args, strings.NewReader(""), &output, diagnosticOutput)
+			if err == nil || !errors.Is(err, os.ErrPermission) ||
+				!strings.Contains(err.Error(), config) {
+				t.Fatalf("init partial failure = %v, want original config write error", err)
+			}
+			if output.Len() != 0 {
+				t.Errorf("failed init printed success output: %q", output.String())
+			}
+			if failReport {
+				if !errors.Is(err, reportErr) {
+					t.Errorf("joined failure = %v, want report write error too", err)
+				}
+			} else {
+				_, listing, found := strings.Cut(diagnostics.String(), "Files written outside --dir:\n")
+				if !found || listing != "  "+anchor+"\n" {
+					t.Errorf("partial outside-dir report = %q, want only %s", diagnostics.String(), anchor)
+				}
+			}
+		})
+	}
+}
+
 func TestInitReportsSymlinkedInstructionDestinationOutsideDir(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlink creation may require elevated privileges on Windows")
