@@ -601,15 +601,23 @@ same task with any arguments. Both report `runs`, `measured_runs`, `last`,
 - Each runner subprocess call before a task starts has its own 30-second
   deadline, lowered to the task timeout when smaller: task discovery and
   included-project discovery for each runner in the project, the runner version
-  query, and task rediscovery. Exceeding one ends the run with `spawn_error`
-  and a message naming the runner call and its deadline. A successful version
-  query or task rediscovery after its deadline still proceeds; a successful
-  discovery call after its deadline does not.
+  query, and task rediscovery or command build. A step that succeeds after its
+  deadline is an error at every step, including task discovery, included-project
+  discovery, version queries, and rediscovery or command build.
   For `list_tasks` and `list_projects`, each runner discovery call has its own
   30-second deadline. The scan as a whole has none, so a large tree completes.
-  A hung call returns a call error naming the runner, project and deadline,
-  for example `scan workspace: just task discovery for app exceeded its 30s
-  deadline: ...`. The runner may embed the cause in its own error instead.
+  A hung or failing call becomes an error of that runner in that project, and
+  the scan continues. For example, the project's `errors.just` can contain
+  `just task discovery for app exceeded its 30s deadline`. Tasks reported after
+  expiry are discarded. Included-project discovery expiry also discards that
+  runner's tasks in that project; tasks reported with a plain discovery error
+  survive.
+  The runner may embed the deadline cause in its own error instead.
+  Launching a task absent because its runner's discovery failed ends with
+  `spawn_error`, for example `unknown task_id "just:test" for project "app";
+  just discovery error: just task discovery for app exceeded its 30s deadline`.
+  Version query and rediscovery expiry also end with `spawn_error`, with a
+  message naming the launch-time step and its deadline.
 - One server owns at most 32 concurrent runs, including runs still launching;
   further starts are rejected.
 - Shutdown begins when the client disconnects or the server receives an interrupt
@@ -617,7 +625,12 @@ same task with any arguments. Both report `runs`, `measured_runs`, `last`,
   `server shutdown`. The server refuses new runs once shutdown has begun.
 - `stop_run` works only for runs this server process started. A run owned by
   another process reports its `owner_pid` and is left alone. It also stops a
-  run still launching, which ends `cancelled`.
+  run still launching, which ends `cancelled`. After cancelling a launch,
+  `stop_run` waits at most 5 seconds, or until the request is cancelled. If the
+  launch does not resolve in that budget, it returns a tool error naming the run
+  and the bound:
+  `launch of run "<id>" did not stop within <duration>
+  after stop_run cancelled it`.
 - When the client sends a progress token, a synchronous run emits progress
   notifications every 10 seconds.
 
@@ -908,12 +921,24 @@ preflight refuses and names the files and the widened selection.
   wider `path` or `max_depth` when the project is absent from the list.
 - `<runner> task discovery for <path> exceeded its 30s deadline` - the named
   runner's task discovery hung on that project. Check its task file or the
-  service it waits on. The call error may embed the deadline in the runner's
-  own error (see the deadline rule above).
+  service it waits on. The expiry is recorded in the project's `errors` under
+  that runner's name, and its tasks in that project are discarded. A launch is
+  refused with `spawn_error` and
+  `unknown task_id ...; <runner> discovery error: ...`.
 - `<runner> included-project discovery for <path> exceeded its 30s deadline` -
   the named runner's included-project discovery hung on that project. Check
   its task file or the service it waits on. The deadline bounds that call,
-  regardless of the size of the tree.
+  regardless of the size of the tree. That runner's tasks are discarded in
+  that project, so launching one is refused with `spawn_error` and an
+  `unknown task_id` message carrying the discovery error.
+- `launch-time <runner> version query for task "<id>" exceeded its 30s deadline`
+  or `launch-time rediscovery of task "<id>" exceeded its 30s deadline` - the
+  launch step expired, including when it returned success after its deadline.
+  The launch is refused with `spawn_error`.
+- `<step> exceeded its task timeout of <d>` - the same deadline error when
+  the task timeout is lower than 30 seconds. `<step>` is one of the discovery,
+  included-project discovery, launch-time version query, or rediscovery steps
+  above; `<d>` is the selected timeout, for example `50ms`.
 - `unknown task_id "..." for project "..."` - a wrong ID, or a runner mode
   withheld the task. Check `list_tasks` with `names`, read the project
   warnings, and do not rebuild the task in a shell. If the task's runner
@@ -925,7 +950,8 @@ preflight refuses and names the files and the widened selection.
 - An empty task list with a project warning - the build tool is missing on this
   host. Nothing in the checkout is broken.
 - `status: error` on a project - read `errors`. Under a runner name a task file
-  could not be parsed and the other runners still work; under `worktree` the
+  could not be parsed, or that runner's discovery call failed or expired; the
+  other runners still work. Under `worktree` the
   Git worktree metadata could not be classified and every runner is fine, only
   the `worktree.main_checkout` annotation is missing.
 - `names and query must not be combined` - two exclusive task selectors in one

@@ -535,8 +535,10 @@ func (r *Runner) discoverCompose(
 ) (composeLayout, error) {
 	fingerprint, cacheable := composeFingerprint(projectDir, composeFiles)
 	cache := r.caches.Entry(projectDir)
-	cache.Mutex.Lock()
-	defer cache.Mutex.Unlock()
+	if err := cache.Lock(ctx); err != nil {
+		return composeLayout{}, fmt.Errorf("wait for compose discovery in %q: %w", projectDir, err)
+	}
+	defer cache.Unlock()
 	if cacheable && cache.Valid && cache.Fingerprint == fingerprint {
 		return cache.Value.clone(), cache.Err
 	}

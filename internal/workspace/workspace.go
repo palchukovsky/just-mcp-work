@@ -274,8 +274,8 @@ func (r *Registry) Discover(ctx context.Context, filter Filter) ([]Project, Prun
 	}
 	projects = filtered
 	included := make(map[includedProject]struct{})
-	for _, project := range projects {
-		if err := r.markIncluded(ctx, project, included, filter.CallDeadline); err != nil {
+	for i := range projects {
+		if err := r.markIncluded(ctx, &projects[i], included, filter.CallDeadline); err != nil {
 			return nil, Pruned{}, err
 		}
 	}
@@ -297,7 +297,7 @@ type includedProject struct {
 
 func (r *Registry) markIncluded(
 	ctx context.Context,
-	project Project,
+	project *Project,
 	included map[includedProject]struct{},
 	deadline runner.Deadline,
 ) error {
@@ -322,14 +322,20 @@ func (r *Registry) markIncluded(
 			deadline,
 		)
 		dirs, err := provider.IncludedProjectDirs(callCtx, project.Dir)
-		if ctx.Err() == nil && errors.Is(callCtx.Err(), context.DeadlineExceeded) {
-			err = runner.AttachCause(callCtx, err)
+		expired, err := runner.AttachCause(callCtx, err)
+		if ctx.Err() != nil {
 			cancelCall()
-			return err //nolint:wrapcheck // The cause already names the runner call and deadline.
+			return fmt.Errorf("find included projects for %s: %w", project.RelPath, ctx.Err())
 		}
 		cancelCall()
 		if err != nil {
-			return fmt.Errorf("find included projects for %s: %w", project.RelPath, err)
+			if expired {
+				delete(project.Tasks, name)
+			} else {
+				err = fmt.Errorf("%s included-project discovery for %s: %w", name, project.RelPath, err)
+			}
+			project.addIssue(name, err)
+			continue
 		}
 		for _, dir := range dirs {
 			clean := filepath.Clean(dir)
@@ -476,7 +482,6 @@ func (r *Registry) ResolveDir(relPath string) (string, error) {
 	return path, nil
 }
 
-//nolint:gocyclo // Runner issues, parent cancellation and call expiry have separate outcomes.
 func (r *Registry) inspect(
 	ctx context.Context,
 	dir string,
@@ -514,22 +519,21 @@ func (r *Registry) inspect(
 			deadline,
 		)
 		tasks, listErr := candidate.ListTasks(callCtx, dir)
-		if ctx.Err() == nil && errors.Is(callCtx.Err(), context.DeadlineExceeded) {
-			listErr = runner.AttachCause(callCtx, listErr)
+		expired, listErr := runner.AttachCause(callCtx, listErr)
+		if ctx.Err() != nil {
 			cancelCall()
-			// The cause already names the runner call and deadline.
-			return Project{}, false, listErr //nolint:wrapcheck
+			return Project{}, false, fmt.Errorf(
+				"%s task discovery for %s: %w",
+				candidate.Name(),
+				project.RelPath,
+				ctx.Err(),
+			)
+		}
+		if expired {
+			tasks = nil
 		}
 		cancelCall()
 		if listErr != nil {
-			if ctx.Err() != nil {
-				return Project{}, false, fmt.Errorf(
-					"%s task discovery for %s: %w",
-					candidate.Name(),
-					project.RelPath,
-					listErr,
-				)
-			}
 			project.addIssue(candidate.Name(), listErr)
 		}
 		if listErr == nil || len(tasks) > 0 {

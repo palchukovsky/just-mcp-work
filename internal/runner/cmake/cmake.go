@@ -624,6 +624,14 @@ func cachedBuildTargets(
 	buildFile *os.File,
 	cache *runner.DirCacheEntry[[]string],
 ) ([]string, error) {
+	if err := cache.Lock(ctx); err != nil {
+		return nil, fmt.Errorf(
+			"wait for Ninja target discovery in %q: %w",
+			filepath.Dir(buildPath),
+			err,
+		)
+	}
+	defer cache.Unlock()
 	info, err := buildFile.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("stat Ninja build file %q: %w", buildPath, err)
@@ -631,7 +639,7 @@ func cachedBuildTargets(
 	if info.Size() > maxNinjaBuildFileSize {
 		return nil, ninjaBuildFileSizeWarning(buildPath, fmt.Sprintf("%d bytes", info.Size()))
 	}
-	// Hashing and waiting for this tree's parse are not cancellable; the size cap bounds them.
+	// The cache wait is cancellable; hashing is bounded by the file size cap.
 	hasher := sha256.New()
 	size, err := io.Copy(hasher, io.LimitReader(buildFile, maxNinjaBuildFileSize+1))
 	if err != nil {
@@ -643,8 +651,6 @@ func cachedBuildTargets(
 			fmt.Sprintf("more than %d bytes", maxNinjaBuildFileSize),
 		)
 	}
-	cache.Mutex.Lock()
-	defer cache.Mutex.Unlock()
 	if cache.Valid && cache.Fingerprint == hex.EncodeToString(hasher.Sum(nil)) {
 		return slices.Clone(cache.Value), nil
 	}

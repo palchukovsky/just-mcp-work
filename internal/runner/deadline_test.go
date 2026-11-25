@@ -32,34 +32,96 @@ func TestCallContext(t *testing.T) {
 }
 
 func TestAttachCause(t *testing.T) {
-	cause := errors.New("runner call expired")
-	ctx, cancel := context.WithCancelCause(context.Background())
-	cancel(cause)
+	ctx, cancel := CallContext(
+		context.Background(),
+		"runner call",
+		Deadline{Timeout: time.Millisecond},
+	)
+	defer cancel()
+	<-ctx.Done()
+	cause := context.Cause(ctx)
 	wrapped := fmt.Errorf("runner: %w", cause)
 	other := errors.New("runner failed")
+	active, cancelActive := CallContext(
+		context.Background(),
+		"active call",
+		Deadline{Timeout: time.Hour},
+	)
+	defer cancelActive()
 	for _, tc := range []struct {
-		name string
-		err  error
-		want string
+		ctx     context.Context
+		err     error
+		want    error
+		name    string
+		combine bool
+		done    bool
 	}{
-		{name: "nil", want: cause.Error()},
-		{name: "already wrapped", err: wrapped, want: wrapped.Error()},
-		{name: "unwrapped", err: other, want: "runner call expired: runner failed"},
+		{name: "own expiry nil", ctx: ctx, want: cause, done: true},
+		{name: "own expiry wrapped", ctx: ctx, err: wrapped, want: wrapped, done: true},
+		{
+			name: "own expiry unwrapped", ctx: ctx, err: other, combine: true, done: true,
+			want: fmt.Errorf("%w: %w", cause, other),
+		},
+		{name: "no expiry", ctx: active, err: other, want: other},
+		{name: "nil", ctx: context.Background()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := AttachCause(ctx, tc.err)
-			if got.Error() != tc.want || !errors.Is(got, cause) {
-				t.Fatalf("attached cause = %v, want %q wrapping cause", got, tc.want)
+			done, got := AttachCause(tc.ctx, tc.err)
+			if done != tc.done {
+				t.Fatalf("context done = %t, want %t", done, tc.done)
+			}
+			if !tc.combine {
+				//nolint:errorlint // Identity proves the original error was returned unchanged.
+				if got != tc.want {
+					t.Fatalf("attached cause = %v, want unchanged %v", got, tc.want)
+				}
+			} else if got == nil || got.Error() != tc.want.Error() {
+				t.Fatalf("attached cause = %v, want %q", got, tc.want)
+			}
+			if context.Cause(tc.ctx) != nil && !errors.Is(got, cause) {
+				t.Fatalf("attached cause lost deadline: %v", got)
 			}
 			if tc.err != nil && !errors.Is(got, tc.err) {
 				t.Fatalf("attached cause lost runner error: %v", got)
 			}
 		})
 	}
-	if got := AttachCause(context.Background(), nil); got != nil {
-		t.Fatalf("no error or cause = %v, want nil", got)
+}
+
+type observedContext struct {
+	context.Context
+	observations int
+}
+
+func (ctx *observedContext) Value(key any) any {
+	ctx.observations++
+	return ctx.Context.Value(key)
+}
+
+func (ctx *observedContext) Err() error {
+	ctx.observations++
+	return ctx.Context.Err() //nolint:wrapcheck // Preserve the observed context's exact error.
+}
+
+func TestAttachCauseBeforeExpiry(t *testing.T) {
+	ctx, cancel := CallContext(
+		context.Background(),
+		"runner call",
+		Deadline{Timeout: 100 * time.Millisecond},
+	)
+	defer cancel()
+	observed := &observedContext{Context: ctx}
+	err := errors.New("runner failed before expiry")
+	done, got := AttachCause(observed, err)
+	<-ctx.Done()
+	if observed.observations != 1 {
+		t.Fatalf("context observations = %d, want 1", observed.observations)
 	}
-	if got := AttachCause(context.Background(), other); !errors.Is(got, other) {
-		t.Fatalf("no cause = %v, want original error", got)
+	if done {
+		t.Fatal("completed call became expired after the observation")
+	}
+	//nolint:errorlint // Identity proves the error agrees with the original observation.
+	if got != err {
+		t.Fatalf("attached cause = %v, want unchanged %v", got, err)
 	}
 }

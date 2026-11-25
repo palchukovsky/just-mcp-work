@@ -5,6 +5,7 @@
 package runner
 
 import (
+	"context"
 	"os"
 	"sync"
 )
@@ -19,15 +20,38 @@ type DirCache[V any] struct {
 	mutex   sync.Mutex
 }
 
-// DirCacheEntry holds a cached result and its input fingerprint. Callers hold Mutex
+// DirCacheEntry holds a cached result and its input fingerprint. Callers use Lock/Unlock
 // while checking or updating the entry and computing its value, so concurrent scans
 // of one directory share one computation. Each caller decides which results to cache.
 type DirCacheEntry[V any] struct {
 	Err         error
 	Value       V
+	admission   chan struct{}
 	Fingerprint string
-	Mutex       sync.Mutex
 	Valid       bool
+}
+
+// Lock waits for exclusive access or ctx cancellation, returning context.Cause(ctx).
+// It checks cancellation after acquiring and releases access before returning an error,
+// so even an already-cancelled context cannot acquire a free entry successfully.
+//
+//nolint:wrapcheck // Preserve the exact cancellation cause required by Lock's contract.
+func (e *DirCacheEntry[V]) Lock(ctx context.Context) error {
+	select {
+	case e.admission <- struct{}{}:
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
+	if err := context.Cause(ctx); err != nil {
+		e.Unlock()
+		return err
+	}
+	return nil
+}
+
+// Unlock releases exclusive access acquired by Lock.
+func (e *DirCacheEntry[V]) Unlock() {
+	<-e.admission
 }
 
 // Entry returns the directory's entry, creating it if necessary.
@@ -41,7 +65,7 @@ func (c *DirCache[V]) Entry(dir string) *DirCacheEntry[V] {
 		return entry
 	}
 	c.evictLocked()
-	entry := &DirCacheEntry[V]{}
+	entry := &DirCacheEntry[V]{admission: make(chan struct{}, 1)}
 	c.entries[dir] = entry
 	return entry
 }

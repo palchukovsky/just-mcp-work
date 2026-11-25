@@ -7,12 +7,14 @@ package cmake
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 )
@@ -93,17 +95,21 @@ func TestNinjaCacheReusesParsedTargetsAtLaunch(t *testing.T) {
 	r := New("")
 	task := permissionTask(t, r, dir, "cmake:target:build%2FDebug:app")
 	cache := r.caches.Entry(filepath.Join(dir, "build", "Debug"))
-	cache.Mutex.Lock()
+	if err := cache.Lock(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	before := cache.Value
-	cache.Mutex.Unlock()
+	cache.Unlock()
 	if len(before) == 0 {
 		t.Fatal("discovery did not cache targets")
 	}
 	if _, err := r.BuildCommand(t.Context(), dir, task, nil); err != nil {
 		t.Fatal(err)
 	}
-	cache.Mutex.Lock()
-	defer cache.Mutex.Unlock()
+	if err := cache.Lock(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer cache.Unlock()
 	if !cache.Valid || len(cache.Value) == 0 || &cache.Value[0] != &before[0] {
 		t.Fatal("unchanged build.ninja was reparsed at launch")
 	}
@@ -118,29 +124,91 @@ func TestNinjaCacheKeepsEntryAfterCancelledParse(t *testing.T) {
 		t.Fatal(err)
 	}
 	cache := r.caches.Entry(buildDir)
-	cache.Mutex.Lock()
+	if err := cache.Lock(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	valid := cache.Valid
 	fingerprint := cache.Fingerprint
 	value := slices.Clone(cache.Value)
-	cache.Mutex.Unlock()
+	cache.Unlock()
 	if !valid || len(value) == 0 {
 		t.Fatal("discovery did not cache targets")
 	}
 	writePermissionFile(t, filepath.Join(buildDir, ninjaBuildFileName), "build next: phony\n")
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
+	// Admit the cache wait, then cancel when the parser checks the context.
+	ctx := &cancelOnErrCheckContext{Context: t.Context(), cancelAt: 2}
 	_, err := r.listBuildDirTargets(ctx, buildDir, ninjaGenerator)
 	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "read lines:") {
 		t.Fatalf("parse cancellation error=%v", err)
 	}
-	cache.Mutex.Lock()
+	if lockErr := cache.Lock(t.Context()); lockErr != nil {
+		t.Fatal(lockErr)
+	}
 	unchanged := cache.Valid && cache.Fingerprint == fingerprint && slices.Equal(cache.Value, value)
-	cache.Mutex.Unlock()
+	cache.Unlock()
 	if !unchanged {
 		t.Fatal("cancelled parse changed the cached entry")
 	}
 	targets, err := r.listBuildDirTargets(t.Context(), buildDir, ninjaGenerator)
 	if err != nil || !slices.Equal(targets, []string{"next"}) {
 		t.Fatalf("live retry targets=%v, error=%v", targets, err)
+	}
+}
+
+func TestNinjaCacheCancelledAdmission(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		name := "cached"
+		if held {
+			name = "held"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeInternalBuildTree(t, dir, ninjaGenerator)
+			buildDir := filepath.Join(dir, "build", "Debug")
+			buildPath := filepath.Join(buildDir, ninjaBuildFileName)
+			r := New("")
+			if _, err := r.listBuildDirTargets(t.Context(), buildDir, ninjaGenerator); err != nil {
+				t.Fatal(err)
+			}
+			cache := r.caches.Entry(buildDir)
+			if held {
+				if err := cache.Lock(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				defer cache.Unlock()
+			}
+			// #nosec G304 -- buildPath is a fixed file in the test's temporary tree.
+			file, err := os.Open(buildPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if closeErr := file.Close(); closeErr != nil {
+					t.Error(closeErr)
+				}
+			})
+			cause := errors.New("Ninja discovery step cancelled")
+			ctx, cancel := context.WithCancelCause(t.Context())
+			cancel(cause)
+			done := make(chan error, 1)
+			go func() {
+				_, cacheErr := cachedBuildTargets(ctx, buildPath, file, cache)
+				done <- cacheErr
+			}()
+			select {
+			case waitErr := <-done:
+				if !errors.Is(waitErr, cause) ||
+					!strings.Contains(waitErr.Error(), "wait for Ninja target discovery") ||
+					!strings.Contains(waitErr.Error(), buildDir) {
+					t.Fatalf("Ninja cache admission = %v, want wait naming directory and cause", waitErr)
+				}
+			case <-time.After(500 * time.Millisecond):
+				t.Fatal("cancelled Ninja discovery waited for held cache entry")
+			}
+			offset, err := file.Seek(0, io.SeekCurrent)
+			if err != nil || offset != 0 {
+				t.Fatalf("cancelled Ninja discovery read build file: offset=%d, error=%v", offset, err)
+			}
+		})
 	}
 }

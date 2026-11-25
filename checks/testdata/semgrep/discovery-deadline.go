@@ -121,6 +121,16 @@ func boundedDiscovery(parent context.Context) {
 	provider.IncludedProjectDirs(ctx, dir)
 }
 
+// Documented limit: one binding shared by two calls passes the rule.
+func sharedDeadlineBinding(parent context.Context) {
+	ctx, cancel := runner.CallContext(parent, step, deadline)
+	defer cancel()
+	// ok: discovery-without-deadline
+	candidate.ListTasks(ctx, dir)
+	// ok: discovery-without-deadline
+	provider.IncludedProjectDirs(ctx, dir)
+}
+
 func nestedBoundedDiscovery(parent context.Context, scoped bool) {
 	ctx, cancel := runner.CallContext(parent, step, deadline)
 	defer cancel()

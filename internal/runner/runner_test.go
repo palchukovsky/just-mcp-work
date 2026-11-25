@@ -5,10 +5,30 @@
 package runner_test
 
 import (
+	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 )
+
+func TestSplitIssues(t *testing.T) {
+	cause := errors.New("runner call exceeded its deadline")
+	failure := errors.New("runner failed")
+	wrapped := fmt.Errorf("%w: %w", cause, failure)
+	warning, got := runner.SplitIssues(wrapped)
+	//nolint:errorlint // Identity proves multi-wrap formatting is preserved unchanged.
+	if warning != nil || got != wrapped || strings.Contains(got.Error(), "\n") {
+		t.Fatalf("multi-wrap split = (%v, %v), want unchanged one-line failure", warning, got)
+	}
+	warn := runner.MarkWarning(errors.New("runner warning"))
+	warning, got = runner.SplitIssues(errors.Join(warn, wrapped))
+	if !errors.Is(warning, warn) || errors.Is(warning, failure) ||
+		!errors.Is(got, cause) || !errors.Is(got, failure) || errors.Is(got, warn) {
+		t.Fatalf("mixed join split = (%v, %v), want separate warning and failure", warning, got)
+	}
+}
 
 func TestMatchDiscoveredTask(t *testing.T) {
 	backends := []struct {

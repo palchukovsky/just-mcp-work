@@ -245,7 +245,10 @@ func TestLaunchUnknownTaskIncludesDiscoveryIssue(t *testing.T) {
 type launchBlockingRunner struct {
 	handlerRunner
 	entered              chan struct{}
+	cache                *runner.DirCacheEntry[bool]
+	release              <-chan struct{}
 	cancelOnBuild        context.CancelCauseFunc
+	versionErr           error
 	discovery            bool
 	version              bool
 	wrapCause            bool
@@ -255,13 +258,18 @@ type launchBlockingRunner struct {
 type slowDiscoveryRunner struct {
 	handlerRunner
 	name          string
+	hangDir       string
 	listDelay     time.Duration
 	includedDelay time.Duration
 }
 
 func (r slowDiscoveryRunner) Name() string { return r.name }
 
-func (r slowDiscoveryRunner) ListTasks(ctx context.Context, _ string) ([]runner.Task, error) {
+func (r slowDiscoveryRunner) ListTasks(ctx context.Context, dir string) ([]runner.Task, error) {
+	if dir == r.hangDir {
+		<-ctx.Done()
+		return nil, fmt.Errorf("list tasks: %w", ctx.Err())
+	}
 	if err := waitDiscoveryCall(ctx, r.listDelay); err != nil {
 		return nil, err
 	}
@@ -358,6 +366,9 @@ func TestLaunchHealthyScanExceedsCallDeadline(t *testing.T) {
 }
 
 func (r *launchBlockingRunner) RunnerVersion(ctx context.Context) (string, error) {
+	if r.versionErr != nil {
+		return "", r.versionErr
+	}
 	if r.version {
 		close(r.entered)
 		<-ctx.Done()
@@ -403,10 +414,21 @@ func (r *launchBlockingRunner) BuildCommand(
 		r.cancelOnBuild(errors.New("cancelled after command construction"))
 		return r.handlerRunner.BuildCommand(ctx, dir, task, args)
 	}
-	if r.succeedAfterDeadline && (r.discovery || r.version) {
+	if r.versionErr != nil || r.succeedAfterDeadline && (r.discovery || r.version) {
 		return (taskTimeoutRunner{handlerRunner: r.handlerRunner}).BuildCommand(ctx, dir, task, args)
 	}
 	close(r.entered)
+	if r.cache != nil {
+		if err := r.cache.Lock(ctx); err != nil {
+			return nil, fmt.Errorf("wait for discovery cache: %w", err)
+		}
+		defer r.cache.Unlock()
+		return r.handlerRunner.BuildCommand(ctx, dir, task, args)
+	}
+	if r.release != nil {
+		<-r.release
+		return nil, fmt.Errorf("wait for launch release: %w", context.Cause(ctx))
+	}
 	<-ctx.Done()
 	if r.succeedAfterDeadline {
 		return (taskTimeoutRunner{handlerRunner: r.handlerRunner}).BuildCommand(ctx, dir, task, args)
@@ -633,12 +655,12 @@ func TestListTasksDiscoveryDeadline(t *testing.T) {
 				t.Fatalf("list_tasks did not return within the test deadline: %v", ctx.Err())
 			}
 			deadline := `fake task discovery for . exceeded its 50ms deadline`
-			want := "scan workspace: " + deadline + ": list tasks: context deadline exceeded"
+			want := deadline + ": list tasks: context deadline exceeded"
 			if wrapCause {
-				want = "scan workspace: list tasks: " + deadline
+				want = "list tasks: " + deadline
 			}
-			if err != nil || result == nil || !result.IsError ||
-				output.Error == nil || output.Error.Message != want {
+			if err != nil || (result != nil && result.IsError) ||
+				output.Error != nil || output.Errors["fake"] != want || len(output.Tasks) != 0 {
 				t.Fatalf(
 					"list_tasks deadline = %#v, result=%#v, err=%v, error=%+v, want %q",
 					output, result, err, output.Error, want,
@@ -663,18 +685,81 @@ func TestListProjectsDiscoveryDeadline(t *testing.T) {
 				t.Fatalf("list_projects did not return within the test deadline: %v", ctx.Err())
 			}
 			deadline := `fake task discovery for . exceeded its 50ms deadline`
-			want := "scan workspace: " + deadline + ": list tasks: context deadline exceeded"
+			want := deadline + ": list tasks: context deadline exceeded"
 			if wrapCause {
-				want = "scan workspace: list tasks: " + deadline
+				want = "list tasks: " + deadline
 			}
-			if err != nil || result == nil || !result.IsError ||
-				output.Error == nil || output.Error.Message != want {
+			if err != nil || (result != nil && result.IsError) || output.Error != nil ||
+				len(output.Projects) != 1 {
 				t.Fatalf(
 					"list_projects deadline = %#v, result=%#v, err=%v, error=%+v, want %q",
 					output, result, err, output.Error, want,
 				)
 			}
+			if project := output.Projects[0]; project.Status != "error" || project.Errors["fake"] != want {
+				t.Fatalf("list_projects runner issue = %+v, want %q", project, want)
+			}
 		})
+	}
+}
+
+//nolint:gocyclo // Check project, task and launch responses for the same partial scan.
+func TestListDiscoveryKeepsHealthyProject(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"hung", "healthy"} {
+		dir := filepath.Join(root, name)
+		if err := os.Mkdir(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "justfile"), []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server := newRunnerTestServer(t, root, slowDiscoveryRunner{
+		name: "fake", hangDir: filepath.Join(root, "hung"),
+	})
+	server.listDiscoveryTimeout = time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	result, output, err := server.listProjects(ctx, nil, listProjectsInput{})
+	if err != nil || (result != nil && result.IsError) ||
+		output.Error != nil || len(output.Projects) != 3 {
+		t.Fatalf("partial list_projects = %+v, %v, want all three projects", output, err)
+	}
+	wantIssue := "fake task discovery for hung exceeded its 1s deadline: " +
+		"list tasks: context deadline exceeded"
+	for _, project := range output.Projects {
+		if project.RelPath == "hung" {
+			if project.Status != "error" || project.Errors["fake"] != wantIssue {
+				t.Fatalf("hung project = %+v, want runner issue %q", project, wantIssue)
+			}
+		} else if project.Status != "ready" || len(project.Errors) != 0 {
+			t.Fatalf("healthy project changed: %+v", project)
+		}
+	}
+	for _, path := range []string{"healthy", "hung"} {
+		result, tasks, err := server.listTasks(ctx, nil, listTasksInput{ProjectPath: path})
+		if err != nil || (result != nil && result.IsError) || tasks.Error != nil {
+			t.Fatalf("list_tasks(%q) = %+v, %v, want no call error", path, tasks, err)
+		}
+		if path == "healthy" {
+			if len(tasks.Tasks) != 1 || tasks.Tasks[0].ID != "fake:echo" || len(tasks.Errors) != 0 {
+				t.Fatalf("healthy tasks = %+v, want fake:echo without issues", tasks)
+			}
+		} else if len(tasks.Tasks) != 0 || tasks.Errors["fake"] != wantIssue {
+			t.Fatalf("hung tasks = %+v, want no tasks and runner issue %q", tasks, wantIssue)
+		}
+	}
+	timeout := int64(20)
+	run, _, receipt := server.startTaskRun(ctx, runTaskInput{
+		ProjectPath: "hung", TaskID: "fake:echo", TaskTimeoutMS: &timeout,
+	})
+	want := `unknown task_id "fake:echo" for project "hung"; fake discovery error: ` +
+		"fake task discovery for hung exceeded its task timeout of 20ms: " +
+		"list tasks: context deadline exceeded"
+	if ctx.Err() != nil || run != nil ||
+		receipt.Status != runstore.StatusSpawnError || receipt.Message != want {
+		t.Fatalf("hung launch = %+v, want spawn_error with %q", receipt, want)
 	}
 }
 
@@ -687,43 +772,69 @@ func TestListDiscoveryDefaultDeadline(t *testing.T) {
 
 func TestLaunchDiscoveryDeadlines(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		step      string
-		bareError string
-		wrapper   string
-		discovery bool
+		versionErr error
+		name       string
+		step       string
+		bareError  string
+		wrapper    string
+		wrapCauses []bool
+		timeoutMS  int64
+		discovery  bool
+		included   bool
 	}{
 		{
-			name:      "project discovery",
-			discovery: true,
-			step:      `fake task discovery for .`,
-			bareError: "list tasks: context deadline exceeded",
-			wrapper:   "scan workspace: list tasks: ",
+			name:       "project discovery",
+			timeoutMS:  50,
+			discovery:  true,
+			step:       `fake task discovery for .`,
+			bareError:  "list tasks: context deadline exceeded",
+			wrapper:    "list tasks: ",
+			wrapCauses: []bool{false, true},
 		},
 		{
-			name:      "runner version",
-			step:      `launch-time fake version query for task "fake:echo"`,
-			bareError: "runner version: context deadline exceeded",
-			wrapper:   "runner version: ",
+			name:       "included-project discovery",
+			timeoutMS:  50,
+			discovery:  true,
+			included:   true,
+			step:       `fake included-project discovery for .`,
+			bareError:  "test discovery call: context deadline exceeded",
+			wrapCauses: []bool{false},
+		},
+		{
+			name:       "runner version",
+			timeoutMS:  50,
+			step:       `launch-time fake version query for task "fake:echo"`,
+			bareError:  "runner version: context deadline exceeded",
+			wrapper:    "runner version: ",
+			wrapCauses: []bool{false, true},
+		},
+		{
+			name:       "plain runner version error",
+			timeoutMS:  1000,
+			versionErr: errors.New("version query failed"),
+			wrapCauses: []bool{false},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, wrapCause := range []bool{false, true} {
+			for _, wrapCause := range tc.wrapCauses {
 				t.Run(fmt.Sprintf("wrapCause=%t", wrapCause), func(t *testing.T) {
-					r := &launchBlockingRunner{
-						entered:   make(chan struct{}),
-						discovery: tc.discovery,
-						version:   !tc.discovery,
-						wrapCause: wrapCause,
+					var r runner.Runner = &launchBlockingRunner{
+						entered:    make(chan struct{}),
+						discovery:  tc.discovery,
+						version:    !tc.discovery,
+						wrapCause:  wrapCause,
+						versionErr: tc.versionErr,
+					}
+					if tc.included {
+						r = slowDiscoveryRunner{name: "fake", includedDelay: time.Second}
 					}
 					server := newRunnerTestServer(t, t.TempDir(), r)
 					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 					defer cancel()
-					timeout := int64(50)
 					run, _, receipt := server.startTaskRun(ctx, runTaskInput{
 						ProjectPath:   ".",
 						TaskID:        "fake:echo",
-						TaskTimeoutMS: &timeout,
+						TaskTimeoutMS: &tc.timeoutMS,
 					})
 					if run != nil {
 						if err := run.Stop(); err != nil {
@@ -733,13 +844,17 @@ func TestLaunchDiscoveryDeadlines(t *testing.T) {
 					if ctx.Err() != nil {
 						t.Fatalf("%s did not return within the test deadline: %v", tc.name, ctx.Err())
 					}
+					if tc.versionErr != nil {
+						assertLaunchWithoutRunnerVersion(t, server, run, receipt)
+						return
+					}
 					deadline := tc.step + " exceeded its task timeout of 50ms"
 					want := deadline + ": " + tc.bareError
-					if tc.discovery {
-						want = "scan workspace: " + want
-					}
 					if wrapCause {
 						want = tc.wrapper + deadline
+					}
+					if tc.discovery {
+						want = `unknown task_id "fake:echo" for project "."; fake discovery error: ` + want
 					}
 					if run != nil || receipt.Status != runstore.StatusSpawnError ||
 						receipt.Message != want {
@@ -755,6 +870,22 @@ func TestLaunchDiscoveryDeadlines(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func assertLaunchWithoutRunnerVersion(
+	t *testing.T,
+	server *Server,
+	run *executor.Run,
+	receipt runTaskOutput,
+) {
+	t.Helper()
+	if run == nil || receipt.Status == runstore.StatusSpawnError {
+		t.Fatalf("plain version error prevented launch: %#v", receipt)
+	}
+	meta, err := server.store.Get(run.Meta().RunID)
+	if err != nil || meta.RunnerVersion != "" || meta.Status == runstore.StatusSpawnError {
+		t.Fatalf("plain version error ledger = %#v, %v", meta, err)
 	}
 }
 
@@ -782,11 +913,11 @@ func TestListTasksSuccessfulDiscoveryAfterDeadline(t *testing.T) {
 	if ctx.Err() != nil {
 		t.Fatalf("list_tasks did not return within the test deadline: %v", ctx.Err())
 	}
-	want := `scan workspace: fake task discovery for app exceeded its 50ms deadline`
-	if err != nil || result == nil || !result.IsError ||
-		output.Error == nil || output.Error.Message != want || len(output.Tasks) != 0 {
+	want := `fake task discovery for app exceeded its 50ms deadline`
+	if err != nil || (result != nil && result.IsError) ||
+		output.Error != nil || output.Errors["fake"] != want || len(output.Tasks) != 0 {
 		t.Fatalf(
-			"successful discovery after deadline = %#v, err=%v, error=%+v, want call error %q",
+			"successful discovery after deadline = %#v, err=%v, error=%+v, want runner issue %q",
 			output, err, output.Error, want,
 		)
 	}
@@ -802,13 +933,16 @@ func TestListProjectsSuccessfulDiscoveryAfterDeadline(t *testing.T) {
 	if ctx.Err() != nil {
 		t.Fatalf("list_projects did not return within the test deadline: %v", ctx.Err())
 	}
-	want := `scan workspace: fake task discovery for app exceeded its 50ms deadline`
-	if err != nil || result == nil || !result.IsError ||
-		output.Error == nil || output.Error.Message != want || len(output.Projects) != 0 {
+	want := `fake task discovery for app exceeded its 50ms deadline`
+	if err != nil || (result != nil && result.IsError) ||
+		output.Error != nil || len(output.Projects) != 1 {
 		t.Fatalf(
-			"successful discovery after deadline = %#v, err=%v, error=%+v, want call error %q",
+			"successful discovery after deadline = %#v, err=%v, error=%+v, want runner issue %q",
 			output, err, output.Error, want,
 		)
+	}
+	if project := output.Projects[0]; project.Status != "error" || project.Errors["fake"] != want {
+		t.Fatalf("late discovery project = %+v, want runner issue %q", project, want)
 	}
 }
 
@@ -830,7 +964,8 @@ func TestLaunchSuccessfulDiscoveryAfterDeadline(t *testing.T) {
 	if ctx.Err() != nil {
 		t.Fatalf("run_task did not return within the test deadline: %v", ctx.Err())
 	}
-	want := `scan workspace: fake task discovery for app` +
+	want := `unknown task_id "fake:echo" for project "app"; fake discovery error: ` +
+		`fake task discovery for app` +
 		" exceeded its task timeout of 50ms"
 	if run != nil || receipt.Status != runstore.StatusSpawnError || receipt.Message != want {
 		t.Fatalf("successful discovery after deadline = %#v, want spawn_error with %q", receipt, want)
@@ -841,7 +976,7 @@ func TestLaunchSuccessfulDiscoveryAfterDeadline(t *testing.T) {
 	}
 }
 
-func TestLaunchSuccessfulVersionAfterDeadline(t *testing.T) {
+func TestLaunchRejectsSuccessfulVersionAfterDeadline(t *testing.T) {
 	r := &launchBlockingRunner{
 		entered: make(chan struct{}), version: true, succeedAfterDeadline: true,
 	}
@@ -854,18 +989,22 @@ func TestLaunchSuccessfulVersionAfterDeadline(t *testing.T) {
 		TaskID:        "fake:echo",
 		TaskTimeoutMS: &timeout,
 	})
-	if run == nil {
-		t.Fatalf("successful version after deadline = %#v, want started process", receipt)
-	}
-	if err := run.Stop(); err != nil {
-		t.Fatal(err)
+	if run != nil {
+		if err := run.Stop(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if ctx.Err() != nil {
 		t.Fatalf("runner version did not return within the test deadline: %v", ctx.Err())
 	}
-	meta, err := server.store.Get(run.Meta().RunID)
-	if err != nil || meta.RunnerVersion != "late-test" {
-		t.Fatalf("late version metadata = %#v, %v, want runner_version late-test", meta, err)
+	want := `launch-time fake version query for task "fake:echo" exceeded its task timeout of 50ms`
+	if run != nil || receipt.Status != runstore.StatusSpawnError || receipt.Message != want {
+		t.Fatalf("late version receipt = %#v, want no process and spawn_error with %q", receipt, want)
+	}
+	meta, err := server.store.Get(receipt.RunID)
+	if err != nil || meta.Status != runstore.StatusSpawnError ||
+		meta.Error != want || meta.RunnerVersion != "" {
+		t.Fatalf("late version ledger = %#v, %v, want spawn_error without runner_version", meta, err)
 	}
 }
 
@@ -912,7 +1051,7 @@ func TestLaunchRediscoveryDeadline(t *testing.T) {
 	}
 }
 
-func TestLaunchSuccessfulBuildAfterRediscoveryDeadline(t *testing.T) {
+func TestLaunchRejectsSuccessfulBuildAfterRediscoveryDeadline(t *testing.T) {
 	r := &launchBlockingRunner{entered: make(chan struct{}), succeedAfterDeadline: true}
 	server := newRunnerTestServer(t, t.TempDir(), r)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -923,11 +1062,19 @@ func TestLaunchSuccessfulBuildAfterRediscoveryDeadline(t *testing.T) {
 		TaskID:        "fake:echo",
 		TaskTimeoutMS: &timeout,
 	})
-	if run == nil {
-		t.Fatalf("successful build after deadline = %#v, want started process", receipt)
+	if run != nil {
+		if err := run.Stop(); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := run.Stop(); err != nil {
-		t.Fatal(err)
+	want := `launch-time rediscovery of task "fake:echo" exceeded its task timeout of 50ms`
+	if ctx.Err() != nil || run != nil ||
+		receipt.Status != runstore.StatusSpawnError || receipt.Message != want {
+		t.Fatalf("late build receipt = %#v, want no process and spawn_error with %q", receipt, want)
+	}
+	meta, err := server.store.Get(receipt.RunID)
+	if err != nil || meta.Status != runstore.StatusSpawnError || meta.Error != want {
+		t.Fatalf("late build ledger = %#v, %v, want spawn_error with %q", meta, err, want)
 	}
 }
 
@@ -1126,5 +1273,123 @@ func TestStopLaunchPromotedToLiveRun(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("stop_run did not stop promoted launch")
+	}
+}
+
+func TestStopLaunchCacheWait(t *testing.T) {
+	var cache runner.DirCache[bool]
+	entry := cache.Entry(t.TempDir())
+	if err := entry.Lock(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer entry.Unlock()
+	r := &launchBlockingRunner{entered: make(chan struct{}), cache: entry}
+	server := newRunnerTestServer(t, t.TempDir(), r)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	receipts := make(chan runTaskOutput, 1)
+	go func() {
+		_, _, receipt := server.startTaskRun(ctx, runTaskInput{
+			ProjectPath: ".",
+			TaskID:      "fake:echo",
+		})
+		receipts <- receipt
+	}()
+	select {
+	case <-r.entered:
+	case <-ctx.Done():
+		t.Fatal("launch did not reach cache wait")
+	}
+	_, listed, err := server.listRuns(ctx, nil, listRunsInput{})
+	if err != nil || len(listed.Runs) != 1 {
+		t.Fatalf("launching runs = %#v, %v", listed, err)
+	}
+	runID := listed.Runs[0].RunID
+	stopped := make(chan runStatusOutput, 1)
+	go func() {
+		_, output, stopErr := server.stopRun(ctx, nil, stopRunInput{RunID: runID})
+		if stopErr != nil {
+			t.Errorf("stop cache-blocked launch: %v", stopErr)
+		}
+		stopped <- output
+	}()
+	select {
+	case output := <-stopped:
+		if output.Error != nil || output.Status != runstore.StatusCancelled ||
+			!strings.Contains(output.Message, "launch stopped by stop_run") {
+			t.Fatalf("stop cache-blocked launch = %#v, want cancelled with stop_run cause", output)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("stop_run did not cancel launch while cache entry was held")
+	}
+	select {
+	case receipt := <-receipts:
+		if receipt.Status != runstore.StatusCancelled {
+			t.Fatalf("cache-blocked launch = %#v, want cancelled with stop_run cause", receipt)
+		}
+		assertCancelledLaunchLedger(t, server, receipt)
+	case <-ctx.Done():
+		t.Fatal("cache-blocked launch did not resolve")
+	}
+}
+
+func TestStopLaunchResolutionBound(t *testing.T) {
+	release := make(chan struct{})
+	r := &launchBlockingRunner{entered: make(chan struct{}), release: release}
+	server := newRunnerTestServer(t, t.TempDir(), r)
+	server.config.Grace = 5 * time.Millisecond
+	budget := shutdownBudget(server.config.Grace)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	receipts := make(chan runTaskOutput, 1)
+	go func() {
+		_, _, receipt := server.startTaskRun(ctx, runTaskInput{
+			ProjectPath: ".",
+			TaskID:      "fake:echo",
+		})
+		receipts <- receipt
+	}()
+	defer func() {
+		close(release)
+		select {
+		case <-receipts:
+		case <-ctx.Done():
+			t.Error("released launch did not resolve")
+		}
+	}()
+	select {
+	case <-r.entered:
+	case <-ctx.Done():
+		t.Fatal("launch did not enter uncancellable wait")
+	}
+	_, listed, err := server.listRuns(ctx, nil, listRunsInput{})
+	if err != nil || len(listed.Runs) != 1 {
+		t.Fatalf("launching runs = %#v, %v", listed, err)
+	}
+	runID := listed.Runs[0].RunID
+	want := fmt.Sprintf(
+		"launch of run %q did not stop within %s after stop_run cancelled it",
+		runID,
+		budget,
+	)
+	stopped := make(chan runStatusOutput, 1)
+	started := time.Now()
+	go func() {
+		result, output, stopErr := server.stopRun(ctx, nil, stopRunInput{RunID: runID})
+		if stopErr != nil || result == nil || !result.IsError {
+			t.Errorf("stop unresolved launch = %#v, %v, want tool error", result, stopErr)
+		}
+		stopped <- output
+	}()
+	select {
+	case output := <-stopped:
+		if output.Error == nil || output.Error.Message != want {
+			t.Fatalf("stop unresolved launch = %#v, want %q", output, want)
+		}
+		if elapsed := time.Since(started); elapsed < budget {
+			t.Fatalf("stop_run returned after %s, before launch resolution budget %s", elapsed, budget)
+		}
+	case <-time.After(budget + 500*time.Millisecond):
+		t.Fatal("stop_run exceeded launch resolution budget")
 	}
 }

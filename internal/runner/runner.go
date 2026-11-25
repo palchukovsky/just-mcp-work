@@ -77,6 +77,9 @@ func SplitIssues(err error) (warning, failure error) {
 			warning = errors.Join(warning, childWarning)
 			failure = errors.Join(failure, childFailure)
 		}
+		if warning == nil {
+			return nil, err
+		}
 		return warning, failure
 	}
 	wrapped := errors.Unwrap(err)
