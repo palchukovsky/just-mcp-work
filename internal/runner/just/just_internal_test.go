@@ -7,6 +7,7 @@ package just
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,6 +16,41 @@ import (
 
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 )
+
+func TestCollectSourcesRejectsInvalidModule(t *testing.T) {
+	tests := []struct {
+		name       string
+		dump       string
+		modulePath string
+	}{
+		{
+			name:       "direct",
+			dump:       `{"modules":{"tools":[]}}`,
+			modulePath: "tools",
+		},
+		{
+			name:       "nested",
+			dump:       `{"modules":{"tools":{"module_path":"tools","modules":{"inner":[]}}}}`,
+			modulePath: "tools::inner",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var dump justDump
+			if err := json.Unmarshal([]byte(test.dump), &dump); err != nil {
+				t.Fatal(err)
+			}
+			err := collectSources(dump, make(map[string]struct{}))
+			want := `decode just module "` + test.modulePath + `"`
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("collectSources error = %v, want %s", err, want)
+			}
+			if _, ok := errors.AsType[*json.UnmarshalTypeError](err); !ok {
+				t.Fatalf("collectSources error = %v, want wrapped JSON type error", err)
+			}
+		})
+	}
+}
 
 func TestTasksFromDumpRejectsInvalidModuleMetadata(t *testing.T) {
 	_, err := tasksFromDump(justDump{

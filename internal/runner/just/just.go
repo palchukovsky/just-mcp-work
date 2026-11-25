@@ -182,7 +182,9 @@ func (r *Runner) IncludedProjectDirs(ctx context.Context, projectDir string) ([]
 		return nil, err
 	}
 	sources := make(map[string]struct{})
-	collectSources(dump, sources)
+	if err := collectSources(dump, sources); err != nil {
+		return nil, err
+	}
 	dirs := make([]string, 0, len(sources))
 	for source := range sources {
 		dirs = append(dirs, filepath.Dir(source))
@@ -227,21 +229,32 @@ func (r *Runner) dump(ctx context.Context, projectDir string) (justDump, error) 
 	// source gates discovery and launch at 1.39.0, which supports --one
 	// and marks [private] recipes private.
 	if dump.Source == "" {
-		return justDump{}, fmt.Errorf("just dump has no source path: just-mcp-work needs just %s or newer", minimumJustVersion)
+		return justDump{}, fmt.Errorf(
+			"just dump has no source path: just-mcp-work needs just %s or newer",
+			minimumJustVersion,
+		)
 	}
 	return dump, nil
 }
 
-func collectSources(dump justDump, sources map[string]struct{}) {
+func collectSources(dump justDump, sources map[string]struct{}) error {
 	if dump.Source != "" {
 		sources[filepath.Clean(dump.Source)] = struct{}{}
 	}
-	for _, raw := range dump.Modules {
+	for _, moduleName := range sortedModuleNames(dump.Modules) {
 		var module justDump
-		if json.Unmarshal(raw, &module) == nil {
-			collectSources(module, sources)
+		if err := json.Unmarshal(dump.Modules[moduleName], &module); err != nil {
+			return fmt.Errorf(
+				"decode just module %q: %w",
+				joinNamepath(dump.ModulePath, moduleName),
+				err,
+			)
+		}
+		if err := collectSources(module, sources); err != nil {
+			return err
 		}
 	}
+	return nil
 }
 
 func tasksFromDump(dump justDump) ([]runner.Task, error) {
