@@ -1,0 +1,44 @@
+# Runner paths must never wait on a context-free lock across a subprocess.
+# Only the sync.Mutex field DirCache.mutex is exempt; the file is still checked.
+# Tests deliberately use locks to coordinate cancellation and are excluded.
+rules:
+  - id: runner-context-free-lock
+    message: >-
+      Waits on a runner path must honour cancellation. Use context-aware
+      admission such as runner.DirCacheEntry instead of sync.Mutex or sync.RWMutex.
+    severity: ERROR
+    languages: [go]
+    patterns:
+      - pattern-either:
+          - pattern: var $LOCK $TYPE
+          - pattern: var $LOCK $TYPE = $VALUE
+          - pattern: $TYPE{}
+          - pattern: new($TYPE)
+          - pattern: type $ALIAS $TYPE
+          - pattern: type $ALIAS = $TYPE
+          - pattern: |
+              type $STATE struct {
+                ...
+                $TYPE
+                ...
+              }
+          - patterns:
+              - pattern: |
+                  type $STATE struct {
+                    ...
+                    $LOCK $TYPE
+                    ...
+                  }
+              - metavariable-comparison:
+                  comparison: >-
+                    str($STATE) != "DirCache" or str($LOCK) != "mutex"
+                    or str($TYPE) != "sync.Mutex"
+      - metavariable-regex:
+          metavariable: $TYPE
+          regex: ^\**sync\.(Mutex|RWMutex)$
+      - focus-metavariable: $TYPE
+    paths:
+      include:
+        - "/internal/runner/**"
+      exclude:
+        - "**/*_test.go"

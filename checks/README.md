@@ -76,6 +76,10 @@ The others match at any depth on purpose: `**/*_test.go`, `**/vendor/**`,
   nested blocks. One binding shared by two calls passes; a fresh deadline for
   each call, reassignment, shadowing, the deadline's value and expiry handling
   through `runner.AttachCause` are not checked.
+- `runner-locks.yml` - no `sync.Mutex` or `sync.RWMutex` on runner paths:
+  waits must honour cancellation. Scoped to `/internal/runner/**` with tests
+  excluded; only the `sync.Mutex` field `DirCache.mutex` is exempt. Tested by
+  `runner-locks.go`.
 
 ## Rule tests
 
