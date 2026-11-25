@@ -609,7 +609,9 @@ same task with any arguments. Both report `runs`, `measured_runs`, `last`,
   A hung or failing call becomes an error of that runner in that project, and
   the scan continues. For example, the project's `errors.just` can contain
   `just task discovery for app exceeded its 30s deadline`. Tasks reported after
-  expiry are discarded; tasks reported with a plain discovery error survive.
+  expiry are discarded. Included-project discovery expiry also discards that
+  runner's tasks in that project; tasks reported with a plain discovery error
+  survive.
   The runner may embed the deadline cause in its own error instead.
   Launching a task absent because its runner's discovery failed ends with
   `spawn_error`, for example `unknown task_id "just:test" for project "app";
@@ -925,7 +927,9 @@ preflight refuses and names the files and the widened selection.
 - `<runner> included-project discovery for <path> exceeded its 30s deadline` -
   the named runner's included-project discovery hung on that project. Check
   its task file or the service it waits on. The deadline bounds that call,
-  regardless of the size of the tree.
+  regardless of the size of the tree. That runner's tasks are discarded in
+  that project, so launching one is refused with `spawn_error` and an
+  `unknown task_id` message carrying the discovery error.
 - `launch-time <runner> version query for task "<id>" exceeded its 30s deadline`
   or `launch-time rediscovery of task "<id>" exceeded its 30s deadline` - the
   launch step expired, including when it returned success after its deadline.

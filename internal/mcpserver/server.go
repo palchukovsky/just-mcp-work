@@ -1284,7 +1284,7 @@ func (s *Server) startTaskRun(
 		}
 		if versionErr == nil {
 			handle.Meta.RunnerVersion = runnerVersion
-		} else if runner.CallDeadlineExceeded(versionCtx) {
+		} else if errors.Is(versionCtx.Err(), context.DeadlineExceeded) {
 			return nil, stats, receiptForHandle(handle, s.reject(handle, versionErr))
 		}
 	}
@@ -1316,11 +1316,11 @@ func (s *Server) startTaskRun(
 	} else {
 		cmd, err = candidate.BuildCommand(buildCtx, project.Dir, task, input.Arguments)
 	}
+	err = runner.AttachCause(buildCtx, err)
 	if launchCtx.Err() != nil {
 		reason := fmt.Errorf("rediscovery of task %q: %w", task.ID, context.Cause(launchCtx))
 		return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
 	}
-	err = runner.AttachCause(buildCtx, err)
 	if err != nil {
 		return nil, stats, receiptForHandle(handle, s.reject(handle, err))
 	}

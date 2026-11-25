@@ -768,34 +768,49 @@ func TestListDiscoveryDefaultDeadline(t *testing.T) {
 
 func TestLaunchDiscoveryDeadlines(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		step      string
-		bareError string
-		wrapper   string
-		discovery bool
+		name       string
+		step       string
+		bareError  string
+		wrapper    string
+		wrapCauses []bool
+		discovery  bool
+		included   bool
 	}{
 		{
-			name:      "project discovery",
-			discovery: true,
-			step:      `fake task discovery for .`,
-			bareError: "list tasks: context deadline exceeded",
-			wrapper:   "list tasks: ",
+			name:       "project discovery",
+			discovery:  true,
+			step:       `fake task discovery for .`,
+			bareError:  "list tasks: context deadline exceeded",
+			wrapper:    "list tasks: ",
+			wrapCauses: []bool{false, true},
 		},
 		{
-			name:      "runner version",
-			step:      `launch-time fake version query for task "fake:echo"`,
-			bareError: "runner version: context deadline exceeded",
-			wrapper:   "runner version: ",
+			name:       "included-project discovery",
+			discovery:  true,
+			included:   true,
+			step:       `fake included-project discovery for .`,
+			bareError:  "test discovery call: context deadline exceeded",
+			wrapCauses: []bool{false},
+		},
+		{
+			name:       "runner version",
+			step:       `launch-time fake version query for task "fake:echo"`,
+			bareError:  "runner version: context deadline exceeded",
+			wrapper:    "runner version: ",
+			wrapCauses: []bool{false, true},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, wrapCause := range []bool{false, true} {
+			for _, wrapCause := range tc.wrapCauses {
 				t.Run(fmt.Sprintf("wrapCause=%t", wrapCause), func(t *testing.T) {
-					r := &launchBlockingRunner{
+					var r runner.Runner = &launchBlockingRunner{
 						entered:   make(chan struct{}),
 						discovery: tc.discovery,
 						version:   !tc.discovery,
 						wrapCause: wrapCause,
+					}
+					if tc.included {
+						r = slowDiscoveryRunner{name: "fake", includedDelay: time.Second}
 					}
 					server := newRunnerTestServer(t, t.TempDir(), r)
 					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

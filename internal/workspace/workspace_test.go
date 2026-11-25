@@ -171,6 +171,9 @@ func TestDiscoverIncludedProjectDeadline(t *testing.T) {
 				if project := projects[0]; project.Status != "error" || project.Errors["just"] != want {
 					t.Fatalf("included discovery project = %+v, want error with %q", project, want)
 				}
+				if tasks := projects[0].Tasks["just"]; len(tasks) != 0 {
+					t.Fatalf("expired included discovery kept runner tasks: %v", tasks)
+				}
 			})
 		}
 	}
@@ -243,7 +246,7 @@ func TestDiscoverRunnerFailureIsIsolated(t *testing.T) {
 							t.Fatalf("runner issue = %+v, want error containing %q", project, want)
 						}
 						wantTasks := 1
-						if step == "task discovery" && outcome != "failure" {
+						if outcome != "failure" {
 							wantTasks = 0
 						}
 						if len(project.Tasks["just"]) != wantTasks {
