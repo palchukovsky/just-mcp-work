@@ -298,8 +298,15 @@ def semgrep_test(args: argparse.Namespace) -> None:
                 with config.open("w", encoding="utf-8") as probe:
                     YAML(typ="safe").dump({"rules": [rule]}, probe)
                 try:
+                    # A rule timeout is a gate error; disable it to avoid false failures on slow machines.
                     scan = semgrep_json(
-                        args.semgrep, (0,), "--config", str(config), "."
+                        args.semgrep,
+                        (0,),
+                        "--config",
+                        str(config),
+                        "--timeout",
+                        "0",
+                        ".",
                     )
                 except SystemExit as error:
                     problems.append(f"{prefix}: {error}")

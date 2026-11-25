@@ -16,8 +16,8 @@ checks.
 Any finding or Semgrep error at any level fails the gate. Errors such as a
 partially parsed file, a rule parse error, an invalid config, or a timeout
 name the file or rule and the error type. Rewrite constructs Semgrep cannot
-parse to keep their files in the scan. The tree scan uses `--timeout 0` so
-rules can finish on slow machines.
+parse to keep their files in the scan. The tree scan and reach probes use
+`--timeout 0` so rules can finish on slow machines.
 
 Both run as the justfile recipe `check-semgrep`, a prerequisite of
 `check-dry`, so they also run as part of `check` and `verify`, locally and in
@@ -87,15 +87,16 @@ The others match at any depth on purpose: `**/*_test.go`, `**/vendor/**`,
 - `runner-locks.yml` - bans every `sync.Mutex` or `sync.RWMutex` token on
   runner paths: waits must honour cancellation. Scoped to `/internal/runner/**`
   with tests excluded; comments, tags and strings naming the token fail loudly.
-  The one audited `DirCache.mutex` line uses an exact `nosemgrep` suppression:
-  it guards only the entries map and is never held across a runner subprocess
-  or another caller's computation. A new suppression needs a short rationale
-  and review. Tested by `runner-locks.go`, including type assertions,
+  The one audited `DirCache.mutex` line uses an exact `nosemgrep` suppression,
+  see Documented exceptions. A new suppression needs a short rationale and review.
+  Tested by `runner-locks.go`, including type assertions,
   conversions, generic arguments, constraints and type switch cases.
   Known limits: a lock type declared or aliased outside `internal/runner` and
-  used here under another name, a lock whose type is inferred from a call
-  (`mu := f()` returning `*sync.Mutex`), a renamed or dot import of `sync`,
-  and a comment between `sync.` and `Mutex`/`RWMutex`.
+  used here under another name, a call site with an inferred type (`mu := f()`),
+  a renamed or dot import of `sync`, and a comment between `sync.` and
+  `Mutex`/`RWMutex`. If `f` returns `*sync.Mutex`, the literal token in its
+  declaration is caught when that declaration is in a scanned
+  `internal/runner` file.
 
 ## Rule tests
 
@@ -149,6 +150,11 @@ operation's outcome, not for ordinary error handling.
 Mixed-result assignments, such as `value, _ := call(...)` or
 `value, _ = call(...)`, are not matched. All-blank assignments with three or
 more results, such as `_, _, _ = call(...)`, are also not matched.
+
+`runner-context-free-lock` has one exact `nosemgrep` suppression on
+`DirCache.mutex`: the mutex guards only the entries map and is never held
+across a runner subprocess or another caller's computation. The suppression
+applies to that source line; a second lock in `DirCache` is still a finding.
 
 ## The approval marker
 

@@ -2,12 +2,14 @@
 # Any sync.Mutex or sync.RWMutex token fails, including comments, tags and strings.
 # Tests deliberately use locks to coordinate cancellation and are excluded.
 # The one audited DirCache.mutex line uses nosemgrep; a new suppression needs a
-# short rationale and review. It guards only entries and is never held across a
-# runner subprocess or another caller's computation.
+# short rationale and review. The mutex guards only entries and is never held
+# across a runner subprocess or another caller's computation.
+# Type switch cases containing the token are caught.
 # Known limits: lock types declared or aliased outside internal/runner and used
-# here under another name, types inferred from calls (mu := f() returning a
-# *sync.Mutex), renamed or dot imports of sync, and a comment between sync. and
-# Mutex/RWMutex. Type switch cases containing the token are caught.
+# here under another name, call sites with inferred types (mu := f()), renamed
+# or dot imports of sync, and a comment between sync. and Mutex/RWMutex.
+# If f returns *sync.Mutex, the literal token in its declaration is caught when
+# that declaration is in a scanned internal/runner file.
 rules:
   - id: runner-context-free-lock
     message: >-
