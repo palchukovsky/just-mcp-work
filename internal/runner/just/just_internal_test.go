@@ -29,6 +29,11 @@ func TestCollectSourcesRejectsInvalidModule(t *testing.T) {
 			modulePath: "tools",
 		},
 		{
+			name:       "sorted siblings",
+			dump:       `{"modules":{"a":[],"b":[]}}`,
+			modulePath: "a",
+		},
+		{
 			name:       "nested",
 			dump:       `{"modules":{"tools":{"module_path":"tools","modules":{"inner":[]}}}}`,
 			modulePath: "tools::inner",

@@ -242,13 +242,9 @@ func collectSources(dump justDump, sources map[string]struct{}) error {
 		sources[filepath.Clean(dump.Source)] = struct{}{}
 	}
 	for _, moduleName := range sortedModuleNames(dump.Modules) {
-		var module justDump
-		if err := json.Unmarshal(dump.Modules[moduleName], &module); err != nil {
-			return fmt.Errorf(
-				"decode just module %q: %w",
-				joinNamepath(dump.ModulePath, moduleName),
-				err,
-			)
+		module, err := decodeModule(dump, moduleName)
+		if err != nil {
+			return err
 		}
 		if err := collectSources(module, sources); err != nil {
 			return err
@@ -305,13 +301,9 @@ func tasksFromDump(dump justDump) ([]runner.Task, error) {
 	}
 
 	for _, moduleName := range sortedModuleNames(dump.Modules) {
-		var moduleDump justDump
-		if err := json.Unmarshal(dump.Modules[moduleName], &moduleDump); err != nil {
-			return nil, fmt.Errorf(
-				"decode just module %q: %w",
-				joinNamepath(dump.ModulePath, moduleName),
-				err,
-			)
+		moduleDump, err := decodeModule(dump, moduleName)
+		if err != nil {
+			return nil, err
 		}
 		moduleTasks, err := tasksFromDump(moduleDump)
 		if err != nil {
@@ -320,6 +312,18 @@ func tasksFromDump(dump justDump) ([]runner.Task, error) {
 		tasks = append(tasks, moduleTasks...)
 	}
 	return tasks, nil
+}
+
+func decodeModule(parent justDump, name string) (justDump, error) {
+	var module justDump
+	if err := json.Unmarshal(parent.Modules[name], &module); err != nil {
+		return justDump{}, fmt.Errorf(
+			"decode just module %q: %w",
+			joinNamepath(parent.ModulePath, name),
+			err,
+		)
+	}
+	return module, nil
 }
 
 func recipeClass(task runner.Task) (string, error) {
