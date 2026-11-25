@@ -33,13 +33,14 @@ func searchRunLogsDescription() string {
 
 //nolint:govet // Field order follows the stable tool input shape.
 type searchRunLogsInput struct {
-	RunID        string  `json:"run_id"`
-	Query        *string `json:"query,omitempty" jsonschema:"literal substring; exclusive with regex"`
-	Regex        *string `json:"regex,omitempty" jsonschema:"RE2 pattern; exclusive with query"`
-	Stream       string  `json:"stream,omitempty" jsonschema:"stdout or stderr; default both"`
-	Offset       int64   `json:"offset,omitempty" jsonschema:"resume byte; requires stream"`
-	MaxMatches   *int    `json:"max_matches,omitempty" jsonschema:"total; default 20; max 200"`
-	ContextLines int     `json:"context_lines,omitempty" jsonschema:"before and after; default 0; max 5"` //nolint:lll // Struct tags preserve the MCP schema.
+	RunID      string  `json:"run_id"`
+	Query      *string `json:"query,omitempty" jsonschema:"literal substring; exclusive with regex"`
+	Regex      *string `json:"regex,omitempty" jsonschema:"RE2 pattern; exclusive with query"`
+	Stream     string  `json:"stream,omitempty" jsonschema:"stdout or stderr; default both"`
+	Offset     int64   `json:"offset,omitempty" jsonschema:"resume byte; requires stream"`
+	MaxMatches *int    `json:"max_matches,omitempty" jsonschema:"total; default 20; max 200"`
+
+	ContextLines int `json:"context_lines,omitempty" jsonschema:"before and after; default 0; max 5"`
 }
 
 //nolint:govet // Field order follows the stable search response shape.

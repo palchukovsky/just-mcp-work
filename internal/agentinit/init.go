@@ -261,10 +261,10 @@ Run data
 // pointerBlockText is the pointer form of the managed block: the opening
 // sentence of managedBlockText and nothing else. It is what an agent file needs
 // when the client also delivers the server's instructions, which carry the rest.
-//
-//nolint:lll // Raw template lines preserve generated instruction text byte-for-byte.
-const pointerBlockText = `This workspace uses just-mcp-work (JMW) for its runnable tasks; the JMW MCP
+const (
+	pointerBlockText = `This workspace uses just-mcp-work (JMW) for its runnable tasks; the JMW MCP
 server itself carries the full usage rules.`
+)
 
 // managedBlockText is the instruction block written into the agent files. It
 // carries the same contract as promptText in a form an agent can read before

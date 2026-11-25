@@ -1383,10 +1383,12 @@ func validatePositionalTaskArguments(task runner.Task, arguments []string) error
 type runShellCommandInput struct {
 	Command string `json:"command,omitempty" jsonschema:"shell command; exclusive with block_id"`
 	//nolint:lll // Struct tags must remain single string literals to preserve the MCP schema.
-	BlockID          string   `json:"block_id,omitempty" jsonschema:"define_shell_block ID; exclusive with command"`
-	Arguments        []string `json:"arguments,omitempty" jsonschema:"full argv; starts with block argv"` //nolint:lll // Struct tags preserve the MCP schema.
-	WorkingDirectory string   `json:"working_directory,omitempty" jsonschema:"directory; default ."`
-	WriteScope       []string `json:"write_scope,omitempty" jsonschema:"paths relative to worktree root"` //nolint:lll // Struct tags preserve the MCP schema.
+	BlockID   string   `json:"block_id,omitempty" jsonschema:"define_shell_block ID; exclusive with command"`
+	Arguments []string `json:"arguments,omitempty" jsonschema:"full argv; starts with block argv"`
+
+	WorkingDirectory string `json:"working_directory,omitempty" jsonschema:"directory; default ."`
+
+	WriteScope []string `json:"write_scope,omitempty" jsonschema:"paths relative to worktree root"`
 	//nolint:lll // Struct tags must remain single string literals to preserve the MCP schema.
 	TaskTimeoutMS *int64 `json:"task_timeout_ms,omitempty" jsonschema:"ms; omitted inherits server, 0 unlimited"`
 	MaxWaitMS     *int64 `json:"max_wait_ms,omitempty" jsonschema:"ms; 0 now, -1 complete"`
@@ -1479,10 +1481,12 @@ type startShellCommandInput struct {
 	TaskTimeoutMS *int64 `json:"task_timeout_ms,omitempty" jsonschema:"ms; omitted inherits server, 0 unlimited"`
 	Command       string `json:"command,omitempty" jsonschema:"shell command; exclusive with block_id"`
 	//nolint:lll // Struct tags must remain single string literals to preserve the MCP schema.
-	BlockID          string   `json:"block_id,omitempty" jsonschema:"define_shell_block ID; exclusive with command"`
-	Arguments        []string `json:"arguments,omitempty" jsonschema:"full argv; starts with block argv"` //nolint:lll // Struct tags preserve the MCP schema.
-	WorkingDirectory string   `json:"working_directory,omitempty" jsonschema:"directory; default ."`
-	WriteScope       []string `json:"write_scope,omitempty" jsonschema:"paths relative to worktree root"` //nolint:lll // Struct tags preserve the MCP schema.
+	BlockID   string   `json:"block_id,omitempty" jsonschema:"define_shell_block ID; exclusive with command"`
+	Arguments []string `json:"arguments,omitempty" jsonschema:"full argv; starts with block argv"`
+
+	WorkingDirectory string `json:"working_directory,omitempty" jsonschema:"directory; default ."`
+
+	WriteScope []string `json:"write_scope,omitempty" jsonschema:"paths relative to worktree root"`
 }
 
 func (s *Server) startShellCommand(
