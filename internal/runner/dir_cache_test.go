@@ -7,6 +7,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -29,6 +30,150 @@ func TestProjectCacheStaysBounded(t *testing.T) {
 	if len(cache.entries) > maxCachedProjects {
 		t.Fatalf("cached projects = %d, want at most %d", len(cache.entries), maxCachedProjects)
 	}
+}
+
+func TestDirCacheEntryDoesNotHoldMapMutexDuringScan(t *testing.T) {
+	cache, root, info := fullDirCache(t)
+	cachedDir := filepath.Join(root, "0")
+	cached := cache.Entry(cachedDir)
+	startDirCacheScan(
+		t,
+		cache,
+		filepath.Join(root, "new"),
+		func(string) (os.FileInfo, error) {
+			return info, nil
+		},
+	)
+	if !cache.mutex.TryLock() {
+		t.Fatal("cache map mutex is held during the Lstat scan")
+	}
+	cache.mutex.Unlock()
+	if got := cache.Entry(cachedDir); got != cached {
+		t.Fatal("cache hit during the Lstat scan returned a different entry")
+	}
+}
+
+func TestDirCacheEntryReturnsKeyCreatedDuringScan(t *testing.T) {
+	cache, root, _ := fullDirCache(t)
+	newDir := filepath.Join(root, "new")
+	resume, result := startDirCacheScan(
+		t,
+		cache,
+		newDir,
+		func(string) (os.FileInfo, error) {
+			return nil, os.ErrNotExist
+		},
+	)
+	cache.mutex.Lock()
+	delete(cache.entries, filepath.Join(root, "0"))
+	cache.mutex.Unlock()
+	created := cache.Entry(newDir)
+	resume()
+	if got := <-result; got != created {
+		t.Fatal("scan returned a different entry for the concurrently created key")
+	}
+	if got := len(cache.entries); got != maxCachedProjects {
+		t.Fatalf("cached projects = %d, want unchanged size %d", got, maxCachedProjects)
+	}
+}
+
+func TestDirCacheEntryPreservesRecreatedStaleEntry(t *testing.T) {
+	cache, root, info := fullDirCache(t)
+	staleDir := filepath.Join(root, "0")
+	original := cache.Entry(staleDir)
+	resume, result := startDirCacheScan(
+		t,
+		cache,
+		filepath.Join(root, "new"),
+		func(dir string) (os.FileInfo, error) {
+			if dir == staleDir {
+				return nil, os.ErrNotExist
+			}
+			return info, nil
+		},
+	)
+	cache.entry(filepath.Join(root, "other"), func(string) (os.FileInfo, error) {
+		return info, nil
+	})
+	recreated := cache.Entry(staleDir)
+	if recreated == original {
+		t.Fatal("concurrent whole-map clear did not replace the stale entry")
+	}
+	resume()
+	<-result
+	if got := cache.entries[staleDir]; got != recreated {
+		t.Fatal("scan deleted the recreated stale entry")
+	}
+	if got := len(cache.entries); got != 3 {
+		t.Fatalf("cached projects = %d, want 3", got)
+	}
+}
+
+func TestDirCacheEntryConcurrentFillsStayBounded(t *testing.T) {
+	cache, root, info := fullDirCache(t)
+	start := make(chan struct{})
+	var workers sync.WaitGroup
+	for worker := range 8 {
+		workers.Go(func() {
+			<-start
+			for index := range maxCachedProjects / 4 {
+				dir := filepath.Join(root, strconv.Itoa(worker), strconv.Itoa(index))
+				cache.entry(dir, func(string) (os.FileInfo, error) {
+					return info, nil
+				})
+			}
+		})
+	}
+	close(start)
+	workers.Wait()
+	if got := len(cache.entries); got > maxCachedProjects {
+		t.Fatalf("cached projects = %d, want at most %d", got, maxCachedProjects)
+	}
+}
+
+func fullDirCache(t *testing.T) (*DirCache[string], string, os.FileInfo) {
+	t.Helper()
+	var cache DirCache[string]
+	root := t.TempDir()
+	info, err := os.Lstat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index := range maxCachedProjects {
+		cache.Entry(filepath.Join(root, strconv.Itoa(index)))
+	}
+	return &cache, root, info
+}
+
+func startDirCacheScan(
+	t *testing.T,
+	cache *DirCache[string],
+	dir string,
+	lstat func(string) (os.FileInfo, error),
+) (func(), <-chan *DirCacheEntry[string]) {
+	t.Helper()
+	entered := make(chan struct{})
+	resume := make(chan struct{})
+	done := make(chan struct{})
+	result := make(chan *DirCacheEntry[string], 1)
+	release := sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(func() {
+		release()
+		<-done
+	})
+	var first sync.Once
+	go func() {
+		defer close(done)
+		result <- cache.entry(dir, func(cachedDir string) (os.FileInfo, error) {
+			first.Do(func() {
+				close(entered)
+				<-resume
+			})
+			return lstat(cachedDir)
+		})
+	}()
+	<-entered
+	return release, result
 }
 
 func TestDirCacheLockCancelledWaiter(t *testing.T) {
