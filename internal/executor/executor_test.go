@@ -47,7 +47,7 @@ func TestAwaitKeepsZeroExitWhenDrainingOutputFails(t *testing.T) {
 		!result.OK {
 		t.Fatalf("result = %#v, want a zero exit reported as ok", result)
 	}
-	if !strings.Contains(result.Message, "capturing its output failed") {
+	if !strings.Contains(result.Message, "OK: capturing task output failed:") {
 		t.Fatalf("message = %q, want the capture failure named", result.Message)
 	}
 	if got := run.Meta().Error; !strings.Contains(got, "WaitDelay") {

@@ -30,7 +30,7 @@ justfiles, `.gitignore`/`.gitattributes`), not only source files.
 `errors-go.yml`, `runner-defaults.yml`, `docker-test-fixtures.yml`,
 `mcp-run-output.yml` and `discovery-deadline.yml` are Go-specific by
 `languages: [go]`; `registry-built-outside-resolve`,
-`docker-test-project-fixture`, both `mcp-run-output.yml` rules and
+`docker-test-project-fixture`, the `mcp-run-output.yml` rule and
 `discovery-without-deadline` also have include lists. Each rule's own
 `paths.exclude` is what narrows it, and every exclusion is documented in the
 rule file it appears in. Filters that name one repository location are
@@ -62,10 +62,8 @@ The others match at any depth on purpose: `**/*_test.go`, `**/vendor/**`,
 - `docker-test-fixtures.yml` - Docker test projects come from `dockerProject`,
   not an inline Dockerfile and Compose write; scoped by its own
   `/internal/runner/docker/*_test.go` include.
-- `mcp-run-output.yml` - live run responses use `liveRunSnapshot` to carry
-  recorded terminal reasons; MCP tests decode structured tool output through
-  one shared map assertion. Scoped by `/internal/mcpserver/*.go` (tests
-  excluded) and `/internal/mcpserver/*_test.go` includes.
+- `mcp-run-output.yml` - MCP tests decode structured tool output through one
+  shared map assertion. Scoped by the `/internal/mcpserver/*_test.go` include.
 - `discovery-deadline.yml` - checks for a `runner.CallContext` binding before
   runner subprocess calls in the MCP server and workspace registry, scoped to
   `/internal/mcpserver/**` and `/internal/workspace/**` with tests excluded;

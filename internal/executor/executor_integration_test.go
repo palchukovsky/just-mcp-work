@@ -130,6 +130,9 @@ func TestExecutePreCancelledDoesNotStartProcess(t *testing.T) {
 	if cmd.Process != nil {
 		t.Fatalf("process started with PID %d", cmd.Process.Pid)
 	}
+	if result.Message != ctx.Err().Error() || result.Message != StatusMessage(handle.Meta) {
+		t.Fatalf("message = %q, want %q", result.Message, ctx.Err().Error())
+	}
 	if _, statErr := os.Stat(markerPath); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("marker stat error = %v, want not exist", statErr)
 	}

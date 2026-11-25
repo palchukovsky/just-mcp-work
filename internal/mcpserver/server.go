@@ -1610,10 +1610,7 @@ func (s *Server) startRun(
 	var run *executor.Run
 	var startErr, manageErr error
 	if err := s.manager.WithLaunchGate(func() {
-		run, startErr = executor.Start(cmd, handle, config)
-		if run != nil {
-			manageErr = s.manager.Start(run)
-		}
+		run, startErr, manageErr = s.startManagedRun(handle, cmd, config)
 	}); err != nil {
 		reason := fmt.Errorf("start process: %w", err)
 		return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
@@ -1635,17 +1632,49 @@ func (s *Server) startRun(
 			"error",
 			startErr,
 		)
-		return nil, stats, receiptForHandle(handle, liveRunSnapshot(run))
+		return nil, stats, receiptForHandle(handle, run.Snapshot())
 	}
 	if manageErr != nil {
-		if stopErr := run.StopWithReason(manageErr.Error()); stopErr != nil {
-			s.config.Logger.Warn("reject excess asynchronous run failed", "error", stopErr)
-		}
-		result := liveRunSnapshot(run)
-		result.Message = manageErr.Error()
-		return nil, stats, receiptForHandle(handle, result)
+		return nil, stats, receiptForHandle(handle, run.Snapshot())
 	}
 	return run, stats, runTaskOutput{}
+}
+
+//nolint:wrapcheck // Preserve separate start and registration errors for the caller.
+func (s *Server) startManagedRun(
+	handle *runstore.Handle,
+	cmd *exec.Cmd,
+	config executor.Config,
+) (*executor.Run, error, error) {
+	run, startErr := executor.Start(cmd, handle, config)
+	if run == nil {
+		return nil, startErr, nil
+	}
+	manageErr := s.manager.Start(run)
+	if manageErr != nil {
+		if errors.Is(manageErr, runmanager.ErrServerShutdown) {
+			manageErr = fmt.Errorf("start process: %w", manageErr)
+		}
+		if stopErr := run.StopWithReason(manageErr.Error()); stopErr != nil {
+			s.config.Logger.Warn(
+				"stop refused task run failed",
+				"run_id",
+				handle.Meta.RunID,
+				"error",
+				stopErr,
+			)
+		}
+		if trackErr := s.manager.Start(run); trackErr != nil {
+			s.config.Logger.Warn(
+				"track rejected task run failed",
+				"run_id",
+				handle.Meta.RunID,
+				"error",
+				trackErr,
+			)
+		}
+	}
+	return run, startErr, manageErr
 }
 
 type syncWait struct {
@@ -1717,7 +1746,7 @@ func (s *Server) finishedReceipt(
 	stats *runstats.Stats,
 	tailBytes *int64,
 ) runTaskOutput {
-	result := liveRunSnapshot(run)
+	result := run.Snapshot()
 	if tailBytes != nil {
 		s.attachTails(&result, *tailBytes)
 	}
@@ -1903,7 +1932,7 @@ func (s *Server) runningReceipt(
 	stats *runstats.Stats,
 	promoted bool,
 ) runTaskOutput {
-	result := liveRunSnapshot(run)
+	result := run.Snapshot()
 	details, err := s.detailsFor(result.RunID, stats)
 	if err != nil {
 		s.config.Logger.Warn("read running task status failed", "run_id", result.RunID, "error", err)
@@ -1945,7 +1974,7 @@ func (s *Server) progressReporter(
 	}
 	token := request.Params.GetProgressToken()
 	report := func() {
-		result := liveRunSnapshot(run)
+		result := run.Snapshot()
 		details, err := s.detailsFor(result.RunID, stats)
 		if err != nil {
 			s.config.Logger.Debug("read task progress state failed", "run_id", result.RunID, "error", err)
@@ -2440,7 +2469,7 @@ func (s *Server) statusOutput(
 	}
 	result := resultForMeta(meta)
 	if run != nil {
-		result = liveRunSnapshot(run)
+		result = run.Snapshot()
 	}
 	s.attachTails(&result, tailBytes)
 	details, err := s.runDetails(meta, predicted)
@@ -2448,14 +2477,6 @@ func (s *Server) statusOutput(
 		return runStatusOutput{}, err
 	}
 	return runStatusOutput{Result: result, runDetails: details}, nil
-}
-
-func liveRunSnapshot(run *executor.Run) executor.Result {
-	result := run.Snapshot()
-	if result.Status != runstore.StatusRunning {
-		result.Message = recordedStatusMessage(run.Meta())
-	}
-	return result
 }
 
 func (s *Server) detailsFor(runID string, predicted *runstats.Stats) (*runDetails, error) {
@@ -2589,7 +2610,7 @@ func resultForMeta(meta runstore.Meta) executor.Result {
 		RunID:      meta.RunID,
 		OK:         meta.Status == runstore.StatusOK,
 		DurationMS: durationFor(meta),
-		Message:    recordedStatusMessage(meta),
+		Message:    executor.StatusMessage(meta),
 		Status:     meta.Status,
 		LogsReady:  true,
 	}
@@ -2599,44 +2620,11 @@ func resultForMeta(meta runstore.Meta) executor.Result {
 	return result
 }
 
-func recordedStatusMessage(meta runstore.Meta) string {
-	if meta.Error != "" {
-		switch meta.Status {
-		case runstore.StatusTimeout, runstore.StatusCancelled, runstore.StatusSpawnError:
-			return meta.Error
-		case runstore.StatusOK, runstore.StatusNonzero:
-			return statusMessage(meta.Status) + ": " + meta.Error
-		case runstore.StatusRunning:
-			// The ledger can hold a metadata-write warning while the task runs.
-		}
-	}
-	return statusMessage(meta.Status)
-}
-
 func durationFor(meta runstore.Meta) int64 {
 	if meta.Status == runstore.StatusRunning {
 		return maxDuration(time.Since(meta.StartedAt), 0).Milliseconds()
 	}
 	return meta.DurationMS
-}
-
-func statusMessage(status runstore.Status) string {
-	switch status {
-	case runstore.StatusOK:
-		return "OK"
-	case runstore.StatusRunning:
-		return "Task is running"
-	case runstore.StatusNonzero:
-		return "Task exited with a non-zero status"
-	case runstore.StatusTimeout:
-		return "Task timed out"
-	case runstore.StatusCancelled:
-		return "Task cancelled"
-	case runstore.StatusSpawnError:
-		return "Failed to start task"
-	default:
-		return "Unknown task status"
-	}
 }
 
 func validateTailBytes(value *int64) error {
