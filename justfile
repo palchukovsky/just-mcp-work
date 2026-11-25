@@ -98,16 +98,18 @@ check: fmt-check tidy-check check-dry
 check-dry: lint vet test test-race build check-semgrep
 
 # The gate fails on any finding or Semgrep error.
-# Run the project-specific invariant rules and verify that every rule has a passing test.
+# Run gate unit tests, scan invariants, and verify that every rule has a passing test.
 [unix]
 check-semgrep:
+    "{{ venv_python }}" -m unittest scripts/dev_test.py
     "{{ venv_python }}" scripts/dev.py semgrep-scan "{{ semgrep }}"
     "{{ venv_python }}" scripts/dev.py semgrep-test "{{ semgrep }}"
 
 # The gate fails on any finding or Semgrep error.
-# Run the project-specific invariant rules and verify that every rule has a passing test.
+# Run gate unit tests, scan invariants, and verify that every rule has a passing test.
 [windows]
 check-semgrep:
+    & "{{ venv_python }}" -m unittest scripts/dev_test.py
     & "{{ venv_python }}" scripts/dev.py semgrep-scan "{{ semgrep }}"
     & "{{ venv_python }}" scripts/dev.py semgrep-test "{{ semgrep }}"
 

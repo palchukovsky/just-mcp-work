@@ -123,7 +123,14 @@ def semgrep_test(args: argparse.Namespace) -> None:
     # Dot-prefixed names (a Finder .DS_Store) are skipped, as Semgrep's own
     # config and target selection skips them.
     rule_files: dict[str, Path] = {}
-    for path in sorted(SEMGREP_RULES.iterdir()):
+    try:
+        rule_paths = sorted(SEMGREP_RULES.iterdir())
+    except OSError as error:
+        cause = " ".join(str(error).splitlines())
+        raise SystemExit(
+            f"semgrep-test: cannot read {SEMGREP_RULES.relative_to(ROOT)}: {cause}"
+        ) from error
+    for path in rule_paths:
         if path.name.startswith("."):
             continue
         if path.is_dir() or path.suffix != ".yml":
@@ -133,7 +140,14 @@ def semgrep_test(args: argparse.Namespace) -> None:
         else:
             rule_files[path.stem] = path
     fixtures: dict[str, list[Path]] = {}
-    for path in sorted(SEMGREP_FIXTURES.iterdir()):
+    try:
+        fixture_paths = sorted(SEMGREP_FIXTURES.iterdir())
+    except OSError as error:
+        cause = " ".join(str(error).splitlines())
+        raise SystemExit(
+            f"semgrep-test: cannot read {SEMGREP_FIXTURES.relative_to(ROOT)}: {cause}"
+        ) from error
+    for path in fixture_paths:
         if path.name.startswith("."):
             continue
         if path.is_dir():
@@ -198,6 +212,13 @@ def semgrep_test(args: argparse.Namespace) -> None:
                 if "paths" in rule and not isinstance(rule["paths"], dict):
                     raise ValueError(f"rules[{index}].paths must be a mapping")
             rules_by_file[stem] = rules
+        except OSError as error:
+            invalid_configs.add(path.resolve())
+            config_file = str(path.relative_to(ROOT))
+            cause = " ".join(str(error).splitlines())
+            problems.append(f"{config_file}: cannot read: {cause}")
+            if stem not in fixtures:
+                problems.append(f"{config_file}: rule file has no fixture")
         except ValueError as error:
             invalid_configs.add(path.resolve())
             config_file = str(path.relative_to(ROOT))
@@ -437,14 +458,18 @@ def semgrep_json(
 ) -> dict[str, object]:
     # pysemgrep reads fixtures with the locale encoding; UTF-8 mode keeps a
     # Windows code page from failing on the invisible-character fixture bytes.
-    completed = subprocess.run(
-        [semgrep, "--metrics=off", "--json", *arguments],
-        cwd=ROOT,
-        text=True,
-        encoding="utf-8",
-        env={**os.environ, "PYTHONUTF8": "1"},
-        capture_output=True,
-    )
+    try:
+        completed = subprocess.run(
+            [semgrep, "--metrics=off", "--json", *arguments],
+            cwd=ROOT,
+            text=True,
+            encoding="utf-8",
+            env={**os.environ, "PYTHONUTF8": "1"},
+            capture_output=True,
+        )
+    except OSError as error:
+        cause = " ".join(str(error).splitlines())
+        raise SystemExit(f"semgrep: cannot run {semgrep}: {cause}") from error
     try:
         report = json.loads(completed.stdout)
     except json.JSONDecodeError as error:

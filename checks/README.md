@@ -9,8 +9,7 @@ checks.
 ## Run it
 
 ```bash
-.venv/bin/python scripts/dev.py semgrep-scan .venv/bin/semgrep
-.venv/bin/python scripts/dev.py semgrep-test .venv/bin/semgrep
+just check-semgrep
 ```
 
 `semgrep-test` also checks the MIT header on Go files; see [Rule tests](#rule-tests).
@@ -21,9 +20,12 @@ name the file or rule and the error type. Rewrite constructs Semgrep cannot
 parse to keep their files in the scan. The tree scan and reach probes use
 `--timeout 0` so rules can finish on slow machines.
 
-Both run as the justfile recipe `check-semgrep`, a prerequisite of
-`check-dry`, so they also run as part of `check` and `verify`, locally and in
-CI.
+The justfile recipe `check-semgrep` runs the stdlib unit tests in
+`scripts/dev_test.py` first, then both subcommands. It is a prerequisite of
+`check-dry`, so all three steps also run as part of `check` and `verify`,
+locally and in CI. If the Semgrep binary cannot start, the gate reports
+`semgrep: cannot run <binary>: <OS cause>`; this differs from a non-zero exit
+after Semgrep starts.
 
 The generic rules (`text-style.yml`, `isolation.yml`, `ascii-punctuation.yml`,
 `tracker-ids.yml`) carry no `paths.include`: they scan every text file Semgrep
@@ -109,17 +111,25 @@ file needs at least one `ruleid:` case and one `ok:` case in its fixture.
 file without a fixture, a fixture without a rule file, a failing case, a rule
 missing either kind of case, or a subdirectory or non-`.yml` file where files
 are paired by stem. It also rejects a Go file without the MIT header: all
-tracked Go files and untracked Go files not ignored by Git are checked.
+tracked Go files and untracked Go files not ignored by Git, including the
+fixtures, are checked.
 It needs Git and a Git work tree; files deleted from the work tree are not checked.
 Fixtures are deliberate violations, so `.semgrepignore` keeps them out of the
 tree scan.
 The header check tests its recognition on temporary headed and headerless files.
-Semgrep errors from both runs use the same formatter. Every rule file is read
-as UTF-8, parsed and shape-checked before testing: the document must be a
+Semgrep errors from both subcommands use the same formatter. An OS error while
+listing the rules or fixtures directory stops the subcommand with
+`semgrep-test: cannot read <directory>: <OS cause>`, without a partial run.
+An OS error while reading a rule file adds `<file>: cannot read: <OS cause>`
+on one line. That file is skipped without a Semgrep rescan, its missing-fixture
+problem is kept, and the remaining files are checked.
+Every readable rule file is decoded as UTF-8, parsed and shape-checked before
+testing: the document must be a
 mapping with a `rules` list, each rule must be a mapping with a string `id`,
 and `paths`, when present, must be a mapping.
-Semgrep rescans the tree with each invalid file as its only config, and the
-file is reported with Semgrep's full cause, even without a fixture. If Semgrep
+Semgrep rescans the tree with each file rejected for decoding, YAML or shape
+errors as its only config. The file is reported with Semgrep's full cause,
+even without a fixture. If Semgrep
 prints no JSON, or exits non-zero with a missing or empty `errors` list, the
 cause is the last 2000 characters of its stderr, joined onto one line. If
 Semgrep exits non-zero with a non-empty `errors` list, those errors are
