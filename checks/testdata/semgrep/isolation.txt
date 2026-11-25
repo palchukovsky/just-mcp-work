@@ -243,3 +243,53 @@ x_C:\Users\example
 x.C:\Users\example
 # ruleid: no-internal-document-reference
 éC:\Users\example
+
+# Typographic punctuation and spaces do not make a root relative.
+# ruleid: no-internal-document-reference
+“/home/example/x
+# ruleid: no-internal-document-reference
+«/Users/example/x
+# ruleid: no-internal-document-reference
+ /home/example/x
+
+# Embedded absolute home roots include their leading volume prefix.
+# ruleid: no-internal-document-reference
+/var/home/example
+# ruleid: no-internal-document-reference
+/var/home/example/x
+# ruleid: no-internal-document-reference
+/System/Volumes/Data/Users/example
+# ruleid: no-internal-document-reference
+/System/Volumes/Data/Users/example/x
+# ok: no-internal-document-reference
+/mnt/c/Users/example/x
+
+# Root-relative URLs are conservatively treated as home roots.
+# ruleid: no-internal-document-reference
+GET /users/me HTTP/1.1
+# ruleid: no-internal-document-reference
+href="/home/index.html"
+
+# Windows separator runs can mix styles and exceed two characters.
+# ruleid: no-internal-document-reference
+C:\/Users/\example
+# ruleid: no-internal-document-reference
+C:\\\Users\\\example
+
+# Single quotes and trailing spaces do not exempt synthetic values.
+# ruleid: no-internal-document-reference
+'C:\Users\me\ws\.just-mcp-work\guide.txt'
+# ruleid: no-internal-document-reference
+'/Users/me/My Projects/app/.just-mcp-work/guide.txt'
+# ruleid: no-internal-document-reference
+'C:\Users\runneradmin\just-mcp-work.exe'
+# ruleid: no-internal-document-reference
+C:\Users\me\ws\.just-mcp-work\guide.txt 
+# ruleid: no-internal-document-reference
+/Users/me/My Projects/app/.just-mcp-work/guide.txt 
+# ruleid: no-internal-document-reference
+C:\Users\runneradmin\just-mcp-work.exe 
+
+# An entire exempt line also accepts CRLF.
+# ok: no-internal-document-reference
+C:\Users\me\ws\.just-mcp-work\guide.txt

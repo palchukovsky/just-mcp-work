@@ -49,15 +49,18 @@ The others match at any depth on purpose: `**/*_test.go`, `**/vendor/**`,
 ## Rules (`semgrep/`)
 
 - `text-style.yml` - invisible characters, emoji, conversational comments.
-- `isolation.yml` - no `/Users/<name>` or `/home/<name>` roots, bare or with
-  subpaths, or Windows `<drive>:\Users\<name>` roots. Matching is
-  case-insensitive; Windows separators may be any nonempty run or mix of `\`
-  and `/`.
+- `isolation.yml` - no `/Users/<name>`, `/home/<name>`, `/var/home/<name>` or
+  `/System/Volumes/Data/Users/<name>` roots, bare or with subpaths, or Windows
+  `<drive>:\Users\<name>` roots. Matching is case-insensitive; Windows
+  separators may be any nonempty run or mix of `\` and `/`.
   Names include ASCII letters, digits, `.`, `_`, `-` and non-ASCII characters.
-  The POSIX root's `/` must not follow an ASCII letter, digit, `.`, `_` or a
-  non-ASCII character; a `-` before the `/` still permits a match. The Windows
-  drive letter must not follow an ASCII letter or digit.
-  `web/users/profile.go` and `https://api.github.com/users/octocat` are not matched.
+  The POSIX root's leading `/` must not follow a letter or digit (Unicode
+  included), ASCII `.` or `_`; a preceding `-` still permits a match. The
+  Windows drive letter must not follow an ASCII letter or digit.
+  WSL `/mnt/c/Users/<name>`, `web/users/profile.go` and
+  `https://api.github.com/users/octocat` are not matched.
+  Root-relative URL paths under `/users/` or `/home/` are flagged; spell them
+  another way.
   Three exact synthetic values are exempt wherever they appear, only as
   complete backtick- or double-quoted literals or entire lines. Any surrounding
   text or other value is judged by the main pattern and its left boundaries; see
