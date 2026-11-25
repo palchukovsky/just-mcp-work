@@ -7,6 +7,7 @@ package agentrunner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -281,8 +282,10 @@ func TestListTasksDiscoversNewClientsWithoutCodexOrClaude(t *testing.T) {
 		t.Fatalf("new client discovery = %q, want %q", got, want)
 	}
 	for _, task := range tasks {
-		if err = r.ValidateTaskInput(task, []string{"prompt", "--unsafe"}); err == nil {
-			t.Fatalf("%s accepted a model flag", task.ID)
+		err = r.ValidateTaskInput(task, []string{"valid prompt", "--unsafe"})
+		wantError := fmt.Sprintf("task %q parameter %q must be a value, not a flag", task.ID, "model")
+		if err == nil || err.Error() != wantError {
+			t.Fatalf("%s model flag error = %v, want %s", task.ID, err, wantError)
 		}
 		if err = r.ValidateTaskInput(task, []string{"prompt", "", "ultra"}); err == nil {
 			t.Fatalf("%s accepted an unsupported effort", task.ID)

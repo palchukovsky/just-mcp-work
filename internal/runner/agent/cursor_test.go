@@ -106,8 +106,9 @@ func TestCursorCommandScopeAndParameters(t *testing.T) {
 		}
 	}
 	task.Description = "Run Cursor with arbitrary flags."
-	if err = r.ValidateTaskInput(task, []string{"prompt"}); err == nil {
-		t.Fatal("Cursor accepted a tampered task description")
+	err = r.ValidateTaskInput(task, []string{"valid prompt"})
+	if err == nil || err.Error() != `task "agent:cursor" has invalid agent metadata` {
+		t.Fatalf("tampered Cursor description error = %v, want invalid agent metadata", err)
 	}
 }
 
