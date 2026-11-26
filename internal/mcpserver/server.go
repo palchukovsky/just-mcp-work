@@ -1665,7 +1665,7 @@ func (s *Server) startRun(
 	}
 	var run *executor.Run
 	var startErr, manageErr error
-	if err := s.manager.WithLaunchGate(handle.Meta.RunID, func() {
+	if err := s.manager.WithLaunchGate(ctx, handle.Meta.RunID, func() {
 		run, startErr, manageErr = s.startManagedRun(handle, cmd, config)
 	}); err != nil {
 		reason := fmt.Errorf("start process: %w", err)
