@@ -173,9 +173,11 @@ func TestListTasksIncludesAvailableBinariesAndWarnsForMissingOnesWithoutRedetect
 			t.Fatalf("task IDs = %#v, want %#v", got, want)
 		}
 		empty := ""
+		modelDescription := "optional model: ASCII letter or digit first; " +
+			"then ASCII letters, digits, or ._-@[]"
 		wantCodex := []runner.Param{
 			{Name: "prompt", Kind: runner.ParamSingular, Doc: "task prompt"},
-			{Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: "optional model"},
+			{Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: modelDescription},
 			{
 				Name:    "effort",
 				Kind:    runner.ParamSingular,
@@ -185,7 +187,7 @@ func TestListTasksIncludesAvailableBinariesAndWarnsForMissingOnesWithoutRedetect
 		}
 		wantClaude := []runner.Param{
 			{Name: "prompt", Kind: runner.ParamSingular, Doc: "task prompt"},
-			{Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: "optional model"},
+			{Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: modelDescription},
 			{Name: "effort", Kind: runner.ParamSingular, Default: &empty, Doc: "optional effort"},
 		}
 		if got, want := tasks[0].Params, wantCodex; !reflect.DeepEqual(got, want) {
@@ -283,7 +285,12 @@ func TestListTasksDiscoversNewClientsWithoutCodexOrClaude(t *testing.T) {
 	}
 	for _, task := range tasks {
 		err = r.ValidateTaskInput(task, []string{"valid prompt", "--unsafe"})
-		wantError := fmt.Sprintf("task %q parameter %q must be a value, not a flag", task.ID, "model")
+		wantError := fmt.Sprintf(
+			"task %q parameter %q must start with an ASCII letter or digit "+
+				"and contain only ASCII letters, digits, or ._-@[]",
+			task.ID,
+			"model",
+		)
 		if err == nil || err.Error() != wantError {
 			t.Fatalf("%s model flag error = %v, want %s", task.ID, err, wantError)
 		}
@@ -309,6 +316,12 @@ func TestBuildCommandUsesExactArgv(t *testing.T) {
 		args []string
 		want []string
 	}{
+		{
+			"codex subcommand-shaped prompt",
+			"agent:codex",
+			[]string{"resume"},
+			[]string{"codex", "exec", "--", "resume"},
+		},
 		{
 			"codex prompt",
 			"agent:codex",
@@ -456,6 +469,203 @@ func TestBuildCommandUsesExactArgv(t *testing.T) {
 			}
 			if cmd.Dir != dir {
 				t.Fatalf("command dir = %q, want %q", cmd.Dir, dir)
+			}
+		})
+	}
+}
+
+func TestClaudeRejectsModelDispatchPrefixes(t *testing.T) {
+	useAgentLookupFixtures(t, "claude")
+	r := newRunner(taskSpecs("", "", "", "", ""))
+	task := taskByID(t, r, "agent:claude")
+	dir := t.TempDir()
+	writeGitFile(t, dir)
+	for _, model := range []string{"cc://x", "cc+unix://x"} {
+		t.Run(model, func(t *testing.T) {
+			args := []string{"update", model}
+			want := `task "agent:claude" parameter "model" must start with an ASCII letter ` +
+				`or digit and contain only ASCII letters, digits, or ._-@[]`
+			if err := r.ValidateTaskInput(task, args); err == nil || err.Error() != want {
+				t.Errorf("ValidateTaskInput = %v, want %s", err, want)
+			}
+			if cmd, err := r.BuildCommand(context.Background(), dir, task, args); err == nil ||
+				err.Error() != want || cmd != nil {
+				t.Errorf("BuildCommand = %v, %v, want nil, %s", cmd, err, want)
+			}
+		})
+	}
+}
+
+func TestAgentModelAllowlistRejectsInvalidValues(t *testing.T) {
+	useAgentLookupFixtures(t, "codex", "claude", "grok", "agy", "cursor-agent")
+	specs := taskSpecs("", "", "", "", "")
+	r := newRunner(specs)
+	dir := t.TempDir()
+	writeGitFile(t, dir)
+	for _, spec := range specs {
+		t.Run(spec.ID, func(t *testing.T) {
+			task := taskByID(t, r, "agent:"+spec.ID)
+			for _, model := range []string{
+				"a/b", "a:b", "a b", "a+b", "a=b", "é", "aé", "model with spaces",
+				"_model", ".model", "@model", "[model]", "a\x00b", "a\nb", "a\tb",
+			} {
+				t.Run(model, func(t *testing.T) {
+					args := []string{"review this change", model}
+					want := fmt.Sprintf(
+						"task %q parameter %q must start with an ASCII letter or digit "+
+							"and contain only ASCII letters, digits, or ._-@[]",
+						task.ID,
+						"model",
+					)
+					if err := r.ValidateTaskInput(task, args); err == nil || err.Error() != want {
+						t.Errorf("ValidateTaskInput = %v, want %s", err, want)
+					}
+					for _, build := range []func(
+						context.Context,
+						string,
+						runner.Task,
+						[]string,
+					) (*exec.Cmd, error){r.BuildCommand, r.BuildScopedCommand} {
+						if cmd, err := build(context.Background(), dir, task, args); err == nil ||
+							err.Error() != want || cmd != nil {
+							t.Errorf("build = %v, %v, want nil, %s", cmd, err, want)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestAgentModelAllowlistArgv(t *testing.T) {
+	useAgentLookupFixtures(t, "codex", "claude", "grok", "agy", "cursor-agent")
+	r := newRunner(taskSpecs("", "", "", "", ""))
+	dir := t.TempDir()
+	writeGitFile(t, dir)
+	for _, test := range []struct {
+		id     string
+		prefix []string
+		flag   string
+		suffix []string
+	}{
+		{"codex", []string{"codex", "exec"}, "-m", []string{"--", "review this change"}},
+		{"claude", []string{"claude", "-p"}, "--model", []string{"--", "review this change"}},
+		{
+			"cursor",
+			[]string{"cursor-agent", "--print", "--output-format", "text", "--trust", "--force"},
+			"--model",
+			[]string{"--", "review this change"},
+		},
+		{
+			"antigravity",
+			[]string{"agy", "--output-format", "text"},
+			"--model",
+			[]string{"--print=review this change"},
+		},
+		{
+			"grok",
+			[]string{"grok", "--output-format", "plain"},
+			"--model",
+			[]string{"--single=review this change"},
+		},
+	} {
+		t.Run(test.id, func(t *testing.T) {
+			for _, model := range []string{
+				"", "gpt-6.1-sol", "opus", "claude-opus-5-5", "grok-4",
+				"claude-sonnet-4-5@20250929", "opus[1m]", "0AZ_a.-@[]", strings.Repeat("a", 129),
+			} {
+				t.Run(model, func(t *testing.T) {
+					task := taskByID(t, r, "agent:"+test.id)
+					args := []string{"review this change", model}
+					if err := r.ValidateTaskInput(task, args); err != nil {
+						t.Fatal(err)
+					}
+					cmd, err := r.BuildCommand(context.Background(), dir, task, args)
+					if err != nil {
+						t.Fatal(err)
+					}
+					want := append([]string(nil), test.prefix...)
+					if model != "" {
+						want = append(want, test.flag, model)
+					}
+					want = append(want, test.suffix...)
+					if !reflect.DeepEqual(cmd.Args, want) {
+						t.Errorf("argv = %q, want %q", cmd.Args, want)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestTaskSpecsRejectUnconstrainedParameter(t *testing.T) {
+	specs := taskSpecs("", "", "", "", "")
+	empty := ""
+	specs[0].Command.params = append(specs[0].Command.params, taskParam{
+		Param: runner.Param{Name: "unbounded", Kind: runner.ParamSingular, Default: &empty},
+		argv:  []string{"--unbounded", "<unbounded>"},
+	})
+	want := `agent task "codex" parameter "unbounded" has no value constraint`
+	if err := validateTaskSpecs(specs); err == nil || err.Error() != want {
+		t.Fatalf("validateTaskSpecs = %v, want %s", err, want)
+	}
+}
+
+func TestAgentPromptSafetyMatrix(t *testing.T) {
+	useAgentLookupFixtures(t, "codex", "claude", "grok", "agy", "cursor-agent")
+	specs := taskSpecs("", "", "", "", "")
+	r := newRunner(specs)
+	dir := t.TempDir()
+	writeGitFile(t, dir)
+	matrix := map[string]struct {
+		basis  string
+		prompt string
+		argv   []string
+	}{
+		"codex": {
+			"after --, CLI stops subcommand parsing (source-derived)", "resume",
+			[]string{"codex", "exec", "--", "resume"},
+		},
+		"claude": {
+			"after --, CLI stops subcommand parsing with model allowlist (source-derived)", "update",
+			[]string{"claude", "-p", "--", "update"},
+		},
+		"cursor": {
+			"after --, plus single-word refusal in TestCursorRejectsSingleWordPrompts", "update now",
+			[]string{
+				"cursor-agent", "--print", "--output-format", "text", "--trust", "--force",
+				"--", "update now",
+			},
+		},
+		"grok": {
+			"bound --flag=", "--help",
+			[]string{"grok", "--output-format", "plain", "--single=--help"},
+		},
+		"antigravity": {
+			"bound --flag=", "--help",
+			[]string{"agy", "--output-format", "text", "--print=--help"},
+		},
+	}
+	if len(matrix) != len(specs) {
+		t.Errorf("prompt safety matrix has %d rows for %d tasks", len(matrix), len(specs))
+	}
+	for _, spec := range specs {
+		t.Run(spec.ID, func(t *testing.T) {
+			test, ok := matrix[spec.ID]
+			if !ok || test.basis == "" {
+				t.Fatal("task requires an explicit prompt safety basis and argv regression")
+			}
+			cmd, err := r.BuildCommand(
+				context.Background(),
+				dir,
+				taskByID(t, r, "agent:"+spec.ID),
+				[]string{test.prompt},
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(cmd.Args, test.argv) {
+				t.Errorf("%s: argv = %q, want %q", test.basis, cmd.Args, test.argv)
 			}
 		})
 	}
@@ -655,7 +865,8 @@ func TestCommandRenderingComesFromTaskTable(t *testing.T) {
 						Default: &empty,
 						Doc:     "optional model",
 					},
-					argv: []string{"--fixture-model", "<model>"},
+					argv:            []string{"--fixture-model", "<model>"},
+					namePunctuation: modelNamePunctuation,
 				},
 			},
 		},
@@ -707,7 +918,8 @@ func TestValidateTaskInputRejectsInvalidInputs(t *testing.T) {
 			"model flag",
 			codex,
 			[]string{"prompt", "--danger"},
-			`task "agent:codex" parameter "model" must be a value, not a flag`,
+			`task "agent:codex" parameter "model" must start with an ASCII letter or digit ` +
+				`and contain only ASCII letters, digits, or ._-@[]`,
 		},
 		{
 			"effort flag",
@@ -719,13 +931,15 @@ func TestValidateTaskInputRejectsInvalidInputs(t *testing.T) {
 			"model surrounding whitespace",
 			codex,
 			[]string{"prompt", " gpt-5"},
-			`task "agent:codex" parameter "model" must not have surrounding whitespace`,
+			`task "agent:codex" parameter "model" must start with an ASCII letter or digit ` +
+				`and contain only ASCII letters, digits, or ._-@[]`,
 		},
 		{
 			"blank optional slot",
 			codex,
 			[]string{"prompt", " "},
-			`task "agent:codex" parameter "model" must not have surrounding whitespace`,
+			`task "agent:codex" parameter "model" must start with an ASCII letter or digit ` +
+				`and contain only ASCII letters, digits, or ._-@[]`,
 		},
 		{
 			"invalid codex effort",

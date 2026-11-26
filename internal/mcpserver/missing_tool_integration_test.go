@@ -39,7 +39,13 @@ func TestMissingBuiltinToolsAtMCPBoundary(t *testing.T) {
 				Description: "Run Codex with a prompt in this checkout.",
 				Params: []runner.Param{
 					{Name: "prompt", Kind: runner.ParamSingular, Doc: "task prompt"},
-					{Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: "optional model"},
+					{
+						Name:    "model",
+						Kind:    runner.ParamSingular,
+						Default: &empty,
+						Doc: "optional model: ASCII letter or digit first; " +
+							"then ASCII letters, digits, or ._-@[]",
+					},
 					{
 						Name:    "effort",
 						Kind:    runner.ParamSingular,

@@ -79,14 +79,14 @@ func TestCursorCommandScopeAndParameters(t *testing.T) {
 	}
 	dir := t.TempDir()
 	writeGitFile(t, dir)
-	args := []string{"--force the change", "model with spaces"}
+	args := []string{"--force the change", "model-with-dashes"}
 	cmd, err := r.BuildScopedCommand(context.Background(), dir, task, args)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
 		"cursor-agent", "--print", "--output-format", "text", "--trust", "--force",
-		"--sandbox", "disabled", "--model", "model with spaces", "--", "--force the change",
+		"--sandbox", "disabled", "--model", "model-with-dashes", "--", "--force the change",
 	}
 	if !reflect.DeepEqual(cmd.Args, want) || cmd.Dir != dir {
 		t.Fatalf("scoped Cursor command = %q in %q, want %q in %q", cmd.Args, cmd.Dir, want, dir)
@@ -96,6 +96,7 @@ func TestCursorCommandScopeAndParameters(t *testing.T) {
 		{" "},
 		{"valid prompt", "--force"},
 		{"valid prompt", " model"},
+		{"valid prompt", "model with spaces"},
 		{"valid prompt", "model", "high"},
 	} {
 		if err = r.ValidateTaskInput(task, invalid); err == nil {

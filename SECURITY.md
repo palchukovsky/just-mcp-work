@@ -78,7 +78,7 @@ The agent declaration has `safe` (default) and `disabled` modes; there is no
 
 | Mode | Surface | Caller arguments |
 | --- | --- | --- |
-| `safe` (default) | Fixed tasks | Prompt/model accepted; effort restricted |
+| `safe` (default) | Fixed tasks | Model and effort restricted |
 | `disabled` | No agent tasks | Not applicable |
 
 Safe exposes only the fixed `agent:codex`, `agent:claude`, `agent:grok`,
@@ -89,10 +89,16 @@ Claude and Cursor place it after literal `--`; Grok and Antigravity bind it to
 exactly one whitespace-delimited word, including flag-shaped text: cursor-agent
 may interpret it as one of its own subcommands even after `--`. Supply more than
 one word; accepted prompts remain unchanged in one argv element after `--`.
-Other agents accept single-word and flag-shaped prompts. `model` is free-form,
-but may not have surrounding whitespace or
-start with `-`; only `effort` is restricted to a fixed vocabulary, and
-`agent:cursor` takes no `effort`. The binary and flag skeleton are fixed, but
+Other agents accept single-word and flag-shaped prompts. On every agent task,
+a non-empty `model` must start with an ASCII letter or digit and contain only
+ASCII letters, digits, `.`, `_`, `-`, `@`, `[` or `]`. Empty optional values
+omit their flags. Models containing `/` or `:` (provider prefixes, Bedrock ARNs,
+`:0` revisions) must be set in the agent's own configuration. Models supplied
+through that configuration or environment and model existence are not checked.
+Invalid models return `spawn_error` before any process starts, through both
+`run_task` and `start_task`, with or without `write_scope`. `effort` has a fixed
+vocabulary and rejects surrounding whitespace and leading `-`; `agent:cursor`
+takes no `effort`. The binary and flag skeleton are fixed, but
 this is not an isolation boundary: the launched agent inherits the operator's
 permissions in the checkout. `agent:cursor` always runs `cursor-agent` with
 `--trust` and `--force`, so Cursor trusts the checkout without prompting and
@@ -102,6 +108,21 @@ boundary described in [Write scope](#write-scope), independently of the runner
 mode; that section also lists the flags a scoped launch adds to turn an agent's
 own sandbox off. Disabled does not construct the agent runner, so it discovers
 and runs nothing.
+
+The allowlist excludes `cc://` and `cc+unix://`. Source from one Claude CLI
+version suggests that a value with either prefix before `--` can enable
+subcommand dispatch in `claude -p`; this was derived from source, not observed
+in a dispatch. For Codex, Antigravity, Cursor and Grok the allowlist is input
+policy, not a claim of an established exploit. It still admits words such as
+`update` and `resume`: prompt safety also depends on argv boundaries and the
+CLI's parsing behavior, not just the model check.
+
+Agents use their own permission settings, subject to CLI behavior. In
+`claude -p`, a project `.claude/settings.json` with a schema validation error
+is silently ignored as a whole, deny rules included; other settings sources
+still apply. Nothing reports this on stderr or in the output stream. JMW
+passes no settings or permission flags (`--settings`, `--setting-sources`,
+`--permission-mode`); Cursor's fixed `--force` behavior is described above.
 
 ### Just
 

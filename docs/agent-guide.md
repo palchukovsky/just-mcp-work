@@ -198,9 +198,17 @@ nothing explains itself without a second call.
   positional `prompt`, `model`, and `effort`: `prompt`
   is required and non-blank, and an empty `model` or `effort` slot omits its
   flag. Codex renders `-m <model>` and `-c model_reasoning_effort=<effort>`;
-  Claude renders `--model <model>` and `--effort <effort>`. Optional values
-  with surrounding whitespace, values starting with `-`, and unsupported efforts
-  are rejected before the process starts. Codex accepts `low`, `medium`, `high`,
+  Claude renders `--model <model>` and `--effort <effort>`. On all five tasks,
+  a non-empty `model` must start with an ASCII letter or digit and contain only
+  ASCII letters, digits, `.`, `_`, `-`, `@`, `[` or `]`. For example,
+  `claude-sonnet-4-5@20250929` and `opus[1m]` are accepted. IDs containing `/`
+  or `:` (provider prefixes, Bedrock ARNs, `:0` revisions) must be set in the
+  agent's own configuration instead. JMW does not check model existence or
+  models supplied through the agent's configuration or environment.
+  Invalid models and unsupported efforts are rejected before any process starts;
+  `run_task` and `start_task`, with or without `write_scope`, return `spawn_error`.
+  Effort values with surrounding whitespace or starting with `-` are also refused.
+  Codex accepts `low`, `medium`, `high`,
   `xhigh`, `max`, or `ultra`; Claude accepts `low`, `medium`, `high`, `xhigh`,
   or `max`. Grok uses `--model` and `--reasoning-effort`, accepting `low`,
   `medium`, `high`, or `xhigh`. Antigravity uses `--model` and `--effort`,
@@ -222,9 +230,21 @@ nothing explains itself without a second call.
   preserving flag-shaped text.
   Tasks appear only for binaries found in `PATH`; listing never executes them.
   Agent runs have an empty `runner_version` because one runner covers several
-  binaries. Other coding agents retain their configured tool permissions;
-  Cursor's fixed `--force` behavior is the exception described above.
+  binaries. Agents use their own permission settings, subject to CLI behavior.
+  In `claude -p`, a project `.claude/settings.json` that fails schema validation
+  is silently ignored as a whole, including deny rules; other settings sources
+  still apply. Neither stderr nor the output stream reports this. JMW passes no
+  settings or permission flags (`--settings`, `--setting-sources`,
+  `--permission-mode`). Cursor's fixed `--force` behavior is described above.
   JMW does not automatically approve MCP servers.
+
+  The model allowlist also excludes `cc://` and `cc+unix://`. Reading the source
+  of one Claude CLI version suggests that such a value before `--` can enable
+  subcommand dispatch in `claude -p`; dispatch was not observed. On Codex,
+  Antigravity, Cursor and Grok, the same allowlist is input policy, not evidence
+  of an established exploit. Words such as `update` and `resume` remain valid
+  model values, so the allowlist alone does not establish prompt safety: argv
+  boundaries and each CLI's parsing behavior still matter.
 
 Two task fields are worth reading before invoking anything:
 

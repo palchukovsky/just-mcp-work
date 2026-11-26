@@ -37,10 +37,16 @@ type agentCommand struct {
 	params           []taskParam
 }
 
+const modelNamePunctuation = "._-@[]"
+
+const modelDoc = "optional model: ASCII letter or digit first; " +
+	"then ASCII letters, digits, or " + modelNamePunctuation
+
 type taskParam struct {
 	runner.Param
-	argv          []string
-	allowedValues []string
+	namePunctuation string
+	argv            []string
+	allowedValues   []string
 }
 
 // Runner launches the fixed task table for CLI coding agents.
@@ -116,9 +122,10 @@ func taskSpecs(
 							Name:    "model",
 							Kind:    runner.ParamSingular,
 							Default: &empty,
-							Doc:     "optional model",
+							Doc:     modelDoc,
 						},
-						argv: []string{"-m", "<model>"},
+						argv:            []string{"-m", "<model>"},
+						namePunctuation: modelNamePunctuation,
 					},
 					{
 						Param: runner.Param{
@@ -155,9 +162,10 @@ func taskSpecs(
 							Name:    "model",
 							Kind:    runner.ParamSingular,
 							Default: &empty,
-							Doc:     "optional model",
+							Doc:     modelDoc,
 						},
-						argv: []string{"--model", "<model>"},
+						argv:            []string{"--model", "<model>"},
+						namePunctuation: modelNamePunctuation,
 					},
 					{
 						Param: runner.Param{
@@ -190,9 +198,10 @@ func taskSpecs(
 					},
 					{
 						Param: runner.Param{
-							Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: "optional model",
+							Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: modelDoc,
 						},
-						argv: []string{"--model", "<model>"},
+						argv:            []string{"--model", "<model>"},
+						namePunctuation: modelNamePunctuation,
 					},
 					{
 						Param: runner.Param{
@@ -227,9 +236,10 @@ func taskSpecs(
 					},
 					{
 						Param: runner.Param{
-							Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: "optional model",
+							Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: modelDoc,
 						},
-						argv: []string{"--model", "<model>"},
+						argv:            []string{"--model", "<model>"},
+						namePunctuation: modelNamePunctuation,
 					},
 				},
 			},
@@ -254,9 +264,10 @@ func taskSpecs(
 					},
 					{
 						Param: runner.Param{
-							Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: "optional model",
+							Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: modelDoc,
 						},
-						argv: []string{"--model", "<model>"},
+						argv:            []string{"--model", "<model>"},
+						namePunctuation: modelNamePunctuation,
 					},
 					{
 						Param: runner.Param{
@@ -455,32 +466,8 @@ func (r *Runner) commandArgs(task runner.Task, args []string) (taskSpec, []strin
 	}
 	for index, value := range args[1:] {
 		param := spec.Command.params[index+1]
-		if value != strings.TrimSpace(value) {
-			return taskSpec{},
-				nil,
-				fmt.Errorf(
-					"task %q parameter %q must not have surrounding whitespace",
-					task.ID,
-					param.Name,
-				)
-		}
-		if value == "" {
-			continue
-		}
-		if strings.HasPrefix(value, "-") {
-			return taskSpec{},
-				nil,
-				fmt.Errorf("task %q parameter %q must be a value, not a flag", task.ID, param.Name)
-		}
-		if len(param.allowedValues) > 0 && !slices.Contains(param.allowedValues, value) {
-			return taskSpec{},
-				nil,
-				fmt.Errorf(
-					"task %q parameter %q must be one of %s",
-					task.ID,
-					param.Name,
-					strings.Join(param.allowedValues, ", "),
-				)
+		if err := param.validateValue(task.ID, value); err != nil {
+			return taskSpec{}, nil, err
 		}
 	}
 
@@ -493,6 +480,43 @@ func (r *Runner) commandArgs(task runner.Task, args []string) (taskSpec, []strin
 	}
 	argv = append(argv, spec.Command.params[0].render(args[0])...)
 	return spec, argv, nil
+}
+
+func (param taskParam) validateValue(taskID, value string) error {
+	if value == "" {
+		return nil
+	}
+	if param.namePunctuation != "" {
+		if !runner.IsASCIIName(value, param.namePunctuation) {
+			return fmt.Errorf(
+				"task %q parameter %q must start with an ASCII letter or digit "+
+					"and contain only ASCII letters, digits, or %s",
+				taskID,
+				param.Name,
+				param.namePunctuation,
+			)
+		}
+		return nil
+	}
+	if value != strings.TrimSpace(value) {
+		return fmt.Errorf(
+			"task %q parameter %q must not have surrounding whitespace",
+			taskID,
+			param.Name,
+		)
+	}
+	if strings.HasPrefix(value, "-") {
+		return fmt.Errorf("task %q parameter %q must be a value, not a flag", taskID, param.Name)
+	}
+	if len(param.allowedValues) > 0 && !slices.Contains(param.allowedValues, value) {
+		return fmt.Errorf(
+			"task %q parameter %q must be one of %s",
+			taskID,
+			param.Name,
+			strings.Join(param.allowedValues, ", "),
+		)
+	}
+	return nil
 }
 
 func (param taskParam) render(value string) []string {
@@ -562,6 +586,13 @@ func validateTaskSpecs(specs []taskSpec) error {
 		for _, param := range command.params {
 			if len(param.argv) == 0 {
 				return fmt.Errorf("agent task %q parameter %q has no renderer", spec.ID, param.Name)
+			}
+			if param.Name != "prompt" && len(param.allowedValues) == 0 && param.namePunctuation == "" {
+				return fmt.Errorf(
+					"agent task %q parameter %q has no value constraint",
+					spec.ID,
+					param.Name,
+				)
 			}
 		}
 	}
