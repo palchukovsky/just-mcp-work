@@ -210,6 +210,8 @@ see ./relative/Projects/app
 # ok: no-internal-document-reference
 web/users/profile.go
 # ok: no-internal-document-reference
+paths = ["/Volumes/Backup", "web/users/profile.go"]
+# ok: no-internal-document-reference
 https://api.github.com/users/octocat
 # ok: no-internal-document-reference
 ./home/x
