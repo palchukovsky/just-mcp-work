@@ -655,8 +655,8 @@ same task with any arguments. Both report `runs`, `measured_runs`, `last`,
   has begun.
 - `stop_run` works only for runs this server process started. A run owned by
   another process reports its `owner_pid` and is left alone. It also stops a
-  run still launching: cancellation before the process is started prevents
-  spawn, and cancellation during spawn stops that process before registration.
+  run still launching: cancellation before admission to spawn prevents a process
+  from starting; after admission, any process is stopped before registration.
   An already terminal outcome keeps its status. After cancelling a launch,
   `stop_run` waits at most 5 seconds, or until the request is cancelled. If the
   launch does not resolve in that budget, it returns a tool error naming the run
@@ -664,9 +664,9 @@ same task with any arguments. Both report `runs`, `measured_runs`, `last`,
   `launch of run "<id>" did not stop within <duration>
   after stop_run cancelled it`. The launch resolves when the synchronous
   preparation step returns or honours cancellation; the timeout does not
-  interrupt that step. A launch cancelled before its process starts never starts
-  one, even if `stop_run` has already returned; a launch already spawning is
-  stopped before registration.
+  interrupt that step. A launch cancelled before admission to spawn never starts
+  a process, even if `stop_run` has already returned; after admission, the process
+  may start and is stopped before registration.
 - When the client sends a progress token, a synchronous run emits progress
   notifications every 10 seconds.
 
