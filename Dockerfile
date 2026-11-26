@@ -14,14 +14,14 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates just make \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 1000 jmw \
-    && install -d -o jmw -g jmw /example
+    && install -d -o jmw -g jmw /workspace
 COPY --from=build /out/just-mcp-work /usr/local/bin/just-mcp-work
 USER jmw
-WORKDIR /example
+WORKDIR /workspace
 
 # Give MCP clients a working example when they start the image without a mount.
 RUN printf 'hello:\n    @echo hello\n' > justfile \
-    && just-mcp-work init --dir /example --agents codex \
+    && just-mcp-work init --dir /workspace --agents codex \
         --write-mcp-config=false --instructions-target project --ai codex \
         --beta-test=false --exclude-mode none --shell disabled \
         --runner-mode just=safe --runner-mode make=safe \
@@ -29,4 +29,4 @@ RUN printf 'hello:\n    @echo hello\n' > justfile \
         --runner-mode docker=disabled --runner-mode agent=disabled \
     && mkdir -p .just-mcp-work/log
 ENTRYPOINT ["just-mcp-work"]
-CMD ["serve", "--root", "/example"]
+CMD ["serve", "--root", "/workspace"]
