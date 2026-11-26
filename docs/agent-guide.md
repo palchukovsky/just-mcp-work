@@ -68,8 +68,13 @@ flowchart TD
     N -->|get_run_status, wait_run, search_run_logs, get_run_logs| L
 ```
 
-- **Workspace** - one root directory, fixed at server start. Nothing above it
-  is discovered, read, or run.
+- **Workspace** - one root directory, fixed at server start. Discovery and runs
+  stay inside it. The server reads its policy and managed configuration from
+  the scope root: the nearest directory at or above the workspace root with
+  `.mcp.json`. The search stops at the linked Git worktree root when inside
+  one, or at the filesystem root otherwise. If no `.mcp.json` is found, the
+  scope root is the workspace root, or the linked worktree root when inside
+  one.
 - **Project** - a directory holding at least one runner. `list_projects`
   returns its workspace-relative, slash-separated path as `rel_path`, with `.`
   for the root itself. Pass that value unchanged as `project_path` to
@@ -270,13 +275,22 @@ started them until `docker:compose:down` stops them.
 Every runner registers a permission declaration, and the operator picks a mode
 during `init`. `init` writes `.just-mcp-work.json` in the workspace scope root,
 next to `.mcp.json`. The file starts with `version` and has an ordered `runners`
-array of selections, followed by the directories discovery skips:
+array listing every registered runner, followed by the directories discovery
+skips and the shell mode:
 
 ```json
 {
   "version": 1,
-  "runners": [{"name": "go", "mode": "safe"}],
-  "exclude": {"recommended": ["build"], "custom": ["tools/*/out"]}
+  "runners": [
+    {"name": "just", "mode": "safe"},
+    {"name": "agent", "mode": "safe"},
+    {"name": "cmake", "mode": "safe"},
+    {"name": "docker", "mode": "safe"},
+    {"name": "go", "mode": "safe"},
+    {"name": "make", "mode": "safe"}
+  ],
+  "exclude": {"recommended": ["build"], "custom": ["tools/*/out"]},
+  "shell": "enabled"
 }
 ```
 
@@ -330,8 +344,9 @@ JMW state remains; an empty `deny` list is not foreign content. Foreign
 content keeps the file. With Cursor deselected,
 `init` neither reads nor writes it and carries its manifest surface unchanged.
 Cursor CLI refuses a config without a `deny` list, so a write creates it empty
-when absent. Otherwise the `deny` list and unknown keys are never edited or
-hashed; this preserves user restrictions, which Cursor CLI gives precedence
+when absent. If `deny` is present and non-null, `init` refuses it before any
+write unless it is a list. Otherwise the `deny` list and unknown keys are never
+edited or hashed; this preserves user restrictions, which Cursor CLI gives precedence
 over `allow`. Formatting
 and foreign entries outside the rewritten `allow` list are preserved.
 
@@ -646,12 +661,12 @@ same task with any arguments. Both report `runs`, `measured_runs`, `last`,
 - One server owns at most 32 concurrent runs, including runs still launching;
   further starts are rejected.
 - Shutdown begins when the client disconnects or the server receives an interrupt
-  or termination signal. Launches cancelled before admission through the launch
-  gate end `cancelled` without starting a process, with a message naming
-  `server shutdown`. After admission, the process may start and, if still live,
-  is stopped before registration; an already terminal outcome, including
-  `spawn_error`, keeps its status. A registered run or a synchronous call already
-  waiting may answer `running`
+  or termination signal. Launches cancelled before JMW commits to starting the
+  process end `cancelled` without starting it, with a message naming
+  `server shutdown`. Once JMW has committed to starting it, the process may
+  start and, if still live, is stopped before registration; an already terminal
+  outcome, including `spawn_error`, keeps its status. A registered run or a
+  synchronous call already waiting may answer `running`
   while shutdown stops the process. The server refuses new runs once shutdown
   has begun.
 - `stop_run` works only for runs this server process started. A run owned by
@@ -663,11 +678,11 @@ same task with any arguments. Both report `runs`, `measured_runs`, `last`,
   `launch of run "<id>" did not stop within <duration>
   after stop_run cancelled it`. The launch resolves when the synchronous
   preparation step returns or honours cancellation; the timeout does not
-  interrupt that step. A launch cancelled before admission through the launch
-  gate never starts a process, even if `stop_run` has already returned; after
-  admission, the process may start and, if still live, is stopped before
-  registration. An already terminal outcome, including `spawn_error`, keeps its
-  status.
+  interrupt that step. A launch cancelled before JMW commits to starting the
+  process never starts it, even if `stop_run` has already returned; once JMW has
+  committed to starting it, the process may start and, if still live, is stopped
+  before registration. An already terminal outcome, including `spawn_error`,
+  keeps its status.
 - When the client sends a progress token, a synchronous run emits progress
   notifications every 10 seconds.
 

@@ -24,9 +24,11 @@ type DirCache[V any] struct {
 	mutex sync.Mutex
 }
 
-// DirCacheEntry holds a cached result and its input fingerprint. Callers use Lock/Unlock
-// while checking or updating the entry and computing its value, so concurrent scans
-// of one directory share one computation. Each caller decides which results to cache.
+// DirCacheEntry holds a cached result and its input fingerprint. Lock/Unlock serializes
+// callers holding the same entry while they check, compute, or update its value.
+// A caller can reuse a valid result an earlier caller stored; each caller decides
+// which results to cache. After eviction, callers holding the detached entry may
+// compute in parallel with callers holding a new entry for the same directory.
 type DirCacheEntry[V any] struct {
 	Err         error
 	Value       V
@@ -64,11 +66,12 @@ func (c *DirCache[V]) Entry(dir string) *DirCacheEntry[V] {
 }
 
 // entry evicts disappeared directories, then clears a still-full cache to stay
-// within its bound, at the cost of one listing per directory to refill it.
-// After the unlocked scan, rechecking the key finds any concurrently created
-// entry, keeping one entry per key so scans share one computation. Targeted
+// within its bound. After the unlocked scan, rechecking the key finds any
+// concurrently created entry. Callers holding the same entry are serialized
+// by Lock/Unlock and can reuse a valid result an earlier caller stored. Targeted
 // eviction matches the stale pointer so replacements survive. A whole clear drops
-// replacements because the bound wins; holders of dropped entries keep detached entries.
+// replacements because the bound wins. Holders of evicted entries keep detached
+// entries and may compute again in parallel with callers holding fresh entries.
 func (c *DirCache[V]) entry(
 	dir string,
 	lstat func(string) (os.FileInfo, error),
