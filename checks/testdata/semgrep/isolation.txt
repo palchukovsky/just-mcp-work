@@ -261,8 +261,34 @@ x.C:\Users\example
 /System/Volumes/Data/Users/example
 # ruleid: no-internal-document-reference
 /System/Volumes/Data/Users/example/x
-# ok: no-internal-document-reference
+# ruleid: no-internal-document-reference
+/mnt/c/Users/example
+# ruleid: no-internal-document-reference
 /mnt/c/Users/example/x
+# ruleid: no-internal-document-reference
+/usr/home/example
+# ruleid: no-internal-document-reference
+/usr/home/example/x
+# ruleid: no-internal-document-reference
+/export/home/example
+# ruleid: no-internal-document-reference
+/export/home/example/x
+# ruleid: no-internal-document-reference
+/Volumes/Example/Users/example
+# ruleid: no-internal-document-reference
+/Volumes/Example/Users/example/x
+# ruleid: no-internal-document-reference
+/Volumes/Macintosh HD/Users/example
+# ruleid: no-internal-document-reference
+/Volumes/Macintosh HD/Users/example/x
+# ok: no-internal-document-reference
+x/mnt/c/Users/example
+# ok: no-internal-document-reference
+x/usr/home/example
+# ok: no-internal-document-reference
+x/export/home/example
+# ok: no-internal-document-reference
+x/Volumes/Macintosh HD/Users/example
 
 # Root-relative URLs are conservatively treated as home roots.
 # ruleid: no-internal-document-reference
