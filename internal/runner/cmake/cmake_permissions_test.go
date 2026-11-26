@@ -397,7 +397,8 @@ func TestCMakeListingPermissionModes(t *testing.T) {
 		t.Fatalf("configure Ninja tree: %v: %s", err, output)
 	}
 	for _, mode := range []runner.Mode{runner.ModeSafe, runner.ModeAll} {
-		tasks, err := newRunner("", mode).ListTasks(t.Context(), dir)
+		r := newRunner("", mode)
+		tasks, err := r.ListTasks(t.Context(), dir)
 		warning, failure := runner.SplitIssues(err)
 		if warning != nil || failure != nil {
 			t.Fatalf("listing warning=%v, failure=%v", warning, failure)
@@ -412,6 +413,16 @@ func TestCMakeListingPermissionModes(t *testing.T) {
 			id := buildTargetTask(buildTarget{buildDir: "build/Debug", name: name}).ID
 			if slices.Contains(ids, id) != (mode == runner.ModeAll) {
 				t.Fatalf("%s listing restricted target %s: %v", mode, name, ids)
+			}
+		}
+		if mode == runner.ModeAll {
+			install := taskID(t, tasks, "cmake:target:build%2FDebug:install%2Flocal")
+			cmd, err := r.BuildCommand(t.Context(), dir, install, []string{"--", "-n"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("Ninja dry run of install/local: %v: %s", err, output)
 			}
 		}
 	}

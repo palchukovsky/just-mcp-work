@@ -222,6 +222,29 @@ func TestParseBuildTargetsKeepsOnlyProjectWideSlashTargets(t *testing.T) {
 	}
 }
 
+func TestParseBuildTargetsWithWindowsSeparators(t *testing.T) {
+	manifest := `build install\local: phony
+build install/strip: phony
+build install\strip: phony
+build install\\parallel: phony
+build test_prep\..\install\parallel: phony
+build sub\install\parallel: phony
+build C$:\install\parallel: phony
+build \\server\install\parallel: phony
+`
+	targets, err := parseBuildTargets(t.Context(), strings.NewReader(manifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"install/strip"}
+	if runtime.GOOS == "windows" {
+		want = []string{"install/local", "install/strip"}
+	}
+	if !slices.Equal(targets, want) {
+		t.Fatalf("targets = %q, want %q", targets, want)
+	}
+}
+
 func TestParseBuildTargetsHandlesNinjaEscapes(t *testing.T) {
 	manifest := strings.Join([]string{
 		"build phantom$ target: phony dependency",

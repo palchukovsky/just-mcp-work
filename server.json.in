@@ -1,0 +1,11 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.palchukovsky/just-mcp-work",
+  "title": "Just MCP Work",
+  "description": "Discover and run Just, Go, Make, CMake and Docker tasks in one local workspace, with logs on demand.",
+  "repository": {
+    "url": "https://github.com/palchukovsky/just-mcp-work",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/palchukovsky/just-mcp-work#install"
+}

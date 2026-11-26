@@ -556,7 +556,5 @@ not touch your host, put jmw somewhere that task cannot reach the host.
 
 ## Reporting a vulnerability
 
-Please report suspected vulnerabilities privately via GitHub's private
-vulnerability reporting on this repository (Security > Report a
-vulnerability), rather than opening a public issue. Swap this for your own
-contact channel if you prefer one.
+Report suspected vulnerabilities through this repository's
+[private vulnerability reporting form](https://github.com/palchukovsky/just-mcp-work/security/advisories/new).

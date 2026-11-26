@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -77,7 +78,9 @@ func TestLaunchFailureReceiptUsesRecordedReason(t *testing.T) {
 					t.Fatalf("%s run_id = %#v, want a recorded run", tool, receipt["run_id"])
 				}
 				_, recorded, err := server.getRun(context.Background(), nil, getRunInput{RunID: runID})
-				if err != nil || recorded.Error != nil || !strings.Contains(recorded.Run.Error, missing) {
+				if err != nil || recorded.Error != nil ||
+					(!strings.Contains(recorded.Run.Error, missing) &&
+						!strings.Contains(recorded.Run.Error, strconv.Quote(missing))) {
 					t.Fatalf("launch error in ledger = %#v, %v", recorded, err)
 				}
 				status := callToolOutput(t, session, "get_run_status", map[string]any{"run_id": runID})
@@ -265,6 +268,75 @@ type launchBlockingRunner struct {
 	version              bool
 	wrapCause            bool
 	succeedAfterDeadline bool
+}
+
+type blockedDetectRunner struct {
+	handlerRunner
+	release chan struct{}
+	calls   atomic.Int32
+}
+
+func (*blockedDetectRunner) Name() string { return "blocked" }
+
+func (r *blockedDetectRunner) Detect(string) (bool, error) {
+	r.calls.Add(1)
+	<-r.release
+	return true, nil
+}
+
+func TestLaunchDetectionDeadlineReleasesSlot(t *testing.T) {
+	root := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		blocked := &blockedDetectRunner{release: make(chan struct{})}
+		defer close(blocked.release)
+		server := newRunnerTestServer(t, root, blocked, handlerRunner{})
+		server.manager = runmanager.New(nil, 1)
+		timeout := int64(50)
+		input := runTaskInput{ProjectPath: ".", TaskID: "blocked:echo", TaskTimeoutMS: &timeout}
+		want := "blocked project detection for . exceeded its task timeout of 50ms"
+		for range 2 {
+			_, _, receipt := server.startTaskRun(t.Context(), input)
+			if receipt.Status != runstore.StatusSpawnError || !strings.Contains(receipt.Message, want) {
+				t.Fatalf("blocked detection receipt = %+v", receipt)
+			}
+		}
+		input.TaskID = "fake:echo"
+		run, _, receipt := server.startTaskRun(t.Context(), input)
+		if run == nil {
+			t.Fatalf("healthy runner could not use released slot: %+v", receipt)
+		}
+		if err := run.Stop(); err != nil {
+			t.Fatal(err)
+		}
+		if calls := blocked.calls.Load(); calls != 1 {
+			t.Fatalf("started %d blocked probes, want one", calls)
+		}
+	})
+}
+
+func TestProjectDetectionPreservesCancellationCause(t *testing.T) {
+	root := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		blocked := &blockedDetectRunner{release: make(chan struct{})}
+		defer close(blocked.release)
+		server := newRunnerTestServer(t, root, blocked)
+		ctx, cancel := context.WithCancelCause(t.Context())
+		defer cancel(nil)
+		done := make(chan error, 1)
+		go func() {
+			_, err := server.workspace.Find(ctx, ".", runner.Deadline{Timeout: time.Minute})
+			done <- err
+		}()
+		synctest.Wait()
+		if blocked.calls.Load() != 1 {
+			t.Fatal("runner did not enter Detect")
+		}
+		cause := errors.New("stop project search")
+		cancel(cause)
+		if err := <-done; !errors.Is(err, cause) {
+			t.Fatalf("Find returned %v, want %v", err, cause)
+		}
+	})
 }
 
 type slowDiscoveryRunner struct {

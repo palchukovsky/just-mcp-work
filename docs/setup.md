@@ -37,6 +37,37 @@ An existing rule with JMW's original generated header is upgraded to always
 apply. Custom front matter is preserved and must already contain a top-level
 `alwaysApply: true`; otherwise `init` refuses before writing.
 
+## Run a workspace in Docker
+
+Build the image from the repository root with `docker build -t just-mcp-work .`.
+Starting it with `docker run --rm -i just-mcp-work` serves an example workspace
+with a `just:hello` recipe over stdio. The image includes Just and GNU Make.
+Tasks run inside the container and use the tools installed there.
+
+For your own workspace, bind its directory to `/workspace`. JMW needs write
+access for setup, run logs, and outputs. In a new workspace on macOS or Linux,
+run the following from the directory you want to share:
+
+```sh
+docker run --rm -it --user "$(id -u):$(id -g)" \
+  --mount "type=bind,src=$PWD,dst=/workspace" just-mcp-work \
+  init --dir /workspace --write-mcp-config=false
+```
+
+Choose the agents and runner modes for that workspace. The flag leaves MCP
+launch configuration to your client. On a previously initialized workspace
+it removes managed native MCP entries, so use a separate checkout to keep a
+native setup. Then configure your client's stdio command to launch:
+
+```sh
+docker run --rm -i --user "$(id -u):$(id -g)" \
+  --mount "type=bind,src=$PWD,dst=/workspace" just-mcp-work \
+  serve --root /workspace
+```
+
+In a client's argument array, supply the absolute host directory and numeric
+user and group IDs directly. Append `--ai` and your client family if desired.
+
 ## How `init` asks
 
 When both standard input and standard error are a terminal with cursor control,

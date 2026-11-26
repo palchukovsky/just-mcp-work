@@ -1010,7 +1010,8 @@ func ninjaTokens(value string) ([]string, bool) {
 		if token.Len() == 0 {
 			return
 		}
-		tokens = append(tokens, token.String())
+		// Windows Ninja manifests may spell path separators with backslashes.
+		tokens = append(tokens, filepath.ToSlash(token.String()))
 		token.Reset()
 	}
 
