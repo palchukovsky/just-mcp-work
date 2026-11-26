@@ -68,6 +68,7 @@ type Pruned struct {
 
 // Registry scans a workspace on demand. It does not retain stale project data.
 type Registry struct {
+	detection    map[string]runner.FileProbe[bool]
 	root         string
 	worktreeRoot string
 	runners      *runner.Registry
@@ -116,7 +117,12 @@ func NewRegistry(root string, runners *runner.Registry, excludes []Exclusion) (*
 	if err != nil {
 		return nil, err
 	}
+	detection := make(map[string]runner.FileProbe[bool])
+	for _, candidate := range runners.All() {
+		detection[candidate.Name()] = runner.NewFileProbe[bool]()
+	}
 	return &Registry{
+		detection:    detection,
 		root:         absRoot,
 		worktreeRoot: worktreeRoot,
 		runners:      runners,
@@ -492,16 +498,21 @@ func (r *Registry) inspect(
 	if err != nil {
 		return Project{}, false, fmt.Errorf("resolve project path: %w", err)
 	}
-	if rel == "." {
-		rel = "."
-	}
 	project := Project{
 		RelPath: filepath.ToSlash(rel),
 		Status:  "ready",
 		Tasks:   make(map[string][]runner.Task),
 	}
 	for _, candidate := range r.runners.All() {
-		detected, detectErr := candidate.Detect(dir)
+		step := fmt.Sprintf("%s project detection for %s", candidate.Name(), project.RelPath)
+		detectCtx, cancelDetect := runner.CallContext(ctx, step, deadline)
+		detected, detectErr := r.detection[candidate.Name()].Do(detectCtx, func() (bool, error) {
+			return candidate.Detect(dir)
+		})
+		cancelDetect()
+		if cause := context.Cause(ctx); cause != nil {
+			return Project{}, false, fmt.Errorf("%s: %w", step, cause)
+		}
 		if detectErr != nil {
 			project.addIssue(candidate.Name(), detectErr)
 			continue
@@ -520,13 +531,13 @@ func (r *Registry) inspect(
 		)
 		tasks, listErr := candidate.ListTasks(callCtx, dir)
 		expired, listErr := runner.AttachCause(callCtx, listErr)
-		if ctx.Err() != nil {
+		if cause := context.Cause(ctx); cause != nil {
 			cancelCall()
 			return Project{}, false, fmt.Errorf(
 				"%s task discovery for %s: %w",
 				candidate.Name(),
 				project.RelPath,
-				ctx.Err(),
+				cause,
 			)
 		}
 		if expired {

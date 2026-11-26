@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
@@ -741,7 +742,11 @@ func TestListTasksReusesListingUntilComposeFilesChange(t *testing.T) {
 		t.Fatalf("Docker calls = %d, want no listing after an unchanged rewrite", len(stub.calls))
 	}
 
-	if err := os.WriteFile(composeFile, []byte("services: {api: {}}\n"), 0o600); err != nil {
+	replacement := filepath.Join(dir, "replacement.yaml")
+	if err := os.WriteFile(replacement, []byte("services: {api: {}}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, composeFile); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.ListTasks(context.Background(), dir); err != nil {
@@ -749,6 +754,88 @@ func TestListTasksReusesListingUntilComposeFilesChange(t *testing.T) {
 	}
 	if len(stub.calls) != 4 {
 		t.Fatalf("Docker calls = %d, want a fresh listing after the edit", len(stub.calls))
+	}
+}
+
+func TestComposeEnvironmentInput(t *testing.T) {
+	dir := dockerProject(t)
+	r := newTestRunner()
+	stub := stubCompose(t, r, nil, []string{"api"})
+	env := filepath.Join(dir, envFileName)
+	for _, contents := range []string{"LABEL=first", "LABEL=second"} {
+		if err := os.WriteFile(env, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if _, err := r.ListTasks(t.Context(), dir); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if len(stub.calls) != 4 {
+		t.Fatalf("Compose calls = %d, want one listing for each .env value", len(stub.calls))
+	}
+	if err := os.Remove(env); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(env, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tasks, err := r.ListTasks(t.Context(), dir)
+	if err == nil || !strings.Contains(err.Error(), envFileName) ||
+		!slices.Equal(taskIDs(tasks), []string{dockerBuildTaskID}) || len(stub.calls) != 4 {
+		t.Fatalf("directory .env: tasks=%v, error=%v, calls=%d", taskIDs(tasks), err, len(stub.calls))
+	}
+}
+
+func TestComposeEnvironmentLinks(t *testing.T) {
+	dir := dockerProject(t)
+	link := filepath.Join(dir, envFileName)
+	shared := filepath.Join(dir, "shared.env")
+	if err := os.WriteFile(shared, []byte("LABEL=shared\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside.env")
+	if err := os.WriteFile(outside, []byte("LABEL=other\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"shared.env", shared, outside} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		r := newTestRunner()
+		stub := stubCompose(t, r, nil, []string{"api"})
+		tasks, err := r.ListTasks(t.Context(), dir)
+		if target == outside {
+			if err == nil || !strings.Contains(err.Error(), envFileName) || len(stub.calls) != 0 {
+				t.Fatalf("external .env: error=%v, calls=%d", err, len(stub.calls))
+			}
+		} else if err != nil || !slices.Contains(taskIDs(tasks), composeServiceID+"api") {
+			t.Fatalf("internal .env: tasks=%v, error=%v", taskIDs(tasks), err)
+		}
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestLargeComposeInputRemainsAvailable(t *testing.T) {
+	dir := dockerProject(t)
+	manifest := filepath.Join(dir, "compose.yaml")
+	comment := "#" + strings.Repeat("x", maxFingerprintFileBytes) + "\nservices: {}\n"
+	if err := os.WriteFile(manifest, []byte(comment), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := newTestRunner()
+	stub := stubCompose(t, r, nil, []string{"api"})
+	for range 2 {
+		tasks, err := r.ListTasks(t.Context(), dir)
+		if err != nil || !slices.Contains(taskIDs(tasks), composeServiceID+"api") {
+			t.Fatalf("large manifest: tasks=%v, error=%v", taskIDs(tasks), err)
+		}
+	}
+	if len(stub.calls) != 4 {
+		t.Fatalf("Compose calls = %d, want a listing per request", len(stub.calls))
 	}
 }
 
@@ -943,6 +1030,40 @@ func TestComposeCacheCancelledWaiter(t *testing.T) {
 			cache.Valid,
 		)
 	}
+}
+
+func TestComposeFingerprintDeadline(t *testing.T) {
+	dir := dockerProject(t)
+	synctest.Test(t, func(t *testing.T) {
+		r := newTestRunner()
+		stub := stubCompose(t, r, nil, []string{"api"})
+		entered, release := make(chan struct{}), make(chan struct{})
+		holder := make(chan error, 1)
+		go func() {
+			_, err := r.fingerprint.Do(t.Context(), func() (string, error) {
+				close(entered)
+				<-release
+				return "", nil
+			})
+			holder <- err
+		}()
+		<-entered
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		tasks, err := r.ListTasks(ctx, dir)
+		close(release)
+		if holderErr := <-holder; holderErr != nil {
+			t.Fatal(holderErr)
+		}
+		if !errors.Is(err, context.DeadlineExceeded) || len(stub.calls) != 0 ||
+			!slices.Equal(taskIDs(tasks), []string{dockerBuildTaskID}) {
+			t.Fatalf("Compose deadline: tasks=%v, error=%v, calls=%d",
+				taskIDs(tasks), err, len(stub.calls))
+		}
+		if _, err := r.ListTasks(t.Context(), dir); err != nil {
+			t.Fatalf("discovery after the probe finished: %v", err)
+		}
+	})
 }
 
 func TestComposeCacheRejectsCancelledHit(t *testing.T) {

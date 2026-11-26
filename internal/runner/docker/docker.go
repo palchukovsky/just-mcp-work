@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,6 +42,8 @@ const (
 	// envFileName participates in the discovery fingerprint because Compose
 	// interpolates it into the manifest before reporting the service list.
 	envFileName = ".env"
+	// Larger inputs remain available to Compose but are not buffered for caching.
+	maxFingerprintFileBytes = 4 << 20
 	// includeKey is the top-level Compose key that pulls in manifests this
 	// package cannot enumerate, which is what disables the discovery cache.
 	includeKey  = "include"
@@ -95,6 +98,7 @@ func (l composeLayout) clone() composeLayout {
 
 // Runner executes Dockerfile builds and Docker Compose lifecycle tasks.
 type Runner struct {
+	fingerprint    runner.FileProbe[string]
 	commandContext func(context.Context, string, ...string) *exec.Cmd
 	lookPath       func(string) (string, error)
 	caches         runner.DirCache[composeLayout]
@@ -124,6 +128,7 @@ func newRunner(binary string, mode runner.Mode, table runner.TaskTable[dockerCom
 		return command
 	})
 	return &Runner{
+		fingerprint:    runner.NewFileProbe[string](),
 		binary:         binary,
 		mode:           mode,
 		table:          table,
@@ -533,12 +538,18 @@ func (r *Runner) discoverCompose(
 	projectDir string,
 	composeFiles []string,
 ) (composeLayout, error) {
-	fingerprint, cacheable := composeFingerprint(projectDir, composeFiles)
 	cache := r.caches.Entry(projectDir)
 	if err := cache.Lock(ctx); err != nil {
 		return composeLayout{}, fmt.Errorf("wait for compose discovery in %q: %w", projectDir, err)
 	}
 	defer cache.Unlock()
+	fingerprint, err := r.fingerprint.Do(ctx, func() (string, error) {
+		return composeFingerprint(ctx, projectDir, composeFiles)
+	})
+	if err != nil {
+		return composeLayout{}, fmt.Errorf("inspect Compose inputs in %q: %w", projectDir, err)
+	}
+	cacheable := fingerprint != ""
 	if cacheable && cache.Valid && cache.Fingerprint == fingerprint {
 		return cache.Value.clone(), cache.Err
 	}
@@ -572,19 +583,38 @@ func cacheableResult(ctx context.Context, err error) bool {
 // The result is cacheable only when every input is enumerable. A manifest with
 // a top-level "include" pulls in files this package does not know about, so its
 // listing is recomputed instead of being trusted.
-func composeFingerprint(projectDir string, composeFiles []string) (string, bool) {
+func composeFingerprint(
+	ctx context.Context,
+	projectDir string,
+	composeFiles []string,
+) (fingerprint string, err error) {
+	root, err := os.OpenRoot(projectDir)
+	if err != nil {
+		return "", fmt.Errorf("open Compose project directory: %w", err)
+	}
+	defer func() {
+		if closeErr := root.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("close Compose project directory: %w", closeErr)
+		}
+	}()
 	var inputs strings.Builder
 	cacheable := true
 	paths := append(slices.Clone(composeFiles), filepath.Join(projectDir, envFileName))
 	for _, path := range paths {
+		if cause := context.Cause(ctx); cause != nil {
+			return "", fmt.Errorf("fingerprint Compose inputs: %w", cause)
+		}
 		inputs.WriteString(path + "\n")
-		// #nosec G304 -- path is a fixed Compose filename below projectDir.
-		contents, err := os.ReadFile(path)
+		contents, complete, err := readFingerprintInput(root, filepath.Base(path))
+		if errors.Is(err, os.ErrNotExist) && filepath.Base(path) == envFileName {
+			inputs.WriteString("missing\n")
+			continue
+		}
 		if err != nil {
-			inputs.WriteString("unreadable\n")
-			if !errors.Is(err, os.ErrNotExist) {
-				cacheable = false
-			}
+			return "", err
+		}
+		if !complete {
+			cacheable = false
 			continue
 		}
 		fileDigest := sha256.Sum256(contents)
@@ -593,13 +623,83 @@ func composeFingerprint(projectDir string, composeFiles []string) (string, bool)
 			cacheable = false
 		}
 	}
+	if !cacheable {
+		return "", nil
+	}
 	environment := os.Environ()
 	sort.Strings(environment)
 	for _, variable := range environment {
 		inputs.WriteString(variable + "\n")
 	}
 	digest := sha256.Sum256([]byte(inputs.String()))
-	return hex.EncodeToString(digest[:]), cacheable
+	return hex.EncodeToString(digest[:]), nil
+}
+
+func readFingerprintInput(root *os.Root, name string) (data []byte, complete bool, err error) {
+	info, err := root.Lstat(name)
+	if err != nil {
+		return nil, false, fmt.Errorf("inspect %q: %w", name, err)
+	}
+	path := name
+	if name == envFileName && info.Mode()&os.ModeSymlink != 0 {
+		path, err = environmentLinkTarget(root)
+		if err != nil {
+			return nil, false, err
+		}
+		info, err = root.Stat(path)
+		if err != nil {
+			return nil, false, fmt.Errorf("inspect target of %q: %w", name, err)
+		}
+	}
+	if !info.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("compose input %q must be a regular file", name)
+	}
+	f, err := root.OpenFile(path, os.O_RDONLY|nonblockingFileFlag, 0)
+	if err != nil {
+		return nil, false, fmt.Errorf("open %q: %w", name, err)
+	}
+	defer func() {
+		if closeErr := f.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("close %q: %w", name, closeErr)
+		}
+	}()
+	opened, err := f.Stat()
+	if err != nil {
+		return nil, false, fmt.Errorf("inspect opened %q: %w", name, err)
+	}
+	// Editors may replace a regular file atomically between the two inspections.
+	// Root confines the open; the descriptor determines what we actually read.
+	if !opened.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("opened compose input %q must be a regular file", name)
+	}
+	if opened.Size() > maxFingerprintFileBytes {
+		return nil, false, nil
+	}
+	data, err = io.ReadAll(io.LimitReader(f, maxFingerprintFileBytes+1))
+	if err != nil {
+		return nil, false, fmt.Errorf("read %q: %w", name, err)
+	}
+	return data, len(data) <= maxFingerprintFileBytes, nil
+}
+
+func environmentLinkTarget(root *os.Root) (string, error) {
+	target, err := root.Readlink(envFileName)
+	if err != nil {
+		return "", fmt.Errorf("read %q link: %w", envFileName, err)
+	}
+	if !filepath.IsAbs(target) {
+		return target, nil
+	}
+	// Root resolves relative links within the project. Express a direct absolute
+	// target under that same root without simplifying any symlink/.. components.
+	if filepath.Clean(target) != target {
+		return "", fmt.Errorf("absolute %q link target must be a clean project path", envFileName)
+	}
+	path, err := filepath.Rel(root.Name(), target)
+	if err != nil || !filepath.IsLocal(path) {
+		return "", fmt.Errorf("absolute %q link target is outside the Compose project", envFileName)
+	}
+	return path, nil
 }
 
 // declaresInclude reports a top-level "include" key. Compose resolves it into

@@ -5,6 +5,7 @@
 package runner_test
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,6 +13,33 @@ import (
 
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 )
+
+func TestFileProbeReleasesAdmissionAfterLatePanic(t *testing.T) {
+	probe := runner.NewFileProbe[bool]()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	entered, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, err := probe.Do(ctx, func() (bool, error) {
+			close(entered)
+			<-release
+			panic("test probe")
+		})
+		done <- err
+	}()
+	<-entered
+	cancel()
+	err := <-done
+	close(release)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled probe returned %v", err)
+	}
+	value, err := probe.Do(t.Context(), func() (bool, error) { return true, nil })
+	if err != nil || !value {
+		t.Fatalf("next probe returned %t, %v", value, err)
+	}
+}
 
 func TestFindRegularFileReturnsFirstMatch(t *testing.T) {
 	dir := t.TempDir()

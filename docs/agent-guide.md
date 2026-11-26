@@ -107,7 +107,11 @@ next to a `go.mod` is two runners in one project.
 - **`docker`** - a `Dockerfile`, or a Compose manifest named `compose.yaml`,
   `compose.yml`, `docker-compose.yaml`, or `docker-compose.yml`, with their
   `.override.` companions. Compose services and profiles are enumerated by
-  Docker itself.
+  Docker itself. Discovery requires the manifests it reads and the optional
+  project `.env` to be regular files. An `.env` link may point to a regular
+  file inside the project. A special file or link outside the project is
+  reported as a Compose discovery error. A separately discovered Dockerfile build
+  remains available.
 - **`go`** - a regular `go.mod`. The task table is fixed and synthesized; the
   module is never parsed for targets.
 - **`agent`** - a `.git` entry in the project directory that is a directory or
@@ -638,8 +642,9 @@ same task with any arguments. Both report `runs`, `measured_runs`, `last`,
   the selected limit; unlimited runs omit the timeout and countdown fields.
 - On timeout or cancellation the whole child process tree is terminated,
   best-effort. A task that deliberately daemonizes can survive.
-- Each runner subprocess call before a task starts has its own 30-second
-  deadline, lowered to the task timeout when smaller: task discovery and
+- Runner project detection and each runner subprocess call before a task starts
+  have separate 30-second deadlines, lowered to the task timeout when smaller.
+  The calls include task discovery and
   included-project discovery for each runner in the project, the runner version
   query, and task rediscovery or command build. A step that succeeds after its
   deadline is an error at every step, including task discovery, included-project
