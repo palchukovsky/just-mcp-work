@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -77,7 +78,9 @@ func TestLaunchFailureReceiptUsesRecordedReason(t *testing.T) {
 					t.Fatalf("%s run_id = %#v, want a recorded run", tool, receipt["run_id"])
 				}
 				_, recorded, err := server.getRun(context.Background(), nil, getRunInput{RunID: runID})
-				if err != nil || recorded.Error != nil || !strings.Contains(recorded.Run.Error, missing) {
+				if err != nil || recorded.Error != nil ||
+					(!strings.Contains(recorded.Run.Error, missing) &&
+						!strings.Contains(recorded.Run.Error, strconv.Quote(missing))) {
 					t.Fatalf("launch error in ledger = %#v, %v", recorded, err)
 				}
 				status := callToolOutput(t, session, "get_run_status", map[string]any{"run_id": runID})

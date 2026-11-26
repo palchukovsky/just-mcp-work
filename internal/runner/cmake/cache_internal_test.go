@@ -199,7 +199,7 @@ func TestNinjaCacheCancelledAdmission(t *testing.T) {
 			case waitErr := <-done:
 				if !errors.Is(waitErr, cause) ||
 					!strings.Contains(waitErr.Error(), "wait for Ninja target discovery") ||
-					!strings.Contains(waitErr.Error(), buildDir) {
+					!strings.Contains(waitErr.Error(), strconv.Quote(buildDir)) {
 					t.Fatalf("Ninja cache admission = %v, want wait naming directory and cause", waitErr)
 				}
 			case <-time.After(500 * time.Millisecond):

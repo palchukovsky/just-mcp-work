@@ -930,7 +930,7 @@ func TestComposeCacheCancelledWaiter(t *testing.T) {
 	select {
 	case err := <-done:
 		if !errors.Is(err, cause) || !strings.Contains(err.Error(), "wait for compose discovery") ||
-			!strings.Contains(err.Error(), dir) {
+			!strings.Contains(err.Error(), strconv.Quote(dir)) {
 			t.Fatalf("compose cache wait = %v, want wait naming directory and cause", err)
 		}
 	case <-time.After(500 * time.Millisecond):
