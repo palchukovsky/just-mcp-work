@@ -86,7 +86,10 @@ func TestDetectAcceptsOnlyRegularGoMod(t *testing.T) {
 	}
 
 	linkDir := t.TempDir()
-	if symlinkErr := os.Symlink(filepath.Join(dir, "go.mod"), filepath.Join(linkDir, "go.mod")); symlinkErr != nil {
+	if symlinkErr := os.Symlink(
+		filepath.Join(dir, "go.mod"),
+		filepath.Join(linkDir, "go.mod"),
+	); symlinkErr != nil {
 		t.Skipf("symlinks unavailable: %v", symlinkErr)
 	}
 	detected, err = gorunner.New("").Detect(linkDir)

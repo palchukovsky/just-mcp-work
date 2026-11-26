@@ -117,6 +117,9 @@ Your MCP client starts `serve` from the configuration `init` wrote:
 | `--retention` | `JMW_RETENTION` | `72h` |
 | `--exclude` | - | None |
 
+`--sync-deadline` and `--retention` must be positive, including when set through
+their environment variables.
+
 Run data is kept under `.just-mcp-work/log/` in the selected workspace.
 
 ## Build and release

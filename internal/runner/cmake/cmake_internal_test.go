@@ -114,8 +114,10 @@ func TestParseBuildTargetsKeepsDeclaredTargetDependencies(t *testing.T) {
 func TestParseBuildTargetsDropsMultiOutputCustomCommandArtifacts(t *testing.T) {
 	manifest := strings.Join([]string{
 		"build widget: phony CMakeFiles/widget generated.txt second.txt",
-		"build CMakeFiles/widget | ${cmake_ninja_workdir}CMakeFiles/widget: phony generated.txt second.txt",
-		"build generated.txt second.txt | ${cmake_ninja_workdir}generated.txt ${cmake_ninja_workdir}second.txt: future_cmake_custom_command",
+		"build CMakeFiles/widget | ${cmake_ninja_workdir}CMakeFiles/widget: " +
+			"phony generated.txt second.txt",
+		"build generated.txt second.txt | ${cmake_ninja_workdir}generated.txt " +
+			"${cmake_ninja_workdir}second.txt: future_cmake_custom_command",
 	}, "\n")
 
 	targets, err := parseBuildTargets(

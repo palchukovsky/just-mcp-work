@@ -198,9 +198,17 @@ nothing explains itself without a second call.
   positional `prompt`, `model`, and `effort`: `prompt`
   is required and non-blank, and an empty `model` or `effort` slot omits its
   flag. Codex renders `-m <model>` and `-c model_reasoning_effort=<effort>`;
-  Claude renders `--model <model>` and `--effort <effort>`. Optional values
-  with surrounding whitespace, values starting with `-`, and unsupported efforts
-  are rejected before the process starts. Codex accepts `low`, `medium`, `high`,
+  Claude renders `--model <model>` and `--effort <effort>`. On all five tasks,
+  a non-empty `model` must start with an ASCII letter or digit and contain only
+  ASCII letters, digits, `.`, `_`, `-`, `@`, `[` or `]`. For example,
+  `claude-sonnet-4-5@20250929` and `opus[1m]` are accepted. IDs containing `/`
+  or `:` (provider prefixes, Bedrock ARNs, `:0` revisions) must be set in the
+  agent's own configuration instead. JMW does not check model existence or
+  models supplied through the agent's configuration or environment.
+  Invalid models and unsupported efforts are rejected before any process starts;
+  `run_task` and `start_task`, with or without `write_scope`, return `spawn_error`.
+  Effort values with surrounding whitespace or starting with `-` are also refused.
+  Codex accepts `low`, `medium`, `high`,
   `xhigh`, `max`, or `ultra`; Claude accepts `low`, `medium`, `high`, `xhigh`,
   or `max`. Grok uses `--model` and `--reasoning-effort`, accepting `low`,
   `medium`, `high`, or `xhigh`. Antigravity uses `--model` and `--effort`,
@@ -208,19 +216,35 @@ nothing explains itself without a second call.
   `agent:cursor` launches Cursor Agent through the `cursor-agent` compatibility
   alias with `--print --output-format text --trust --force`, a required `prompt`,
   and an optional `model` rendered as `--model <model>`. Cursor has no effort parameter.
+  Cursor prompts must contain more than one whitespace-delimited word:
+  cursor-agent may interpret a single word as one of its own subcommands even
+  after `--`. JMW rejects single-word prompts, including flag-shaped text,
+  before starting a process; accepted prompts remain unchanged in one argv element.
   The trust flag acknowledges this checkout. The force flag enables file edits
   and command execution without confirmation while retaining configured deny
   rules. The fixed `safe` task surface does not sandbox the agent: unrestricted
   runs act with the operator's access, and scoped runs retain JMW's outer write
   boundary. JMW does not resolve Cursor through the ambiguous `agent` executable.
-  Codex, Claude, and Cursor place prompts after `--`; Grok and Antigravity bind
-  prompts
-  to `--single=<prompt>` and `--print=<prompt>`, preserving flag-shaped text.
+  Codex, Claude, and Cursor place accepted prompts after `--`; Grok and
+  Antigravity bind prompts to `--single=<prompt>` and `--print=<prompt>`,
+  preserving flag-shaped text.
   Tasks appear only for binaries found in `PATH`; listing never executes them.
   Agent runs have an empty `runner_version` because one runner covers several
-  binaries. Other coding agents retain their configured tool permissions;
-  Cursor's fixed `--force` behavior is the exception described above.
+  binaries. Agents use their own permission settings, subject to CLI behavior.
+  In `claude -p`, a project `.claude/settings.json` that fails schema validation
+  is silently ignored as a whole, including deny rules; other settings sources
+  still apply. Neither stderr nor the output stream reports this. JMW passes no
+  settings or permission flags (`--settings`, `--setting-sources`,
+  `--permission-mode`). Cursor's fixed `--force` behavior is described above.
   JMW does not automatically approve MCP servers.
+
+  The model allowlist also excludes `cc://` and `cc+unix://`. Reading the source
+  of one Claude CLI version suggests that such a value before `--` can enable
+  subcommand dispatch in `claude -p`; dispatch was not observed. On Codex,
+  Antigravity, Cursor and Grok, the same allowlist is input policy, not evidence
+  of an established exploit. Words such as `update` and `resume` remain valid
+  model values, so the allowlist alone does not establish prompt safety: argv
+  boundaries and each CLI's parsing behavior still matter.
 
 Two task fields are worth reading before invoking anything:
 
@@ -622,16 +646,28 @@ same task with any arguments. Both report `runs`, `measured_runs`, `last`,
 - One server owns at most 32 concurrent runs, including runs still launching;
   further starts are rejected.
 - Shutdown begins when the client disconnects or the server receives an interrupt
-  or termination signal. Runs still launching end `cancelled` with a message naming
-  `server shutdown`. The server refuses new runs once shutdown has begun.
+  or termination signal. Launches cancelled before admission through the launch
+  gate end `cancelled` without starting a process, with a message naming
+  `server shutdown`. After admission, the process may start and, if still live,
+  is stopped before registration; an already terminal outcome, including
+  `spawn_error`, keeps its status. A registered run or a synchronous call already
+  waiting may answer `running`
+  while shutdown stops the process. The server refuses new runs once shutdown
+  has begun.
 - `stop_run` works only for runs this server process started. A run owned by
   another process reports its `owner_pid` and is left alone. It also stops a
-  run still launching, which ends `cancelled`. After cancelling a launch,
-  `stop_run` waits at most 5 seconds, or until the request is cancelled. If the
+  run still launching. After cancelling a launch, `stop_run` waits at most
+  5 seconds, or until the request is cancelled. If the
   launch does not resolve in that budget, it returns a tool error naming the run
   and the bound:
   `launch of run "<id>" did not stop within <duration>
-  after stop_run cancelled it`.
+  after stop_run cancelled it`. The launch resolves when the synchronous
+  preparation step returns or honours cancellation; the timeout does not
+  interrupt that step. A launch cancelled before admission through the launch
+  gate never starts a process, even if `stop_run` has already returned; after
+  admission, the process may start and, if still live, is stopped before
+  registration. An already terminal outcome, including `spawn_error`, keeps its
+  status.
 - When the client sends a progress token, a synchronous run emits progress
   notifications every 10 seconds.
 

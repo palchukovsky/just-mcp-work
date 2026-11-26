@@ -586,7 +586,8 @@ func (r *Runner) listBuildDirTargets(
 			"report unsupported configured CMake generator: %w",
 			runner.MarkWarning(
 				fmt.Errorf(
-					"configured CMake target discovery supports only Ninja and Ninja Multi-Config; generator %q is unsupported",
+					"configured CMake target discovery supports only Ninja and Ninja Multi-Config; "+
+						"generator %q is unsupported",
 					generator,
 				),
 			),

@@ -292,7 +292,11 @@ func TestListTasksIgnoresBuildTreeForAnotherProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	cache := "CMAKE_HOME_DIRECTORY:INTERNAL=" + filepath.Join(dir, "other") + "\n"
-	if err := os.WriteFile(filepath.Join(buildDir, "CMakeCache.txt"), []byte(cache), 0o600); err != nil {
+	if err := os.WriteFile(
+		filepath.Join(buildDir, "CMakeCache.txt"),
+		[]byte(cache),
+		0o600,
+	); err != nil {
 		t.Fatal(err)
 	}
 
@@ -866,7 +870,11 @@ func writePresets(t *testing.T, dir string) {
   ]
 }
 `
-	if err := os.WriteFile(filepath.Join(dir, "CMakePresets.json"), []byte(contents), 0o600); err != nil {
+	if err := os.WriteFile(
+		filepath.Join(dir, "CMakePresets.json"),
+		[]byte(contents),
+		0o600,
+	); err != nil {
 		t.Fatal(err)
 	}
 }

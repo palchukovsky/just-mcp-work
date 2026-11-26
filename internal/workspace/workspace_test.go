@@ -735,7 +735,8 @@ func TestResolveDirErrorsNameCallerPath(t *testing.T) {
 				if runtime.GOOS == "windows" {
 					t.Skip("long components do not reliably cause a non-not-exist error on Windows")
 				}
-				if _, err := os.Lstat(filepath.Join(root, testCase.path)); err == nil || errors.Is(err, fs.ErrNotExist) {
+				if _, err := os.Lstat(filepath.Join(root, testCase.path)); err == nil ||
+					errors.Is(err, fs.ErrNotExist) {
 					t.Skipf("long component did not produce a non-not-exist inspect error: %v", err)
 				}
 			}
@@ -948,7 +949,10 @@ func TestDiscoverFilterPrunesBeforeInspection(t *testing.T) {
 	}
 	// target is build output only when the workspace says so: nothing but .git
 	// and .just-mcp-work is skipped unconditionally.
-	if got, want := projectPaths(projects), []string{".", "target", "top"}; !reflect.DeepEqual(got, want) {
+	if got, want := projectPaths(projects), []string{".", "target", "top"}; !reflect.DeepEqual(
+		got,
+		want,
+	) {
 		t.Fatalf("project paths = %#v, want %#v", got, want)
 	}
 	if want := (Pruned{Depth: 1, Hidden: 1, Excluded: 1}); pruned != want {
@@ -979,7 +983,13 @@ func TestDiscoverFilterPrunesBeforeInspection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := projectPaths(projects), []string{".", ".hidden", "target", "top", "top/deeper"}; !reflect.DeepEqual(got, want) {
+	if got, want := projectPaths(projects), []string{
+		".",
+		".hidden",
+		"target",
+		"top",
+		"top/deeper",
+	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("unlimited project paths = %#v, want %#v", got, want)
 	}
 
@@ -1056,7 +1066,13 @@ func TestDiscoverFilterKeepsProjectDetailsAndValidatesInput(t *testing.T) {
 	if pruned.RunnerMismatch != 0 {
 		t.Fatalf("runner mismatch count = %d", pruned.RunnerMismatch)
 	}
-	if got, want := projectAt(t, projects, "dual").Runners, []string{"just", "make"}; !reflect.DeepEqual(got, want) {
+	if got, want := projectAt(t, projects, "dual").Runners, []string{
+		"just",
+		"make",
+	}; !reflect.DeepEqual(
+		got,
+		want,
+	) {
 		t.Fatalf("filtered project runners = %#v, want %#v", got, want)
 	}
 	projects, pruned, err = registry.Discover(
@@ -2718,7 +2734,10 @@ type countingFakeJustRunner struct {
 	fakeJustRunner
 }
 
-func (r countingFakeJustRunner) ListTasks(ctx context.Context, projectDir string) ([]runner.Task, error) {
+func (r countingFakeJustRunner) ListTasks(
+	ctx context.Context,
+	projectDir string,
+) ([]runner.Task, error) {
 	*r.calls++
 	return r.fakeJustRunner.ListTasks(ctx, projectDir)
 }
@@ -2797,7 +2816,10 @@ type includingFakeJustRunner struct {
 	included string
 }
 
-func (r includingFakeJustRunner) IncludedProjectDirs(ctx context.Context, _ string) ([]string, error) {
+func (r includingFakeJustRunner) IncludedProjectDirs(
+	ctx context.Context,
+	_ string,
+) ([]string, error) {
 	if err := runnertest.CheckFakeLaunchBudget(ctx); err != nil {
 		return nil, err
 	}

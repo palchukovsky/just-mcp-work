@@ -141,7 +141,8 @@ func NewForWorktree(root, worktreeRoot string) (*Store, error) {
 		return nil, fmt.Errorf("inspect run-store worktree root: %w", err)
 	}
 	if worktreeInfo.Mode()&os.ModeSymlink != 0 || !worktreeInfo.IsDir() {
-		return nil, fmt.Errorf("run-store worktree root %q is not a non-symlink directory", absWorktreeRoot)
+		return nil,
+			fmt.Errorf("run-store worktree root %q is not a non-symlink directory", absWorktreeRoot)
 	}
 	canonicalWorktreeRoot, err := filepath.EvalSymlinks(absWorktreeRoot)
 	if err != nil {

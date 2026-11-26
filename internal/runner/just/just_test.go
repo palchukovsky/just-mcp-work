@@ -264,7 +264,10 @@ func TestIncludedProjectDirsUsesDumpSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := dirs, []string{absDir, filepath.Join(absDir, "nested")}; !reflect.DeepEqual(got, want) {
+	if got, want := dirs, []string{absDir, filepath.Join(absDir, "nested")}; !reflect.DeepEqual(
+		got,
+		want,
+	) {
 		t.Fatalf("included directories = %#v, want %#v", got, want)
 	}
 }

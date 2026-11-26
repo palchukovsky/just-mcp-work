@@ -7,6 +7,8 @@ package agentinit
 import (
 	"bytes"
 	"fmt"
+
+	"github.com/palchukovsky/just-mcp-work/internal/runner"
 )
 
 // antigravityIdentitySchema is the first manifest schema that records the
@@ -18,16 +20,12 @@ func ValidateAntigravityServerName(name string) error {
 	if len(name) == 0 || len(name) > 128 {
 		return fmt.Errorf("antigravity server name must contain 1-128 ASCII characters")
 	}
-	for index, char := range name {
-		letterOrDigit := char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' ||
-			char >= '0' && char <= '9'
-		if !letterOrDigit && (index == 0 || char != '-' && char != '_' && char != '.') {
-			return fmt.Errorf(
-				"invalid Antigravity server name %q: use letters, digits, -, _, or .; "+
-					"start with a letter or digit",
-				name,
-			)
-		}
+	if !runner.IsASCIIName(name, "-_.") {
+		return fmt.Errorf(
+			"invalid Antigravity server name %q: use letters, digits, -, _, or .; "+
+				"start with a letter or digit",
+			name,
+		)
 	}
 	return nil
 }
