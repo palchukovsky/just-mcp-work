@@ -618,9 +618,14 @@ func TestTaskSpecsEnforceCombinedParameterConstraints(t *testing.T) {
 	if err := validateTaskSpecs(specs); err != nil {
 		t.Fatalf("validateTaskSpecs: %v", err)
 	}
+	r := newRunner(specs)
 	want := `task "agent:codex" parameter "bounded" must be one of allowed-value`
-	if err := param.validateValue("agent:codex", "other-value"); err == nil || err.Error() != want {
-		t.Fatalf("validateValue = %v, want %s", err, want)
+	err := r.ValidateTaskInput(
+		canonicalTask(specs[0]),
+		[]string{"valid prompt", "", "", "other-value"},
+	)
+	if err == nil || err.Error() != want {
+		t.Fatalf("ValidateTaskInput = %v, want %s", err, want)
 	}
 }
 
