@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -1646,17 +1647,19 @@ func TestStopLaunchDuringPreparation(t *testing.T) {
 			t.Run(path+"/"+reason, func(t *testing.T) {
 				server := newTaskTimeoutTestServer(t)
 				server.config.Grace = time.Millisecond
-				entered, release := make(chan struct{}), make(chan struct{})
+				entered, resume := make(chan struct{}), make(chan struct{})
+				release := sync.OnceFunc(func() { close(resume) })
+				defer release()
 				server.resolveWriteScope = func(
 					root string,
 					declared, _ []string,
 				) (writescope.Scope, error) {
 					close(entered)
-					<-release
+					<-resume
 					return writescope.Resolve(root, declared, nil)
 				}
-				ctx, cancel := context.WithCancelCause(t.Context())
-				defer cancel(nil)
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
 				type launchResult struct {
 					run     *executor.Run
 					receipt runTaskOutput
@@ -1683,34 +1686,48 @@ func TestStopLaunchDuringPreparation(t *testing.T) {
 					}
 					started <- launchResult{run, receipt}
 				}()
-				<-entered
+				select {
+				case <-entered:
+				case launched := <-started:
+					t.Fatalf("launch finished before preparation: %#v", launched.receipt)
+				case <-ctx.Done():
+					t.Fatal("launch did not enter preparation:", ctx.Err())
+				}
 				_, listed, listErr := server.listRuns(ctx, nil, listRunsInput{})
 				if listErr != nil || len(listed.Runs) != 1 {
-					close(release)
 					t.Fatalf("launching runs = %#v, %v", listed, listErr)
 				}
 				runID := listed.Runs[0].RunID
-				stopCtx, cancelStop := context.WithCancel(t.Context())
-				defer cancelStop()
-				if reason == "request" {
-					cancelStop()
+				stopBlockedPreparation(t, server, runID, reason)
+				release()
+				select {
+				case launched := <-started:
+					assertCancelledPreparation(t, server, runID, launched.run, launched.receipt)
+				case <-ctx.Done():
+					t.Fatal("launch did not finish preparation:", ctx.Err())
 				}
-				result, stopped, err := server.stopRun(stopCtx, nil, stopRunInput{RunID: runID})
-				switch {
-				case err != nil || result == nil || !result.IsError || stopped.Error == nil:
-					t.Errorf("stop blocked preparation = %#v, %v, want bounded error", stopped, err)
-				case reason == "request":
-					if stopped.Error.Message != context.Canceled.Error() {
-						t.Errorf("stop error = %q, want request cancellation", stopped.Error.Message)
-					}
-				case !strings.Contains(stopped.Error.Message, "did not stop within"):
-					t.Errorf("stop error = %q, want resolution bound", stopped.Error.Message)
-				}
-				close(release)
-				launched := <-started
-				assertCancelledPreparation(t, server, runID, launched.run, launched.receipt)
 			})
 		}
+	}
+}
+
+func stopBlockedPreparation(t *testing.T, server *Server, runID, reason string) {
+	t.Helper()
+	stopCtx, cancelStop := context.WithCancel(t.Context())
+	defer cancelStop()
+	if reason == "request" {
+		cancelStop()
+	}
+	result, stopped, err := server.stopRun(stopCtx, nil, stopRunInput{RunID: runID})
+	switch {
+	case err != nil || result == nil || !result.IsError || stopped.Error == nil:
+		t.Errorf("stop blocked preparation = %#v, %v, want bounded error", stopped, err)
+	case reason == "request":
+		if stopped.Error.Message != context.Canceled.Error() {
+			t.Errorf("stop error = %q, want request cancellation", stopped.Error.Message)
+		}
+	case !strings.Contains(stopped.Error.Message, "did not stop within"):
+		t.Errorf("stop error = %q, want resolution bound", stopped.Error.Message)
 	}
 }
 
@@ -1730,6 +1747,9 @@ func assertCancelledPreparation(
 	}
 	if receipt.Status != runstore.StatusCancelled {
 		t.Errorf("released launch = %#v, want terminal cancelled", receipt)
+	}
+	if want := "prepare process: launch stopped by stop_run"; receipt.Message != want {
+		t.Errorf("cancelled preparation message = %q, want %q", receipt.Message, want)
 	}
 	if _, live := server.manager.Get(runID); live {
 		t.Error("cancelled preparation became a managed process")

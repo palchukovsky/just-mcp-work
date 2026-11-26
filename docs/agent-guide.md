@@ -644,8 +644,9 @@ same task with any arguments. Both report `runs`, `measured_runs`, `last`,
   `launch of run "<id>" did not stop within <duration>
   after stop_run cancelled it`. The launch resolves when the synchronous
   preparation step returns or honours cancellation; the timeout does not
-  interrupt that step. A cancelled launch cannot start a process after
-  `stop_run` returns.
+  interrupt that step. A launch cancelled before its process starts never starts
+  one, even if `stop_run` has already returned; a launch already spawning is
+  stopped before registration.
 - When the client sends a progress token, a synchronous run emits progress
   notifications every 10 seconds.
 
