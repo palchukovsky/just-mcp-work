@@ -21,7 +21,7 @@ type shellBlock struct {
 
 type defineShellBlockInput struct {
 	Command          string   `json:"command,omitempty" jsonschema:"shell text"`
-	WorkingDirectory string   `json:"working_directory,omitempty" jsonschema:"workspace directory; default root"`
+	WorkingDirectory string   `json:"working_directory,omitempty" jsonschema:"workspace directory; default root"` //nolint:lll // Struct tags preserve the MCP schema.
 	Argv             []string `json:"argv,omitempty" jsonschema:"exact argv; no shell"`
 }
 

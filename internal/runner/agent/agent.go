@@ -37,10 +37,16 @@ type agentCommand struct {
 	params           []taskParam
 }
 
+const modelNamePunctuation = "._-@[]"
+
+const modelDoc = "optional model: ASCII letter or digit first; " +
+	"then ASCII letters, digits, or " + modelNamePunctuation
+
 type taskParam struct {
 	runner.Param
-	argv          []string
-	allowedValues []string
+	namePunctuation string
+	argv            []string
+	allowedValues   []string
 }
 
 // Runner launches the fixed task table for CLI coding agents.
@@ -107,9 +113,30 @@ func taskSpecs(
 				argv:             []string{"exec"},
 				scopedArgvPrefix: []string{"--sandbox", "danger-full-access"},
 				params: []taskParam{
-					{Param: runner.Param{Name: "prompt", Kind: runner.ParamSingular, Doc: "task prompt"}, argv: []string{"--", "<prompt>"}},
-					{Param: runner.Param{Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: "optional model"}, argv: []string{"-m", "<model>"}},
-					{Param: runner.Param{Name: "effort", Kind: runner.ParamSingular, Default: &empty, Doc: "optional model reasoning effort"}, argv: []string{"-c", "model_reasoning_effort=<effort>"}, allowedValues: codexEfforts},
+					{
+						Param: runner.Param{Name: "prompt", Kind: runner.ParamSingular, Doc: "task prompt"},
+						argv:  []string{"--", "<prompt>"},
+					},
+					{
+						Param: runner.Param{
+							Name:    "model",
+							Kind:    runner.ParamSingular,
+							Default: &empty,
+							Doc:     modelDoc,
+						},
+						argv:            []string{"-m", "<model>"},
+						namePunctuation: modelNamePunctuation,
+					},
+					{
+						Param: runner.Param{
+							Name:    "effort",
+							Kind:    runner.ParamSingular,
+							Default: &empty,
+							Doc:     "optional model reasoning effort",
+						},
+						argv:          []string{"-c", "model_reasoning_effort=<effort>"},
+						allowedValues: codexEfforts,
+					},
 				},
 			},
 		},
@@ -126,9 +153,30 @@ func taskSpecs(
 				stateDirEnv: "CLAUDE_CONFIG_DIR",
 				argv:        []string{"-p"},
 				params: []taskParam{
-					{Param: runner.Param{Name: "prompt", Kind: runner.ParamSingular, Doc: "task prompt"}, argv: []string{"--", "<prompt>"}},
-					{Param: runner.Param{Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: "optional model"}, argv: []string{"--model", "<model>"}},
-					{Param: runner.Param{Name: "effort", Kind: runner.ParamSingular, Default: &empty, Doc: "optional effort"}, argv: []string{"--effort", "<effort>"}, allowedValues: claudeEfforts},
+					{
+						Param: runner.Param{Name: "prompt", Kind: runner.ParamSingular, Doc: "task prompt"},
+						argv:  []string{"--", "<prompt>"},
+					},
+					{
+						Param: runner.Param{
+							Name:    "model",
+							Kind:    runner.ParamSingular,
+							Default: &empty,
+							Doc:     modelDoc,
+						},
+						argv:            []string{"--model", "<model>"},
+						namePunctuation: modelNamePunctuation,
+					},
+					{
+						Param: runner.Param{
+							Name:    "effort",
+							Kind:    runner.ParamSingular,
+							Default: &empty,
+							Doc:     "optional effort",
+						},
+						argv:          []string{"--effort", "<effort>"},
+						allowedValues: claudeEfforts,
+					},
 				},
 			},
 		},
@@ -150,9 +198,10 @@ func taskSpecs(
 					},
 					{
 						Param: runner.Param{
-							Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: "optional model",
+							Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: modelDoc,
 						},
-						argv: []string{"--model", "<model>"},
+						argv:            []string{"--model", "<model>"},
+						namePunctuation: modelNamePunctuation,
 					},
 					{
 						Param: runner.Param{
@@ -187,9 +236,10 @@ func taskSpecs(
 					},
 					{
 						Param: runner.Param{
-							Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: "optional model",
+							Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: modelDoc,
 						},
-						argv: []string{"--model", "<model>"},
+						argv:            []string{"--model", "<model>"},
+						namePunctuation: modelNamePunctuation,
 					},
 				},
 			},
@@ -214,9 +264,10 @@ func taskSpecs(
 					},
 					{
 						Param: runner.Param{
-							Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: "optional model",
+							Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: modelDoc,
 						},
-						argv: []string{"--model", "<model>"},
+						argv:            []string{"--model", "<model>"},
+						namePunctuation: modelNamePunctuation,
 					},
 					{
 						Param: runner.Param{
@@ -236,16 +287,18 @@ func taskSpecs(
 
 func taskTable(specs []taskSpec) runner.TaskTable[agentCommand] {
 	return runner.TaskTable[agentCommand]{
-		Runner:  runnerName,
-		Noun:    "agent",
-		Title:   "AI agent",
-		Summary: "Launches Codex, Claude Code, Antigravity CLI, Cursor Agent, or Grok Build with a prompt.",
+		Runner: runnerName,
+		Noun:   "agent",
+		Title:  "AI agent",
+		Summary: "Launches Codex, Claude Code, Antigravity CLI, Cursor Agent, " +
+			"or Grok Build with a prompt.",
 		Default: runner.ModeSafe,
 		Choices: []runner.PermissionChoice{
 			{
-				Mode:        runner.ModeSafe,
-				Label:       "Enabled (safe default)",
-				Description: "Expose only the fixed coding-agent prompt tasks; no extra CLI flags are accepted.",
+				Mode:  runner.ModeSafe,
+				Label: "Enabled (safe default)",
+				Description: "Expose only the fixed coding-agent prompt tasks; " +
+					"no extra CLI flags are accepted.",
 				Warning: "The launched coding agent can act with your permissions in this checkout; " +
 					"JMW does not sandbox it. Cursor uses --trust --force to apply edits and " +
 					"commands without confirmation; Cursor deny rules and JMW write_scope still apply.",
@@ -352,7 +405,8 @@ func (r *Runner) buildCommand(
 	if !detected {
 		return nil, fmt.Errorf("find %s in %q: %w", gitPath, projectDir, fs.ErrNotExist)
 	}
-	// #nosec G204 -- binary and flags come from the fixed task table; values are validated and passed as separate argv elements.
+	// #nosec G204 -- binary and flags come from the fixed task table;
+	// values are validated and passed as separate argv elements.
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), spec.Command.binary, argv...)
 	cmd.Dir = projectDir
 	return cmd, nil
@@ -396,37 +450,72 @@ func (r *Runner) commandArgs(task runner.Task, args []string) (taskSpec, []strin
 		return taskSpec{}, nil, fmt.Errorf("task %q requires a prompt argument", task.ID)
 	}
 	if len(args) > len(spec.Command.params) {
-		return taskSpec{}, nil, fmt.Errorf("task %q accepts at most %d arguments", task.ID, len(spec.Command.params))
+		return taskSpec{},
+			nil,
+			fmt.Errorf("task %q accepts at most %d arguments", task.ID, len(spec.Command.params))
 	}
 	if strings.TrimSpace(args[0]) == "" {
 		return taskSpec{}, nil, fmt.Errorf("task %q requires a non-empty prompt", task.ID)
 	}
+	if spec.ID == "cursor" && len(strings.Fields(args[0])) == 1 {
+		return taskSpec{}, nil, fmt.Errorf(
+			"task %q prompt may be interpreted by cursor-agent as one of its own subcommands; "+
+				"provide a prompt of more than one word",
+			task.ID,
+		)
+	}
 	for index, value := range args[1:] {
 		param := spec.Command.params[index+1]
-		if value != strings.TrimSpace(value) {
-			return taskSpec{}, nil, fmt.Errorf("task %q parameter %q must not have surrounding whitespace", task.ID, param.Name)
-		}
-		if value == "" {
-			continue
-		}
-		if strings.HasPrefix(value, "-") {
-			return taskSpec{}, nil, fmt.Errorf("task %q parameter %q must be a value, not a flag", task.ID, param.Name)
-		}
-		if len(param.allowedValues) > 0 && !slices.Contains(param.allowedValues, value) {
-			return taskSpec{}, nil, fmt.Errorf("task %q parameter %q must be one of %s", task.ID, param.Name, strings.Join(param.allowedValues, ", "))
+		if err := param.validateValue(task.ID, value); err != nil {
+			return taskSpec{}, nil, err
 		}
 	}
 
 	argv := slices.Clone(spec.Command.argv)
-	for index, param := range spec.Command.params[1:] {
-		argumentIndex := index + 1
-		if len(args) <= argumentIndex || args[argumentIndex] == "" {
+	for index, value := range args[1:] {
+		if value == "" {
 			continue
 		}
-		argv = append(argv, param.render(args[argumentIndex])...)
+		argv = append(argv, spec.Command.params[index+1].render(value)...)
 	}
 	argv = append(argv, spec.Command.params[0].render(args[0])...)
 	return spec, argv, nil
+}
+
+func (param taskParam) validateValue(taskID, value string) error {
+	if value == "" {
+		return nil
+	}
+	if param.namePunctuation != "" {
+		if !runner.IsASCIIName(value, param.namePunctuation) {
+			return fmt.Errorf(
+				"task %q parameter %q must start with an ASCII letter or digit "+
+					"and contain only ASCII letters, digits, or %s",
+				taskID,
+				param.Name,
+				param.namePunctuation,
+			)
+		}
+	}
+	if value != strings.TrimSpace(value) {
+		return fmt.Errorf(
+			"task %q parameter %q must not have surrounding whitespace",
+			taskID,
+			param.Name,
+		)
+	}
+	if strings.HasPrefix(value, "-") {
+		return fmt.Errorf("task %q parameter %q must be a value, not a flag", taskID, param.Name)
+	}
+	if len(param.allowedValues) > 0 && !slices.Contains(param.allowedValues, value) {
+		return fmt.Errorf(
+			"task %q parameter %q must be one of %s",
+			taskID,
+			param.Name,
+			strings.Join(param.allowedValues, ", "),
+		)
+	}
+	return nil
 }
 
 func (param taskParam) render(value string) []string {
@@ -496,6 +585,13 @@ func validateTaskSpecs(specs []taskSpec) error {
 		for _, param := range command.params {
 			if len(param.argv) == 0 {
 				return fmt.Errorf("agent task %q parameter %q has no renderer", spec.ID, param.Name)
+			}
+			if param.Name != "prompt" && len(param.allowedValues) == 0 && param.namePunctuation == "" {
+				return fmt.Errorf(
+					"agent task %q parameter %q has no value constraint",
+					spec.ID,
+					param.Name,
+				)
 			}
 		}
 	}

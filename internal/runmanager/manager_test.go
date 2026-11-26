@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/palchukovsky/just-mcp-work/internal/executor"
@@ -134,9 +135,9 @@ func TestManagerCancellableReservations(t *testing.T) {
 				t.Fatal("duplicate reservation accepted")
 			}
 			cause := errors.New("stop launching")
-			resolved, ok := manager.CancelLaunch(runID, cause)
-			if !ok || !errors.Is(context.Cause(ctx), cause) {
-				t.Fatalf("cancel reservation = %v, %v, want supplied cause", ok, context.Cause(ctx))
+			resolved, ok, err := manager.CancelLaunch(runID, cause)
+			if err != nil || !ok || !errors.Is(context.Cause(ctx), cause) {
+				t.Fatalf("cancel reservation = %v, %v, cause = %v", ok, err, context.Cause(ctx))
 			}
 			select {
 			case <-resolved:
@@ -145,8 +146,30 @@ func TestManagerCancellableReservations(t *testing.T) {
 			}
 			if mode == "release" {
 				manager.Release(runID)
-			} else if err := manager.Start(run); err != nil {
-				t.Fatal(err)
+			} else {
+				startErr := manager.Start(run)
+				if mode == "promote" {
+					if !errors.Is(startErr, cause) {
+						t.Errorf("cancelled promotion = %v, want supplied cause", startErr)
+					}
+					select {
+					case <-resolved:
+						t.Error("cancelled promotion resolved a live reservation")
+					default:
+					}
+					if _, live := manager.Get(runID); live {
+						t.Error("cancelled promotion registered a live run")
+					}
+					if err := manager.Reserve("excess", cancel); err == nil {
+						t.Error("refused promotion released concurrency slot")
+					}
+					stop(t, run)
+					if err := manager.Start(run); err != nil {
+						t.Fatal(err)
+					}
+				} else if startErr != nil {
+					t.Fatal(startErr)
+				}
 			}
 			select {
 			case <-resolved:
@@ -154,22 +177,97 @@ func TestManagerCancellableReservations(t *testing.T) {
 				t.Fatal("reservation resolution was not signalled")
 			}
 			manager.Release(runID)
-			if _, ok := manager.CancelLaunch(runID, cause); ok {
-				t.Fatal("resolved launch still cancellable")
+			if _, ok, err := manager.CancelLaunch(runID, cause); err != nil || ok {
+				t.Fatalf("cancel resolved launch = %t, %v", ok, err)
 			}
-			if mode == "promote" {
-				if got, ok := manager.Get(runID); !ok || got != run {
-					t.Fatal("release after promotion removed live run")
-				}
-				if err := manager.Reserve("excess", cancel); err == nil {
-					t.Fatal("promotion released concurrency slot")
-				}
-			}
-			if ch, ok := manager.CancelLaunch("unknown", cause); ok || ch != nil {
-				t.Fatal("unknown launch was cancellable")
+			if ch, ok, err := manager.CancelLaunch("unknown", cause); err != nil || ok || ch != nil {
+				t.Fatalf("cancel unknown launch = %v, %t, %v", ch, ok, err)
 			}
 		})
 	}
+}
+
+func TestManagerRejectsNilLaunchCancellationCause(t *testing.T) {
+	manager := New(nil, 1)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	if err := manager.Reserve("launch", cancel); err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Release("launch")
+	resolved, reserved, err := manager.CancelLaunch("launch", nil)
+	if err == nil || err.Error() != "launch cancellation cause is required" ||
+		resolved != nil || reserved {
+		t.Fatalf("nil cancellation cause = %v, %t, %v", resolved, reserved, err)
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("nil cause cancelled the launch: %v", context.Cause(ctx))
+	}
+	called := false
+	if err := manager.WithLaunchGate("launch", func() { called = true }); err != nil || !called {
+		t.Fatalf("gate after refused cancellation = %v, called = %t", err, called)
+	}
+	if err := manager.Reserve("excess", cancel); err == nil {
+		t.Fatal("refused cancellation released the reservation")
+	}
+}
+
+func TestManagerPromotedReservationSurvivesRelease(t *testing.T) {
+	manager := New(nil, 1)
+	run, runID := startHelper(t, newStore(t), "sleep")
+	defer stop(t, run)
+	_, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	if err := manager.Reserve(runID, cancel); err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Release(runID)
+	if err := manager.Start(run); err != nil {
+		t.Fatal(err)
+	}
+	manager.Release(runID)
+	if got, live := manager.Get(runID); !live || got != run {
+		t.Fatal("release removed the promoted run")
+	}
+	if err := manager.Reserve("excess", cancel); err == nil {
+		t.Fatal("release freed the promoted run's concurrency slot")
+	}
+}
+
+func TestManagerCancelledLaunchGate(t *testing.T) {
+	manager := New(nil, 1)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	if err := manager.Reserve("launch", cancel); err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Release("launch")
+	cause := errors.New("cancel at admission")
+	if _, _, err := manager.CancelLaunch("launch", cause); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	err := manager.WithLaunchGate("launch", func() { called = true })
+	if !errors.Is(err, cause) || called || !errors.Is(context.Cause(ctx), cause) {
+		t.Fatalf("cancelled gate = %v, called = %t, want supplied cause without spawn", err, called)
+	}
+}
+
+func TestManagerShutdownCoordinatorsRespectDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		manager := New(nil, 1)
+		_, cancel := context.WithCancelCause(t.Context())
+		defer cancel(nil)
+		if err := manager.Reserve("unresolved", cancel); err != nil {
+			t.Fatal(err)
+		}
+		ctx, expire := context.WithCancel(t.Context())
+		expire()
+		for range 8 {
+			manager.Shutdown(ctx)
+		}
+		synctest.Wait()
+	})
 }
 
 func TestManagerShutdownStopsRunsAndFinalizesLedger(t *testing.T) {
@@ -245,7 +343,7 @@ func TestManagerLaunchGateRefusesAfterShutdown(t *testing.T) {
 	manager := New(nil, 0)
 	shutdown(t, manager)
 	called := false
-	err := manager.WithLaunchGate(func() { called = true })
+	err := manager.WithLaunchGate("launch", func() { called = true })
 	if !errors.Is(err, ErrServerShutdown) || called {
 		t.Fatalf("launch after shutdown = %v, called = %t, want refusal without start", err, called)
 	}
@@ -274,7 +372,7 @@ func TestManagerShutdownWaitsForGatedStart(t *testing.T) {
 	var run *executor.Run
 	go func() {
 		var startErr error
-		gateErr := manager.WithLaunchGate(func() {
+		gateErr := manager.WithLaunchGate(handle.Meta.RunID, func() {
 			close(entered)
 			select {
 			case <-proceed:
@@ -332,9 +430,9 @@ func TestManagerShutdownWaitsForGatedStart(t *testing.T) {
 	if _, tracked := manager.Get(handle.Meta.RunID); tracked {
 		t.Fatal("refused run must not be tracked")
 	}
-	resolved, reserved := manager.CancelLaunch(handle.Meta.RunID, ErrServerShutdown)
-	if !reserved {
-		t.Fatal("refusal released reservation before finalization")
+	resolved, reserved, cancelErr := manager.CancelLaunch(handle.Meta.RunID, ErrServerShutdown)
+	if cancelErr != nil || !reserved {
+		t.Fatalf("cancel refused reservation = %t, %v", reserved, cancelErr)
 	}
 	select {
 	case <-resolved:
@@ -368,7 +466,7 @@ func TestManagerStartRefusesWhenShutdownBeginsInsideGate(t *testing.T) {
 	var run *executor.Run
 	var runID string
 	var startErr error
-	gateErr := manager.WithLaunchGate(func() {
+	gateErr := manager.WithLaunchGate("launch", func() {
 		manager.Shutdown(expired)
 		run, runID = startHelper(t, store, "sleep")
 		startErr = manager.Start(run)
@@ -409,7 +507,7 @@ func TestManagerShutdownStopsLiveRunWhileLaunchGateBlocked(t *testing.T) {
 	release := make(chan struct{})
 	started := make(chan error, 1)
 	go func() {
-		started <- manager.WithLaunchGate(func() {
+		started <- manager.WithLaunchGate(launchID, func() {
 			close(entered)
 			<-release
 			manager.Release(launchID)

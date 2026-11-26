@@ -7,6 +7,7 @@ package agentrunner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -121,7 +122,9 @@ func TestRegistrationRejectsAllMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := catalog.Resolve([]runner.Selection{{Name: runnerName, Mode: runner.ModeAll}}); err == nil {
+	if _, err := catalog.Resolve(
+		[]runner.Selection{{Name: runnerName, Mode: runner.ModeAll}},
+	); err == nil {
 		t.Fatal("agent runner accepted all mode")
 	}
 }
@@ -170,14 +173,21 @@ func TestListTasksIncludesAvailableBinariesAndWarnsForMissingOnesWithoutRedetect
 			t.Fatalf("task IDs = %#v, want %#v", got, want)
 		}
 		empty := ""
+		modelDescription := "optional model: ASCII letter or digit first; " +
+			"then ASCII letters, digits, or ._-@[]"
 		wantCodex := []runner.Param{
 			{Name: "prompt", Kind: runner.ParamSingular, Doc: "task prompt"},
-			{Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: "optional model"},
-			{Name: "effort", Kind: runner.ParamSingular, Default: &empty, Doc: "optional model reasoning effort"},
+			{Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: modelDescription},
+			{
+				Name:    "effort",
+				Kind:    runner.ParamSingular,
+				Default: &empty,
+				Doc:     "optional model reasoning effort",
+			},
 		}
 		wantClaude := []runner.Param{
 			{Name: "prompt", Kind: runner.ParamSingular, Doc: "task prompt"},
-			{Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: "optional model"},
+			{Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: modelDescription},
 			{Name: "effort", Kind: runner.ParamSingular, Default: &empty, Doc: "optional effort"},
 		}
 		if got, want := tasks[0].Params, wantCodex; !reflect.DeepEqual(got, want) {
@@ -186,16 +196,21 @@ func TestListTasksIncludesAvailableBinariesAndWarnsForMissingOnesWithoutRedetect
 		if got, want := tasks[1].Params, wantClaude; !reflect.DeepEqual(got, want) {
 			t.Fatalf("claude parameters = %#v, want %#v", got, want)
 		}
-		if got, want := tasks[0].Meta["command"], "exec [-m <model>] [-c model_reasoning_effort=<effort>] -- <prompt>"; got != want {
+		if got, want := tasks[0].Meta["command"],
+			"exec [-m <model>] [-c model_reasoning_effort=<effort>] -- <prompt>"; got != want {
 			t.Fatalf("codex command metadata = %#v, want %#v", got, want)
 		}
-		if got, want := tasks[1].Meta["command"], "-p [--model <model>] [--effort <effort>] -- <prompt>"; got != want {
+		if got, want := tasks[1].Meta["command"],
+			"-p [--model <model>] [--effort <effort>] -- <prompt>"; got != want {
 			t.Fatalf("claude command metadata = %#v, want %#v", got, want)
 		}
 	})
 
 	t.Run("one missing", func(t *testing.T) {
-		tasks, err := resolvedAgentRunner(t, "go", "jmw-absent-claude-fixture").ListTasks(context.Background(), dir)
+		tasks, err := resolvedAgentRunner(t, "go", "jmw-absent-claude-fixture").ListTasks(
+			context.Background(),
+			dir,
+		)
 		want := []string{"agent:codex", "agent:cursor", "agent:grok"}
 		if got := taskIDs(tasks); !reflect.DeepEqual(got, want) {
 			t.Fatalf("task IDs = %#v, want %#v", got, want)
@@ -204,12 +219,18 @@ func TestListTasksIncludesAvailableBinariesAndWarnsForMissingOnesWithoutRedetect
 	})
 
 	t.Run("both missing", func(t *testing.T) {
-		tasks, err := resolvedAgentRunner(t, "jmw-absent-codex-fixture", "jmw-absent-claude-fixture").ListTasks(context.Background(), dir)
+		agentRunner := resolvedAgentRunner(
+			t,
+			"jmw-absent-codex-fixture",
+			"jmw-absent-claude-fixture",
+		)
+		tasks, err := agentRunner.ListTasks(context.Background(), dir)
 		if len(tasks) != 0 {
 			t.Fatalf("tasks = %#v, want none", tasks)
 		}
 		assertMissingToolWarning(t, err)
-		if !strings.Contains(err.Error(), "jmw-absent-codex-fixture") || !strings.Contains(err.Error(), "jmw-absent-claude-fixture") {
+		if !strings.Contains(err.Error(), "jmw-absent-codex-fixture") ||
+			!strings.Contains(err.Error(), "jmw-absent-claude-fixture") {
 			t.Fatalf("joined missing tool warning = %v", err)
 		}
 	})
@@ -263,8 +284,15 @@ func TestListTasksDiscoversNewClientsWithoutCodexOrClaude(t *testing.T) {
 		t.Fatalf("new client discovery = %q, want %q", got, want)
 	}
 	for _, task := range tasks {
-		if err = r.ValidateTaskInput(task, []string{"prompt", "--unsafe"}); err == nil {
-			t.Fatalf("%s accepted a model flag", task.ID)
+		err = r.ValidateTaskInput(task, []string{"valid prompt", "--unsafe"})
+		wantError := fmt.Sprintf(
+			"task %q parameter %q must start with an ASCII letter or digit "+
+				"and contain only ASCII letters, digits, or ._-@[]",
+			task.ID,
+			"model",
+		)
+		if err == nil || err.Error() != wantError {
+			t.Fatalf("%s model flag error = %v, want %s", task.ID, err, wantError)
 		}
 		if err = r.ValidateTaskInput(task, []string{"prompt", "", "ultra"}); err == nil {
 			t.Fatalf("%s accepted an unsupported effort", task.ID)
@@ -288,23 +316,142 @@ func TestBuildCommandUsesExactArgv(t *testing.T) {
 		args []string
 		want []string
 	}{
-		{"codex prompt", "agent:codex", []string{"fix the test"}, []string{"codex", "exec", "--", "fix the test"}},
-		{"codex flag-shaped prompt", "agent:codex", []string{"--cd=/tmp"}, []string{"codex", "exec", "--", "--cd=/tmp"}},
-		{"codex model", "agent:codex", []string{"fix the test", "gpt-5"}, []string{"codex", "exec", "-m", "gpt-5", "--", "fix the test"}},
-		{"codex model effort", "agent:codex", []string{"fix the test", "gpt-5", "high"}, []string{"codex", "exec", "-m", "gpt-5", "-c", "model_reasoning_effort=high", "--", "fix the test"}},
-		{"codex default model effort", "agent:codex", []string{"fix the test", "", "high"}, []string{"codex", "exec", "-c", "model_reasoning_effort=high", "--", "fix the test"}},
-		{"claude prompt", "agent:claude", []string{"fix the test"}, []string{"claude", "-p", "--", "fix the test"}},
-		{"claude flag-shaped prompt", "agent:claude", []string{"--cd=/tmp"}, []string{"claude", "-p", "--", "--cd=/tmp"}},
-		{"claude model", "agent:claude", []string{"fix the test", "sonnet"}, []string{"claude", "-p", "--model", "sonnet", "--", "fix the test"}},
-		{"claude model effort", "agent:claude", []string{"fix the test", "sonnet", "high"}, []string{"claude", "-p", "--model", "sonnet", "--effort", "high", "--", "fix the test"}},
-		{"claude default model effort", "agent:claude", []string{"fix the test", "", "max"}, []string{"claude", "-p", "--effort", "max", "--", "fix the test"}},
-		{"grok prompt", "agent:grok", []string{"fix the test"}, []string{"grok", "--output-format", "plain", "--single=fix the test"}},
-		{"grok flag-shaped prompt", "agent:grok", []string{"--always-approve"}, []string{"grok", "--output-format", "plain", "--single=--always-approve"}},
-		{"grok model effort", "agent:grok", []string{"fix the test", "grok-model", "xhigh"}, []string{"grok", "--output-format", "plain", "--model", "grok-model", "--reasoning-effort", "xhigh", "--single=fix the test"}},
-		{"grok default model effort", "agent:grok", []string{"fix the test", "", "medium"}, []string{"grok", "--output-format", "plain", "--reasoning-effort", "medium", "--single=fix the test"}},
-		{"antigravity prompt", "agent:antigravity", []string{"fix the test"}, []string{"agy", "--output-format", "text", "--print=fix the test"}},
-		{"antigravity flag-shaped prompt", "agent:antigravity", []string{"--dangerously-skip-permissions"}, []string{"agy", "--output-format", "text", "--print=--dangerously-skip-permissions"}},
-		{"antigravity model effort", "agent:antigravity", []string{"fix the test", "gemini-model", "xhigh"}, []string{"agy", "--output-format", "text", "--model", "gemini-model", "--effort", "xhigh", "--print=fix the test"}},
+		{
+			"codex prompt",
+			"agent:codex",
+			[]string{"fix the test"},
+			[]string{"codex", "exec", "--", "fix the test"},
+		},
+		{
+			"codex flag-shaped prompt",
+			"agent:codex",
+			[]string{"--cd=/tmp"},
+			[]string{"codex", "exec", "--", "--cd=/tmp"},
+		},
+		{
+			"codex model",
+			"agent:codex",
+			[]string{"fix the test", "gpt-5"},
+			[]string{"codex", "exec", "-m", "gpt-5", "--", "fix the test"},
+		},
+		{
+			"codex model effort",
+			"agent:codex",
+			[]string{"fix the test", "gpt-5", "high"},
+			[]string{
+				"codex",
+				"exec",
+				"-m",
+				"gpt-5",
+				"-c",
+				"model_reasoning_effort=high",
+				"--",
+				"fix the test",
+			},
+		},
+		{
+			"codex default model effort",
+			"agent:codex",
+			[]string{"fix the test", "", "high"},
+			[]string{"codex", "exec", "-c", "model_reasoning_effort=high", "--", "fix the test"},
+		},
+		{
+			"claude prompt",
+			"agent:claude",
+			[]string{"fix the test"},
+			[]string{"claude", "-p", "--", "fix the test"},
+		},
+		{
+			"claude flag-shaped prompt",
+			"agent:claude",
+			[]string{"--cd=/tmp"},
+			[]string{"claude", "-p", "--", "--cd=/tmp"},
+		},
+		{
+			"claude model",
+			"agent:claude",
+			[]string{"fix the test", "sonnet"},
+			[]string{"claude", "-p", "--model", "sonnet", "--", "fix the test"},
+		},
+		{
+			"claude model effort",
+			"agent:claude",
+			[]string{"fix the test", "sonnet", "high"},
+			[]string{"claude", "-p", "--model", "sonnet", "--effort", "high", "--", "fix the test"},
+		},
+		{
+			"claude default model effort",
+			"agent:claude",
+			[]string{"fix the test", "", "max"},
+			[]string{"claude", "-p", "--effort", "max", "--", "fix the test"},
+		},
+		{
+			"grok prompt",
+			"agent:grok",
+			[]string{"fix the test"},
+			[]string{"grok", "--output-format", "plain", "--single=fix the test"},
+		},
+		{
+			"grok flag-shaped prompt",
+			"agent:grok",
+			[]string{"--always-approve"},
+			[]string{"grok", "--output-format", "plain", "--single=--always-approve"},
+		},
+		{
+			"grok model effort",
+			"agent:grok",
+			[]string{"fix the test", "grok-model", "xhigh"},
+			[]string{
+				"grok",
+				"--output-format",
+				"plain",
+				"--model",
+				"grok-model",
+				"--reasoning-effort",
+				"xhigh",
+				"--single=fix the test",
+			},
+		},
+		{
+			"grok default model effort",
+			"agent:grok",
+			[]string{"fix the test", "", "medium"},
+			[]string{
+				"grok",
+				"--output-format",
+				"plain",
+				"--reasoning-effort",
+				"medium",
+				"--single=fix the test",
+			},
+		},
+		{
+			"antigravity prompt",
+			"agent:antigravity",
+			[]string{"fix the test"},
+			[]string{"agy", "--output-format", "text", "--print=fix the test"},
+		},
+		{
+			"antigravity flag-shaped prompt",
+			"agent:antigravity",
+			[]string{"--dangerously-skip-permissions"},
+			[]string{"agy", "--output-format", "text", "--print=--dangerously-skip-permissions"},
+		},
+		{
+			"antigravity model effort",
+			"agent:antigravity",
+			[]string{"fix the test", "gemini-model", "xhigh"},
+			[]string{
+				"agy",
+				"--output-format",
+				"text",
+				"--model",
+				"gemini-model",
+				"--effort",
+				"xhigh",
+				"--print=fix the test",
+			},
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cmd, err := r.BuildCommand(context.Background(), dir, taskByID(t, r, test.id), test.args)
@@ -316,6 +463,239 @@ func TestBuildCommandUsesExactArgv(t *testing.T) {
 			}
 			if cmd.Dir != dir {
 				t.Fatalf("command dir = %q, want %q", cmd.Dir, dir)
+			}
+		})
+	}
+}
+
+func TestClaudeRejectsModelDispatchPrefixes(t *testing.T) {
+	useAgentLookupFixtures(t, "claude")
+	r := newRunner(taskSpecs("", "", "", "", ""))
+	task := taskByID(t, r, "agent:claude")
+	dir := t.TempDir()
+	writeGitFile(t, dir)
+	for _, model := range []string{"cc://x", "cc+unix://x"} {
+		t.Run(model, func(t *testing.T) {
+			args := []string{"update", model}
+			want := `task "agent:claude" parameter "model" must start with an ASCII letter ` +
+				`or digit and contain only ASCII letters, digits, or ._-@[]`
+			if err := r.ValidateTaskInput(task, args); err == nil || err.Error() != want {
+				t.Errorf("ValidateTaskInput = %v, want %s", err, want)
+			}
+			if cmd, err := r.BuildCommand(context.Background(), dir, task, args); err == nil ||
+				err.Error() != want || cmd != nil {
+				t.Errorf("BuildCommand = %v, %v, want nil, %s", cmd, err, want)
+			}
+		})
+	}
+}
+
+func TestAgentModelAllowlistRejectsInvalidValues(t *testing.T) {
+	useAgentLookupFixtures(t, "codex", "claude", "grok", "agy", "cursor-agent")
+	specs := taskSpecs("", "", "", "", "")
+	r := newRunner(specs)
+	dir := t.TempDir()
+	writeGitFile(t, dir)
+	for _, spec := range specs {
+		t.Run(spec.ID, func(t *testing.T) {
+			task := taskByID(t, r, "agent:"+spec.ID)
+			for _, model := range []string{
+				"a/b", "a:b", "a b", "a+b", "a=b", "é", "aé", "model with spaces",
+				"_model", ".model", "@model", "[model]", "a\x00b", "a\nb", "a\tb",
+			} {
+				t.Run(model, func(t *testing.T) {
+					args := []string{"review this change", model}
+					want := fmt.Sprintf(
+						"task %q parameter %q must start with an ASCII letter or digit "+
+							"and contain only ASCII letters, digits, or ._-@[]",
+						task.ID,
+						"model",
+					)
+					if err := r.ValidateTaskInput(task, args); err == nil || err.Error() != want {
+						t.Errorf("ValidateTaskInput = %v, want %s", err, want)
+					}
+					for _, build := range []func(
+						context.Context,
+						string,
+						runner.Task,
+						[]string,
+					) (*exec.Cmd, error){r.BuildCommand, r.BuildScopedCommand} {
+						if cmd, err := build(context.Background(), dir, task, args); err == nil ||
+							err.Error() != want || cmd != nil {
+							t.Errorf("build = %v, %v, want nil, %s", cmd, err, want)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestAgentModelAllowlistArgv(t *testing.T) {
+	useAgentLookupFixtures(t, "codex", "claude", "grok", "agy", "cursor-agent")
+	r := newRunner(taskSpecs("", "", "", "", ""))
+	dir := t.TempDir()
+	writeGitFile(t, dir)
+	for _, test := range []struct {
+		id     string
+		prefix []string
+		flag   string
+		suffix []string
+	}{
+		{"codex", []string{"codex", "exec"}, "-m", []string{"--", "review this change"}},
+		{"claude", []string{"claude", "-p"}, "--model", []string{"--", "review this change"}},
+		{
+			"cursor",
+			[]string{"cursor-agent", "--print", "--output-format", "text", "--trust", "--force"},
+			"--model",
+			[]string{"--", "review this change"},
+		},
+		{
+			"antigravity",
+			[]string{"agy", "--output-format", "text"},
+			"--model",
+			[]string{"--print=review this change"},
+		},
+		{
+			"grok",
+			[]string{"grok", "--output-format", "plain"},
+			"--model",
+			[]string{"--single=review this change"},
+		},
+	} {
+		t.Run(test.id, func(t *testing.T) {
+			for _, model := range []string{
+				"", "gpt-6.1-sol", "opus", "claude-opus-5-5", "grok-4",
+				"claude-sonnet-4-5@20250929", "opus[1m]", "0AZ_a.-@[]", strings.Repeat("a", 129),
+			} {
+				t.Run(model, func(t *testing.T) {
+					task := taskByID(t, r, "agent:"+test.id)
+					args := []string{"review this change", model}
+					if err := r.ValidateTaskInput(task, args); err != nil {
+						t.Fatal(err)
+					}
+					cmd, err := r.BuildCommand(context.Background(), dir, task, args)
+					if err != nil {
+						t.Fatal(err)
+					}
+					want := append([]string(nil), test.prefix...)
+					if model != "" {
+						want = append(want, test.flag, model)
+					}
+					want = append(want, test.suffix...)
+					if !reflect.DeepEqual(cmd.Args, want) {
+						t.Errorf("argv = %q, want %q", cmd.Args, want)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestTaskSpecsRejectUnconstrainedParameter(t *testing.T) {
+	specs := taskSpecs("", "", "", "", "")
+	empty := ""
+	specs[0].Command.params = append(specs[0].Command.params, taskParam{
+		Param: runner.Param{Name: "unbounded", Kind: runner.ParamSingular, Default: &empty},
+		argv:  []string{"--unbounded", "<unbounded>"},
+	})
+	want := `agent task "codex" parameter "unbounded" has no value constraint`
+	if err := validateTaskSpecs(specs); err == nil || err.Error() != want {
+		t.Fatalf("validateTaskSpecs = %v, want %s", err, want)
+	}
+}
+
+func TestTaskSpecsEnforceCombinedParameterConstraints(t *testing.T) {
+	specs := taskSpecs("", "", "", "", "")
+	empty := ""
+	param := taskParam{
+		Param:           runner.Param{Name: "bounded", Kind: runner.ParamSingular, Default: &empty},
+		argv:            []string{"--bounded", "<bounded>"},
+		allowedValues:   []string{"allowed-value"},
+		namePunctuation: "-",
+	}
+	specs[0].Command.params = append(specs[0].Command.params, param)
+	if err := validateTaskSpecs(specs); err != nil {
+		t.Fatalf("validateTaskSpecs: %v", err)
+	}
+	r := newRunner(specs)
+	want := `task "agent:codex" parameter "bounded" must be one of allowed-value`
+	err := r.ValidateTaskInput(
+		canonicalTask(specs[0]),
+		[]string{"valid prompt", "", "", "other-value"},
+	)
+	if err == nil || err.Error() != want {
+		t.Fatalf("ValidateTaskInput = %v, want %s", err, want)
+	}
+}
+
+func TestAgentPromptSafetyMatrix(t *testing.T) {
+	useAgentLookupFixtures(t, "codex", "claude", "grok", "agy", "cursor-agent")
+	specs := taskSpecs("", "", "", "", "")
+	r := newRunner(specs)
+	dir := t.TempDir()
+	writeGitFile(t, dir)
+	matrix := map[string]struct {
+		basis  string
+		prompt string
+		argv   []string
+	}{
+		"codex": {
+			"after --, CLI stops subcommand parsing (source-derived)",
+			"resume",
+			[]string{"codex", "exec", "--", "resume"},
+		},
+		"claude": {
+			"-p skips subcommand registration (source-derived); " +
+				"cc:// and cc+unix:// triggers excluded by the model allowlist",
+			"update",
+			[]string{"claude", "-p", "--", "update"},
+		},
+		"cursor": {
+			"after --, plus single-word refusal in TestCursorRejectsSingleWordPrompts",
+			"update now",
+			[]string{
+				"cursor-agent",
+				"--print",
+				"--output-format",
+				"text",
+				"--trust",
+				"--force",
+				"--",
+				"update now",
+			},
+		},
+		"grok": {
+			"bound --flag=",
+			"--help",
+			[]string{"grok", "--output-format", "plain", "--single=--help"},
+		},
+		"antigravity": {
+			"bound --flag=",
+			"--help",
+			[]string{"agy", "--output-format", "text", "--print=--help"},
+		},
+	}
+	if len(matrix) != len(specs) {
+		t.Errorf("prompt safety matrix has %d rows for %d tasks", len(matrix), len(specs))
+	}
+	for _, spec := range specs {
+		t.Run(spec.ID, func(t *testing.T) {
+			test, ok := matrix[spec.ID]
+			if !ok || test.basis == "" {
+				t.Fatal("task requires an explicit prompt safety basis and argv regression")
+			}
+			cmd, err := r.BuildCommand(
+				context.Background(),
+				dir,
+				taskByID(t, r, "agent:"+spec.ID),
+				[]string{test.prompt},
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(cmd.Args, test.argv) {
+				t.Errorf("%s: argv = %q, want %q", test.basis, cmd.Args, test.argv)
 			}
 		})
 	}
@@ -504,8 +884,20 @@ func TestCommandRenderingComesFromTaskTable(t *testing.T) {
 			stateDirEnv: "FIXTURE_AGENT_HOME",
 			argv:        []string{"run"},
 			params: []taskParam{
-				{Param: runner.Param{Name: "prompt", Kind: runner.ParamSingular, Doc: "task prompt"}, argv: []string{"--", "<prompt>"}},
-				{Param: runner.Param{Name: "model", Kind: runner.ParamSingular, Default: &empty, Doc: "optional model"}, argv: []string{"--fixture-model", "<model>"}},
+				{
+					Param: runner.Param{Name: "prompt", Kind: runner.ParamSingular, Doc: "task prompt"},
+					argv:  []string{"--", "<prompt>"},
+				},
+				{
+					Param: runner.Param{
+						Name:    "model",
+						Kind:    runner.ParamSingular,
+						Default: &empty,
+						Doc:     "optional model",
+					},
+					argv:            []string{"--fixture-model", "<model>"},
+					namePunctuation: modelNamePunctuation,
+				},
 			},
 		},
 	}
@@ -521,7 +913,13 @@ func TestCommandRenderingComesFromTaskTable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("commandArgs: %v", err)
 	}
-	if want := []string{"run", "--fixture-model", "fixture-model", "--", "review"}; !reflect.DeepEqual(argv, want) {
+	if want := []string{
+		"run",
+		"--fixture-model",
+		"fixture-model",
+		"--",
+		"review",
+	}; !reflect.DeepEqual(argv, want) {
 		t.Fatalf("command args = %#v, want %#v", argv, want)
 	}
 }
@@ -540,15 +938,63 @@ func TestValidateTaskInputRejectsInvalidInputs(t *testing.T) {
 	}{
 		{"empty prompt", codex, []string{" \t "}, `task "agent:codex" requires a non-empty prompt`},
 		{"zero arguments", codex, nil, `task "agent:codex" requires a prompt argument`},
-		{"too many arguments", claude, []string{"prompt", "model", "effort", "extra"}, `task "agent:claude" accepts at most 3 arguments`},
-		{"model flag", codex, []string{"prompt", "--danger"}, `task "agent:codex" parameter "model" must be a value, not a flag`},
-		{"effort flag", codex, []string{"prompt", "model", "-c"}, `task "agent:codex" parameter "effort" must be a value, not a flag`},
-		{"model surrounding whitespace", codex, []string{"prompt", " gpt-5"}, `task "agent:codex" parameter "model" must not have surrounding whitespace`},
-		{"blank optional slot", codex, []string{"prompt", " "}, `task "agent:codex" parameter "model" must not have surrounding whitespace`},
-		{"invalid codex effort", codex, []string{"prompt", "", "maximum"}, `task "agent:codex" parameter "effort" must be one of low, medium, high, xhigh, max, ultra`},
-		{"invalid claude effort", claude, []string{"prompt", "", "ultra"}, `task "agent:claude" parameter "effort" must be one of low, medium, high, xhigh, max`},
-		{"foreign runner", runner.Task{ID: "go:test", Runner: "go"}, []string{"prompt"}, `task "go:test" does not belong to the agent runner`},
-		{"unknown command", runner.Task{ID: "agent:any", Runner: "agent"}, []string{"prompt"}, `task "agent:any" has an unsupported agent command`},
+		{
+			"too many arguments",
+			claude,
+			[]string{"prompt", "model", "effort", "extra"},
+			`task "agent:claude" accepts at most 3 arguments`,
+		},
+		{
+			"model flag",
+			codex,
+			[]string{"prompt", "--danger"},
+			`task "agent:codex" parameter "model" must start with an ASCII letter or digit ` +
+				`and contain only ASCII letters, digits, or ._-@[]`,
+		},
+		{
+			"effort flag",
+			codex,
+			[]string{"prompt", "model", "-c"},
+			`task "agent:codex" parameter "effort" must be a value, not a flag`,
+		},
+		{
+			"model surrounding whitespace",
+			codex,
+			[]string{"prompt", " gpt-5"},
+			`task "agent:codex" parameter "model" must start with an ASCII letter or digit ` +
+				`and contain only ASCII letters, digits, or ._-@[]`,
+		},
+		{
+			"blank optional slot",
+			codex,
+			[]string{"prompt", " "},
+			`task "agent:codex" parameter "model" must start with an ASCII letter or digit ` +
+				`and contain only ASCII letters, digits, or ._-@[]`,
+		},
+		{
+			"invalid codex effort",
+			codex,
+			[]string{"prompt", "", "maximum"},
+			`task "agent:codex" parameter "effort" must be one of low, medium, high, xhigh, max, ultra`,
+		},
+		{
+			"invalid claude effort",
+			claude,
+			[]string{"prompt", "", "ultra"},
+			`task "agent:claude" parameter "effort" must be one of low, medium, high, xhigh, max`,
+		},
+		{
+			"foreign runner",
+			runner.Task{ID: "go:test", Runner: "go"},
+			[]string{"prompt"},
+			`task "go:test" does not belong to the agent runner`,
+		},
+		{
+			"unknown command",
+			runner.Task{ID: "agent:any", Runner: "agent"},
+			[]string{"prompt"},
+			`task "agent:any" has an unsupported agent command`,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			err := r.ValidateTaskInput(test.task, test.args)
@@ -619,7 +1065,9 @@ func TestInvalidTaskTablesAreRejectedAtResolve(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewCatalog: %v", err)
 			}
-			if _, err := catalog.Resolve([]runner.Selection{{Name: runnerName, Mode: runner.ModeSafe}}); err == nil {
+			if _, err := catalog.Resolve(
+				[]runner.Selection{{Name: runnerName, Mode: runner.ModeSafe}},
+			); err == nil {
 				t.Fatal("Resolve accepted invalid task table")
 			}
 		})
@@ -659,7 +1107,11 @@ func assertDetected(t *testing.T, r *Runner, dir string, want bool) {
 
 func writeGitFile(t *testing.T, dir string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(dir, gitPath), []byte("gitdir: /tmp/elsewhere\n"), 0o600); err != nil {
+	if err := os.WriteFile(
+		filepath.Join(dir, gitPath),
+		[]byte("gitdir: /tmp/elsewhere\n"),
+		0o600,
+	); err != nil {
 		t.Fatal(err)
 	}
 }

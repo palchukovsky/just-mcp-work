@@ -50,7 +50,12 @@ func BenchmarkTaskTableAuthorize(b *testing.B) {
 		b.Run(tc.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, _, err := table.Authorize(tc.task, tc.rowID, tc.mode, tc.args); (err != nil) != tc.wantErr {
+				if _, _, err := table.Authorize(
+					tc.task,
+					tc.rowID,
+					tc.mode,
+					tc.args,
+				); (err != nil) != tc.wantErr {
 					b.Fatalf("Authorize error = %v, want error %t", err, tc.wantErr)
 				}
 			}

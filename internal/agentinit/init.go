@@ -116,6 +116,8 @@ transport: %s`
 // shortPromptText, promptText, and managedBlockText are shellModeText sources:
 // their {{if .Shell}} parts describe the shell tools and are dropped when the
 // workspace policy disables them.
+//
+//nolint:lll // Raw template lines preserve generated instruction text byte-for-byte.
 const shortPromptText = `JMW is this workspace's task runner; it saves context budget.
 
 For build, test, lint, format, and check/verify, use list_tasks with a project_path from list_projects, then run_task or start_task. Trust a green receipt; do not fetch logs of a successful run. On failure, read stdout_tail/stderr_tail first, then a byte range if needed. Status: running with a run_id is normal: follow with wait_run or get_run_status; never launch the task twice.
@@ -124,6 +126,7 @@ Run a command directly only when the full output you need is too large for a tai
 
 Reference: list_tasks filters, pagination, tail_bytes semantics, {{if .Shell}}receipt fields, and shell-tool details{{else}}and receipt fields{{end}} are in "%s"; read it when working with tasks.`
 
+//nolint:lll // Raw template lines preserve generated instruction text byte-for-byte.
 const promptText = `This workspace exposes its runnable project tasks through just-mcp-work (JMW).
 
 JMW exists to save tokens, not to wrap every command. Route work through it
@@ -258,14 +261,18 @@ Run data
 // pointerBlockText is the pointer form of the managed block: the opening
 // sentence of managedBlockText and nothing else. It is what an agent file needs
 // when the client also delivers the server's instructions, which carry the rest.
-const pointerBlockText = `This workspace uses just-mcp-work (JMW) for its runnable tasks; the JMW MCP
+const (
+	pointerBlockText = `This workspace uses just-mcp-work (JMW) for its runnable tasks; the JMW MCP
 server itself carries the full usage rules.`
+)
 
 // managedBlockText is the instruction block written into the agent files. It
 // carries the same contract as promptText in a form an agent can read before
 // the server is attached, so the two must not drift apart, in either shell
 // mode. It extends pointerBlockText rather than repeating it, so both forms have
 // one source.
+//
+//nolint:lll // Raw template lines preserve generated instruction text byte-for-byte.
 const managedBlockText = pointerBlockText + ` Core rule: JMW is there to save
 tokens. Run a task through it (list_tasks -> run_task/start_task) whenever a
 receipt or short tail is enough for a build, test, lint, format, or check/verify
@@ -572,6 +579,8 @@ type plannedEdit struct {
 // Apply makes the current invocation authoritative for every workspace-local
 // surface owned by JMW. All paths and contents are planned before the first
 // write, so a malformed later target cannot leave an earlier one updated.
+// On a write failure, Apply returns the Result for edits already applied together
+// with the error. Those edits are not rolled back.
 func Apply(options Options) (Result, error) {
 	options, err := validateOptions(options)
 	if err != nil {
@@ -651,17 +660,17 @@ func Apply(options Options) (Result, error) {
 	if err := validatePlannedEditPaths(edits); err != nil {
 		return Result{}, err
 	}
+	var applyErr error
+	if !options.DryRun {
+		var applied int
+		applied, applyErr = applyEdits(edits)
+		edits = edits[:applied]
+	}
 	result := resultForEdits(edits)
 	result.Scope = scope
 	result.Notes = notes
 	recordOutsideDir(&result, paths.canonicalDir, paths.canonicalScope, edits)
-	if options.DryRun {
-		return result, nil
-	}
-	if err := applyEdits(edits); err != nil {
-		return Result{}, err
-	}
-	return result, nil
+	return result, applyErr
 }
 
 func recordOutsideDir(result *Result, canonicalDir, canonicalScope string, edits []plannedEdit) {
@@ -1431,33 +1440,33 @@ func resultForEdits(edits []plannedEdit) Result {
 	return result
 }
 
-func applyEdits(edits []plannedEdit) error {
-	for _, edit := range edits {
+func applyEdits(edits []plannedEdit) (int, error) {
+	for i, edit := range edits {
 		if !edit.changed {
 			continue
 		}
 		if edit.remove {
 			if err := os.Remove(edit.path); err != nil {
-				return fmt.Errorf("remove %s: %w", edit.path, err)
+				return i, fmt.Errorf("remove %s: %w", edit.path, err)
 			}
 			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(edit.path), 0o750); err != nil {
-			return fmt.Errorf("create directory for %s: %w", edit.path, err)
+			return i, fmt.Errorf("create directory for %s: %w", edit.path, err)
 		}
 		if edit.apply != nil {
 			if err := edit.apply(); err != nil {
-				return fmt.Errorf("write %s: %w", edit.path, err)
+				return i, fmt.Errorf("write %s: %w", edit.path, err)
 			}
 			continue
 		}
 		// #nosec G306,G703 -- every edit path was preflighted against its workspace
 		// or machine-instruction boundary before this write phase began.
 		if err := os.WriteFile(edit.path, edit.after, edit.mode); err != nil {
-			return fmt.Errorf("write %s: %w", edit.path, err)
+			return i, fmt.Errorf("write %s: %w", edit.path, err)
 		}
 	}
-	return nil
+	return len(edits), nil
 }
 
 func confirmClaudePermissions(path string, diff string, options Options) (bool, error) {

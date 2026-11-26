@@ -133,7 +133,13 @@ func TestInitAntigravityAndCursorWithDisabledShellAndCustomName(t *testing.T) {
 		"--shell=disabled",
 		"--antigravity-server-name=jmw-workspace-disabled",
 	)
-	if err := initWithBetaTest(false, args, strings.NewReader(""), io.Discard, io.Discard); err != nil {
+	if err := initWithBetaTest(
+		false,
+		args,
+		strings.NewReader(""),
+		io.Discard,
+		io.Discard,
+	); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := policy.Load(root)
@@ -173,7 +179,8 @@ func TestInitAntigravityAndCursorWithDisabledShellAndCustomName(t *testing.T) {
 	if err = json.Unmarshal(config, &antigravity); err != nil {
 		t.Fatal(err)
 	}
-	if _, found := antigravity.Servers["jmw-workspace-disabled"]; !found || len(antigravity.Servers) != 1 {
+	if _, found := antigravity.Servers["jmw-workspace-disabled"]; !found ||
+		len(antigravity.Servers) != 1 {
 		t.Fatalf("Antigravity configuration does not carry the custom server name: %s", config)
 	}
 }

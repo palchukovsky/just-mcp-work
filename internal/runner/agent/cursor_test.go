@@ -35,10 +35,10 @@ func TestCursorBuildCommandUsesExactArgv(t *testing.T) {
 		},
 		{
 			name: "flag-shaped prompt",
-			args: []string{"--force"},
+			args: []string{"--force the change\n"},
 			want: []string{
 				"cursor-agent", "--print", "--output-format", "text", "--trust", "--force",
-				"--", "--force",
+				"--", "--force the change\n",
 			},
 		},
 		{
@@ -79,14 +79,14 @@ func TestCursorCommandScopeAndParameters(t *testing.T) {
 	}
 	dir := t.TempDir()
 	writeGitFile(t, dir)
-	args := []string{"--force", "model with spaces"}
+	args := []string{"--force the change", "model-with-dashes"}
 	cmd, err := r.BuildScopedCommand(context.Background(), dir, task, args)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
 		"cursor-agent", "--print", "--output-format", "text", "--trust", "--force",
-		"--sandbox", "disabled", "--model", "model with spaces", "--", "--force",
+		"--sandbox", "disabled", "--model", "model-with-dashes", "--", "--force the change",
 	}
 	if !reflect.DeepEqual(cmd.Args, want) || cmd.Dir != dir {
 		t.Fatalf("scoped Cursor command = %q in %q, want %q in %q", cmd.Args, cmd.Dir, want, dir)
@@ -94,9 +94,10 @@ func TestCursorCommandScopeAndParameters(t *testing.T) {
 	for _, invalid := range [][]string{
 		nil,
 		{" "},
-		{"prompt", "--force"},
-		{"prompt", " model"},
-		{"prompt", "model", "high"},
+		{"valid prompt", "--force"},
+		{"valid prompt", " model"},
+		{"valid prompt", "model with spaces"},
+		{"valid prompt", "model", "high"},
 	} {
 		if err = r.ValidateTaskInput(task, invalid); err == nil {
 			t.Fatalf("Cursor accepted invalid arguments %q", invalid)
@@ -106,8 +107,42 @@ func TestCursorCommandScopeAndParameters(t *testing.T) {
 		}
 	}
 	task.Description = "Run Cursor with arbitrary flags."
-	if err = r.ValidateTaskInput(task, []string{"prompt"}); err == nil {
-		t.Fatal("Cursor accepted a tampered task description")
+	err = r.ValidateTaskInput(task, []string{"valid prompt"})
+	if err == nil || err.Error() != `task "agent:cursor" has invalid agent metadata` {
+		t.Fatalf("tampered Cursor description error = %v, want invalid agent metadata", err)
+	}
+}
+
+func TestCursorRejectsSingleWordPrompts(t *testing.T) {
+	useAgentLookupFixtures(t, "cursor-agent")
+	r := newRunner(taskSpecs("", "", "", "", ""))
+	task := taskByID(t, r, "agent:cursor")
+	dir := t.TempDir()
+	writeGitFile(t, dir)
+	for _, prompt := range []string{
+		"update", "install-shell-integration", "uninstall-shell-integration",
+		"logout", "login", "worker", "persist", "team", "bedrock", "create-chat",
+		"rule", "ls", "resume", "status", "about", "models", "help",
+		"noncommand", "--force", " help\n", "\t--force \n", " noncommand\t",
+	} {
+		t.Run(prompt, func(t *testing.T) {
+			args := []string{prompt}
+			validationErr := r.ValidateTaskInput(task, args)
+			_, buildErr := r.BuildCommand(context.Background(), dir, task, args)
+			_, scopedErr := r.BuildScopedCommand(context.Background(), dir, task, args)
+			for name, err := range map[string]error{
+				"validate": validationErr,
+				"build":    buildErr,
+				"scoped":   scopedErr,
+			} {
+				if err == nil ||
+					!strings.Contains(err.Error(),
+						"may be interpreted by cursor-agent as one of its own subcommands") ||
+					!strings.Contains(err.Error(), "more than one word") {
+					t.Errorf("%s single-word prompt error = %v", name, err)
+				}
+			}
+		})
 	}
 }
 

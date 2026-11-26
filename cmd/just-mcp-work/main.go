@@ -205,6 +205,22 @@ func parseServeOptions(args []string) (serveOptions, string, error) {
 	if *timeout > 0 && *timeout < time.Millisecond {
 		return options, *root, fmt.Errorf("timeout must be zero or at least 1ms")
 	}
+	for _, duration := range []struct {
+		flag  string
+		env   string
+		value time.Duration
+	}{
+		{flag: "sync-deadline", env: "JMW_SYNC_DEADLINE", value: options.SyncDeadline},
+		{flag: "retention", env: "JMW_RETENTION", value: options.Retention},
+	} {
+		if duration.value <= 0 {
+			source := duration.env
+			if flagWasSet(flags, duration.flag) {
+				source = "--" + duration.flag
+			}
+			return options, *root, fmt.Errorf("%s must be positive, got %s", source, duration.value)
+		}
+	}
 	if aiExplicit {
 		declaredProfile, profileErr := aiprofile.Parse(*ai)
 		if profileErr != nil {
@@ -907,7 +923,7 @@ func initCommandWithIO(
 		},
 	)
 	if err != nil {
-		return fmt.Errorf("apply agent instructions: %w", err)
+		err = fmt.Errorf("apply agent instructions: %w", err)
 	}
 	if result.ScopeAboveDir {
 		if writeErr := writeInitScopeReport(
@@ -916,8 +932,11 @@ func initCommandWithIO(
 			requestedDirectory,
 			*dryRun,
 		); writeErr != nil {
-			return writeErr
+			return errors.Join(err, writeErr)
 		}
+	}
+	if err != nil {
+		return err
 	}
 	for _, note := range result.Notes {
 		if writeErr := writeInitOutput(diagnosticOutput, "%s\n", note); writeErr != nil {

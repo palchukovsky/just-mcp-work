@@ -197,7 +197,11 @@ func TestFormRefusesAnAnswerValidateRejects(t *testing.T) {
 	current.cursor = len(current.items) - 1
 	current, _ = press(t, current, key(tea.KeyEnter))
 	if current.submitted || current.cursor != 0 {
-		t.Fatalf("submitted = %t, cursor = %d; want a refusal at the target", current.submitted, current.cursor)
+		t.Fatalf(
+			"submitted = %t, cursor = %d; want a refusal at the target",
+			current.submitted,
+			current.cursor,
+		)
 	}
 }
 
@@ -375,7 +379,11 @@ func TestFormDrawsAMixedSectionAsAHeadingOverRows(t *testing.T) {
 		t.Fatalf("claude answer = %v, want yes", got)
 	}
 	screen := ansi.Strip(current.render())
-	for _, want := range []string{"● yes - Allow the tools", "     write the entries", "○ no (default) - Ask every time"} {
+	for _, want := range []string{
+		"● yes - Allow the tools",
+		"     write the entries",
+		"○ no (default) - Ask every time",
+	} {
 		if !strings.Contains(screen, want) {
 			t.Fatalf("details lack %q:\n%s", want, screen)
 		}
@@ -435,7 +443,13 @@ func TestFormKeepsHalfTheScreenForTheBodyWithTheBlockHeading(t *testing.T) {
 		t.Fatalf("screen has %d lines on a 14-line terminal", len(lines))
 	}
 	screen := strings.Join(lines, "\n")
-	for _, want := range []string{"Runners", "► r3", "What r3 runs.", "● all (default) - Current access", "WARNING: not a sandbox"} {
+	for _, want := range []string{
+		"Runners",
+		"► r3",
+		"What r3 runs.",
+		"● all (default) - Current access",
+		"WARNING: not a sandbox",
+	} {
 		if !strings.Contains(screen, want) {
 			t.Fatalf("screen lacks %q:\n%s", want, screen)
 		}
@@ -583,7 +597,11 @@ func TestFormEditsAListAnswer(t *testing.T) {
 	}
 	current, _ = press(t, current, key(tea.KeyEnter))
 	if current.editing || !slices.Equal(current.values[1], []string{"q", "j"}) {
-		t.Fatalf("values = %v, editing = %v, want the typed values kept", current.values[1], current.editing)
+		t.Fatalf(
+			"values = %v, editing = %v, want the typed values kept",
+			current.values[1],
+			current.editing,
+		)
 	}
 	if current.items[current.cursor].question != applyRow {
 		t.Fatal("finishing the list did not move to the next row")
@@ -649,7 +667,8 @@ func TestFormRefusesAListValidateRejects(t *testing.T) {
 		t.Fatal("the cursor did not return to the refused list")
 	}
 	screen := ansi.Strip(current.render())
-	if !strings.Contains(screen, "‹ none ›") || !strings.Contains(screen, "list at least one directory") {
+	if !strings.Contains(screen, "‹ none ›") ||
+		!strings.Contains(screen, "list at least one directory") {
 		t.Fatalf("the refused list is not shown:\n%s", screen)
 	}
 }

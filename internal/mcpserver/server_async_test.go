@@ -371,7 +371,13 @@ func TestSyncShellStdoutJSONAcceptsSizeLimit(t *testing.T) {
 	}
 	if err != nil || !receipt.OK || receipt.StdoutJSONError != "" || !ok ||
 		len(value) != int(stdoutJSONLimit-2) || receipt.StdoutBytes != stdoutJSONLimit {
-		t.Fatalf("size-limit structured stdout = %T/%d, %#v, %v", receipt.StdoutJSON, len(value), receipt, err)
+		t.Fatalf(
+			"size-limit structured stdout = %T/%d, %#v, %v",
+			receipt.StdoutJSON,
+			len(value),
+			receipt,
+			err,
+		)
 	}
 }
 
@@ -518,7 +524,9 @@ func TestSyncShellStdoutJSONReportsStoreReadFailure(t *testing.T) {
 	if err := handle.Finish(runstore.StatusOK, 0, "", false, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(server.store.LogRoot(), handle.Meta.RunID, "stdout.log")); err != nil {
+	if err := os.Remove(
+		filepath.Join(server.store.LogRoot(), handle.Meta.RunID, "stdout.log"),
+	); err != nil {
 		t.Fatal(err)
 	}
 	output := runShellCommandOutput{}
@@ -621,7 +629,8 @@ func TestSyncWaitBounds(t *testing.T) {
 	server.config.TimeoutUnlimited = true
 	server.config.SyncDeadline = 40 * time.Millisecond
 	defaultWait, err := server.syncWaitDuration(nil)
-	if err != nil || defaultWait.duration != server.config.SyncDeadline || defaultWait.untilCompletion {
+	if err != nil || defaultWait.duration != server.config.SyncDeadline ||
+		defaultWait.untilCompletion {
 		t.Fatalf("default wait = %#v, %v", defaultWait, err)
 	}
 	_, unlimited, err := server.runShellCommand(

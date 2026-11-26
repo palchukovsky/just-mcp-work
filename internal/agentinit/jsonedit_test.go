@@ -137,7 +137,12 @@ func TestJSONSetMemberFollowsTheDocumentLayout(t *testing.T) {
 // file alone: an unchanged value must return the original bytes.
 func TestJSONSetMemberIsIdempotent(t *testing.T) {
 	before := "{\n    \"a\": 1,\n    \"b\": {\n        \"c\": \"x\"\n    }\n}\n"
-	got, err := jsonSetMember([]byte(before), documentSpan(t, before), "b", map[string]string{"c": "x"})
+	got, err := jsonSetMember(
+		[]byte(before),
+		documentSpan(t, before),
+		"b",
+		map[string]string{"c": "x"},
+	)
 	if err != nil {
 		t.Fatalf("jsonSetMember error = %v", err)
 	}

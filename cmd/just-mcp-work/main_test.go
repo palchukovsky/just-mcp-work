@@ -925,7 +925,11 @@ func TestServeShutdownCancelsLaunchingTask(t *testing.T) {
 		t.Run(trigger, func(t *testing.T) {
 			root := t.TempDir()
 			initializeWorkspaceMode(t, root, false)
-			if err := os.WriteFile(filepath.Join(root, "justfile"), []byte("blocked:\n"), 0o600); err != nil {
+			if err := os.WriteFile(
+				filepath.Join(root, "justfile"),
+				[]byte("blocked:\n"),
+				0o600,
+			); err != nil {
 				t.Fatal(err)
 			}
 			bin := t.TempDir()
@@ -1966,7 +1970,8 @@ func TestInitDryRunWritesOnlyDiffsToResultOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(result.String(), "--- ") ||
-		strings.Contains(result.String(), "Golang runner") || strings.Contains(result.String(), "Mode [") {
+		strings.Contains(result.String(), "Golang runner") ||
+		strings.Contains(result.String(), "Mode [") {
 		t.Fatalf("dry-run result is not diff-only:\n%s", result.String())
 	}
 	if !strings.Contains(diagnostics.String(), "Golang runner") {
@@ -3412,6 +3417,61 @@ func TestParseServeOptionsResolvesDeadlinePrecedence(t *testing.T) {
 	}
 }
 
+func TestParseServeOptionsRequiresPositiveDurations(t *testing.T) {
+	for _, duration := range []struct {
+		flag string
+		env  string
+	}{
+		{flag: "--sync-deadline", env: "JMW_SYNC_DEADLINE"},
+		{flag: "--retention", env: "JMW_RETENTION"},
+	} {
+		for _, value := range []struct {
+			text     string
+			duration time.Duration
+		}{
+			{text: "0s"},
+			{text: "-1s", duration: -time.Second},
+		} {
+			for _, source := range []string{"flag", "environment", "override"} {
+				t.Run(duration.flag+"/"+value.text+"/"+source, func(t *testing.T) {
+					t.Setenv("JMW_SYNC_DEADLINE", "1m")
+					t.Setenv("JMW_RETENTION", "72h")
+					args := []string{duration.flag, value.text}
+					wantSource := duration.flag
+					wantValue := value.duration
+					switch source {
+					case "environment":
+						t.Setenv(duration.env, value.text)
+						args = nil
+						wantSource = duration.env
+					case "override":
+						t.Setenv(duration.env, value.text)
+						args = []string{duration.flag, "5s"}
+						wantSource = ""
+						wantValue = 5 * time.Second
+					}
+					options, _, err := parseServeOptions(args)
+					gotValue := options.SyncDeadline
+					if duration.flag == "--retention" {
+						gotValue = options.Retention
+					}
+					if !options.FlagsParsed || gotValue != wantValue {
+						t.Errorf("parsed options = %#v, want duration %s", options, wantValue)
+					}
+					if wantSource == "" {
+						if err != nil {
+							t.Fatalf("positive flag over invalid environment: %v", err)
+						}
+					} else if err == nil || !strings.Contains(err.Error(), wantSource) ||
+						!strings.Contains(err.Error(), wantValue.String()) {
+						t.Fatalf("duration error = %v, want %s and %s", err, wantSource, wantValue)
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestParseServeOptionsTracksExplicitRoot(t *testing.T) {
 	t.Setenv("JMW_ROOT", "")
 	options, _, err := parseServeOptions(nil)
@@ -3747,7 +3807,10 @@ func TestServeRecordWriteFailureDoesNotMaskStartupError(t *testing.T) {
 	if !strings.Contains(output, "just-mcp-work: could not write startup failure record:") {
 		t.Fatalf("record-write diagnostic missing from stderr: %q", output)
 	}
-	if _, err := os.Stat(filepath.Join(target, "log", "startup-error.json")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(target, "log", "startup-error.json")); !errors.Is(
+		err,
+		os.ErrNotExist,
+	) {
 		t.Fatalf("startup failure was written through symlink: %v", err)
 	}
 }
@@ -4958,7 +5021,11 @@ func TestInitMachineTargetDiagnosticAndPlanShareCanonicalHome(t *testing.T) {
 	}
 	if strings.Contains(diagnostics.String(), "directory "+homeLink) ||
 		strings.Contains(result.String(), homeLink) {
-		t.Fatalf("machine target exposed divergent lexical home:\n%s\n%s", diagnostics.String(), result.String())
+		t.Fatalf(
+			"machine target exposed divergent lexical home:\n%s\n%s",
+			diagnostics.String(),
+			result.String(),
+		)
 	}
 }
 
@@ -5020,7 +5087,13 @@ func TestInitOffersRecordedInstructionsTargetAsCurrent(t *testing.T) {
 	args := initArgsWithRunnerModesWithoutAI(project)
 	args[3] = string(agentinit.InstructionsTargetProject)
 	args = append(args, "--ai", "codex")
-	if err := initWithBetaTest(false, args, strings.NewReader(""), io.Discard, io.Discard); err != nil {
+	if err := initWithBetaTest(
+		false,
+		args,
+		strings.NewReader(""),
+		io.Discard,
+		io.Discard,
+	); err != nil {
 		t.Fatal(err)
 	}
 	args = append(args[:2], args[4:]...)
@@ -5118,6 +5191,95 @@ func TestInitReportsWorkspaceChangesOutsideDir(t *testing.T) {
 					[]string{root, anchor, project},
 					map[string]string{anchor: "{}\n"},
 				)
+			}
+		})
+	}
+}
+
+type scopeReportFailingWriter struct {
+	err error
+	bytes.Buffer
+}
+
+func (w *scopeReportFailingWriter) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("The workspace root is")) {
+		return 0, w.err
+	}
+	n, err := w.Buffer.Write(p)
+	if err != nil {
+		return n, fmt.Errorf("write diagnostics: %w", err)
+	}
+	return n, nil
+}
+
+func partialInitScope(t *testing.T) (string, string, string) {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(root, "project")
+	mkdirs(t, root, "project", ".codex")
+	anchor := filepath.Join(root, ".mcp.json")
+	config := filepath.Join(root, ".codex", "config.toml")
+	if writeErr := os.WriteFile(anchor, []byte("{}\n"), 0o600); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if writeErr := os.WriteFile(config, []byte("# Operator config\n"), 0o600); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if chmodErr := os.Chmod(config, 0o444); chmodErr != nil {
+		t.Fatal(chmodErr)
+	}
+	t.Cleanup(func() {
+		if chmodErr := os.Chmod(config, 0o600); chmodErr != nil {
+			t.Error(chmodErr)
+		}
+	})
+	return project, anchor, config
+}
+
+func TestInitPartialFailureReportsOutsideDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file write permissions are not enforced consistently on Windows")
+	}
+	for _, failReport := range []bool{false, true} {
+		t.Run(fmt.Sprintf("report-error=%t", failReport), func(t *testing.T) {
+			project, anchor, config := partialInitScope(t)
+			args := append(
+				initArgsWithRunnerModesWithoutAI(project),
+				"--instructions-target",
+				"project",
+				"--write-mcp-config=true",
+				"--shell-permission",
+				"allow",
+				"--ai",
+				"codex",
+			)
+			var output, diagnostics bytes.Buffer
+			reportErr := errors.New("scope report output failed")
+			writer := &scopeReportFailingWriter{err: reportErr}
+			var diagnosticOutput io.Writer = &diagnostics
+			if failReport {
+				diagnosticOutput = writer
+			}
+			err := initWithBetaTest(false, args, strings.NewReader(""), &output, diagnosticOutput)
+			if err == nil || !errors.Is(err, os.ErrPermission) ||
+				!strings.Contains(err.Error(), config) {
+				t.Fatalf("init partial failure = %v, want original config write error", err)
+			}
+			if output.Len() != 0 {
+				t.Errorf("failed init printed success output: %q", output.String())
+			}
+			if failReport {
+				if !errors.Is(err, reportErr) {
+					t.Errorf("joined failure = %v, want report write error too", err)
+				}
+			} else {
+				_, listing, found := strings.Cut(diagnostics.String(), "Files written outside --dir:\n")
+				if !found || listing != "  "+anchor+"\n" {
+					t.Errorf("partial outside-dir report = %q, want only %s", diagnostics.String(), anchor)
+				}
 			}
 		})
 	}
@@ -5346,7 +5508,13 @@ func TestInitDryRunPrintsStaleMachineNoteWithoutWritingHome(t *testing.T) {
 	args := initArgsWithRunnerModesWithoutAI(root)
 	args[3] = string(agentinit.InstructionsTargetMachine)
 	args = append(args, "--ai", "codex")
-	if err := initWithBetaTest(false, args, strings.NewReader(""), io.Discard, io.Discard); err != nil {
+	if err := initWithBetaTest(
+		false,
+		args,
+		strings.NewReader(""),
+		io.Discard,
+		io.Discard,
+	); err != nil {
 		t.Fatal(err)
 	}
 	path, err := filepath.EvalSymlinks(filepath.Join(home, ".codex", "AGENTS.md"))

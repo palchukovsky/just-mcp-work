@@ -189,7 +189,11 @@ func TestCursorPermissionsDisabledShellSweepsEarlierShellEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(allow) != len(managed.Allow)+1 {
-		t.Fatalf("Cursor allow = %q, want the operator's entry and %d disabled-mode entries", allow, len(managed.Allow))
+		t.Fatalf(
+			"Cursor allow = %q, want the operator's entry and %d disabled-mode entries",
+			allow,
+			len(managed.Allow),
+		)
 	}
 	if denyAfter := cursorDenyEntries(t, data); !slices.Equal(denyBefore, denyAfter) ||
 		!slices.Equal(denyAfter, []string{"Shell(rm)", "Mcp(other:x)"}) {
@@ -426,7 +430,8 @@ func TestCursorPermissionsCarriedShellModeChange(t *testing.T) {
 			options.ShellPermission = test.secondPermission
 			_, err := Apply(options)
 			if test.refusedChange != "" {
-				want := "cannot change " + test.refusedChange + " with --agents codex: managed permission files " +
+				want := "cannot change " + test.refusedChange +
+					" with --agents codex: managed permission files " +
 					"outside the selection: " + cursorPermissions + "; re-run with --agents codex,cursor"
 				if err == nil || err.Error() != want {
 					t.Fatalf("carried Cursor list: error = %v, want %q", err, want)

@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/palchukovsky/just-mcp-work/internal/policy"
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
+	agentrunner "github.com/palchukovsky/just-mcp-work/internal/runner/agent"
 	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
 	"github.com/palchukovsky/just-mcp-work/internal/runstore"
 	"github.com/palchukovsky/just-mcp-work/internal/workspace"
@@ -134,7 +136,10 @@ func (catalog catalogRunner) ListTasks(ctx context.Context, _ string) ([]runner.
 	return tasks, nil
 }
 
-func (catalog catalogInputValidatingRunner) ValidateTaskInput(_ runner.Task, arguments []string) error {
+func (catalog catalogInputValidatingRunner) ValidateTaskInput(
+	_ runner.Task,
+	arguments []string,
+) error {
 	if catalog.runRecorder != nil {
 		catalog.runRecorder.validationCalls++
 		catalog.runRecorder.validatedArguments = slices.Clone(arguments)
@@ -318,6 +323,111 @@ func TestTaskArgumentsRejectAssignmentFormsBeforeRunnerValidation(t *testing.T) 
 				t.Fatalf("rejected task ledger entry = %#v", meta)
 			}
 		})
+	}
+}
+
+func TestAgentModelRefusalBeforeProcessStart(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX shell")
+	}
+	fixtureRoot := t.TempDir()
+	binary := filepath.Join(fixtureRoot, "fixture-agent")
+	// #nosec G306 -- this executable is an isolated test fixture, never an agent CLI.
+	if err := os.WriteFile(binary, []byte(
+		"#!/bin/sh\nprintf started > \"$JMW_MODEL_TEST_MARKER\"\n",
+	), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runners, err := runnertest.NewRegistry(agentrunner.Registration(
+		binary,
+		binary,
+		binary,
+		binary,
+		binary,
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate, ok := runners.Get("agent")
+	if !ok {
+		t.Fatal("agent runner is absent")
+	}
+	for _, async := range []bool{false, true} {
+		for _, scoped := range []bool{false, true} {
+			t.Run(fmt.Sprintf("async=%t/scoped=%t", async, scoped), func(t *testing.T) {
+				caseRoot := t.TempDir()
+				root := filepath.Join(caseRoot, "worktree")
+				temporaryRoot := filepath.Join(caseRoot, "tmp")
+				stateRoot := filepath.Join(caseRoot, "agent-state")
+				for _, path := range []string{filepath.Join(root, ".git"), temporaryRoot, stateRoot} {
+					if err := os.MkdirAll(path, 0o750); err != nil {
+						t.Fatal(err)
+					}
+				}
+				marker := filepath.Join(root, "process-started")
+				t.Setenv("JMW_MODEL_TEST_MARKER", marker)
+				t.Setenv("TMPDIR", temporaryRoot)
+				t.Setenv("CLAUDE_CONFIG_DIR", stateRoot)
+				server := newRunnerTestServer(t, root, candidate)
+				input := runTaskInput{
+					ProjectPath: ".",
+					TaskID:      "agent:claude",
+					Arguments:   []string{"update", "cc://x"},
+				}
+				if scoped {
+					input.WriteScope = []string{"."}
+				}
+				var receipt runTaskOutput
+				var runErr error
+				if async {
+					_, receipt, runErr = server.startTask(context.Background(), nil, startTaskInput{
+						ProjectPath: input.ProjectPath,
+						TaskID:      input.TaskID,
+						Arguments:   input.Arguments,
+						WriteScope:  input.WriteScope,
+					})
+				} else {
+					_, receipt, runErr = server.runTask(context.Background(), nil, input)
+				}
+				assertAgentModelRefusal(t, server, receipt, runErr, marker)
+			})
+		}
+	}
+}
+
+func assertAgentModelRefusal(
+	t *testing.T,
+	server *Server,
+	receipt runTaskOutput,
+	runErr error,
+	marker string,
+) {
+	t.Helper()
+	if runErr != nil || receipt.RunID == "" {
+		t.Fatalf("task receipt = %#v, %v", receipt, runErr)
+	}
+	if receipt.Status == runstore.StatusRunning {
+		_, _, waitErr := server.waitRun(context.Background(), nil, waitRunInput{
+			RunID: receipt.RunID,
+		})
+		if waitErr != nil {
+			t.Fatal(waitErr)
+		}
+	}
+	want := `task "agent:claude" parameter "model" must start with an ASCII letter ` +
+		`or digit and contain only ASCII letters, digits, or ._-@[]`
+	if receipt.Status != runstore.StatusSpawnError || receipt.Message != want {
+		t.Errorf("task receipt = %#v, want spawn_error: %s", receipt, want)
+	}
+	meta, metaErr := server.store.Get(receipt.RunID)
+	if metaErr != nil {
+		t.Fatal(metaErr)
+	}
+	if meta.Status != runstore.StatusSpawnError || meta.PID != 0 {
+		t.Errorf("rejected task ledger entry = %#v", meta)
+	}
+	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+		t.Errorf("process marker stat = %v, want file absent", statErr)
 	}
 }
 
@@ -763,8 +873,12 @@ func TestListTasksSelectorsSelectServerSide(t *testing.T) {
 			wantPruned:  taskPruned{Name: 6},
 		},
 		"name prefix": {
-			input:        listTasksInput{ProjectPath: ".", NamePrefix: "check-"},
-			wantIDs:      []string{"catalog:check-debug", "catalog:check-debug-dev", "catalog:check-release"},
+			input: listTasksInput{ProjectPath: ".", NamePrefix: "check-"},
+			wantIDs: []string{
+				"catalog:check-debug",
+				"catalog:check-debug-dev",
+				"catalog:check-release",
+			},
 			wantPruned:   taskPruned{Name: 3},
 			wantReturned: 3,
 		},

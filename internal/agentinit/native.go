@@ -28,7 +28,10 @@ func cursorPermissionFile() permissionFile {
 
 // cursorPermissionLists derives Cursor's allow list from the managed Claude
 // permissions, so the disabled shell mode allows no shell tool here either.
-func cursorPermissionLists(shell policy.Shell, permission ShellPermission) ([]permissionList, error) {
+func cursorPermissionLists(
+	shell policy.Shell,
+	permission ShellPermission,
+) ([]permissionList, error) {
 	managed, err := ClaudeManagedTools(shell, permission)
 	if err != nil {
 		return nil, err
@@ -40,7 +43,10 @@ func cursorPermissionLists(shell policy.Shell, permission ShellPermission) ([]pe
 	return []permissionList{{key: "allow", tools: tools}}, nil
 }
 
-func generatedCursorPermissions(shell policy.Shell, permission ShellPermission) (manifestSurface, error) {
+func generatedCursorPermissions(
+	shell policy.Shell,
+	permission ShellPermission,
+) (manifestSurface, error) {
 	lists, err := cursorPermissionLists(shell, permission)
 	if err != nil {
 		return manifestSurface{}, err

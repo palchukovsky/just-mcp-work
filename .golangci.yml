@@ -25,6 +25,7 @@ linters:
     - gosec
     - govet
     - ineffassign
+    - lll
     - makezero
     - misspell
     - modernize
@@ -52,9 +53,12 @@ linters:
       min-complexity: 15
     govet:
       enable-all: true
+    lll:
+      line-length: 100
+      tab-width: 1
     wrapcheck:
-      ignore-package-globs:
-        - github.com/palchukovsky/just-mcp-work/internal/runner/runnertest
+      extra-ignore-sigs:
+        - "runnertest.CheckFakeLaunchBudget("
 
   exclusions:
     generated: lax

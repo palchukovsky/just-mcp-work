@@ -275,7 +275,8 @@ func (c *Checker) statusLocked() Status {
 	}
 	status.LatestVersion = latest.Tag
 	if !c.current.Available() {
-		status.Message = "The installed version is a development or unknown build; no update comparison was made."
+		status.Message = "The installed version is a development or unknown build; " +
+			"no update comparison was made."
 		return status
 	}
 	status.UpdateType = updateType(c.current, latest)
@@ -310,7 +311,8 @@ func (c *Checker) fetch(ctx context.Context) (version.Info, error) {
 		_ = response.Body.Close()
 	}()
 	if response.StatusCode != http.StatusOK {
-		if response.StatusCode == http.StatusForbidden && response.Header.Get("X-RateLimit-Remaining") == "0" {
+		if response.StatusCode == http.StatusForbidden &&
+			response.Header.Get("X-RateLimit-Remaining") == "0" {
 			return version.Info{}, errors.New("GitHub API rate limit exceeded")
 		}
 		return version.Info{}, fmt.Errorf("GitHub tag request returned HTTP %d", response.StatusCode)

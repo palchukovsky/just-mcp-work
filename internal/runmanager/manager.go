@@ -38,6 +38,7 @@ type Manager struct {
 }
 
 type launchReservation struct {
+	cause    error
 	cancel   context.CancelCauseFunc
 	resolved chan struct{}
 }
@@ -92,15 +93,24 @@ func (m *Manager) Release(runID string) {
 }
 
 // CancelLaunch cancels a reserved launch and returns its resolution signal.
-func (m *Manager) CancelLaunch(runID string, cause error) (<-chan struct{}, bool) {
+// A nil cause returns an error without cancelling or changing the reservation.
+// A cancelled reservation makes WithLaunchGate and Start refuse with its cause.
+func (m *Manager) CancelLaunch(runID string, cause error) (<-chan struct{}, bool, error) {
+	if cause == nil {
+		return nil, false, fmt.Errorf("launch cancellation cause is required")
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	reservation, ok := m.reserved[runID]
 	if !ok {
-		return nil, false
+		return nil, false, nil
 	}
-	reservation.cancel(cause)
-	return reservation.resolved, true
+	if reservation.cause == nil {
+		reservation.cause = cause
+		m.reserved[runID] = reservation
+		reservation.cancel(cause)
+	}
+	return reservation.resolved, true, nil
 }
 
 // Start registers a started run and promotes a prior reservation when present.
@@ -136,6 +146,10 @@ func (m *Manager) Start(run *executor.Run) error {
 		return ErrServerShutdown
 	}
 	if reservation, reserved := m.reserved[runID]; reserved {
+		if reservation.cause != nil {
+			m.mu.Unlock()
+			return reservation.cause
+		}
 		delete(m.reserved, runID)
 		close(reservation.resolved)
 	} else {
@@ -147,10 +161,6 @@ func (m *Manager) Start(run *executor.Run) error {
 			m.mu.Unlock()
 			return fmt.Errorf("too many concurrent runs: limit is %d", m.maxRuns)
 		}
-	}
-	if _, exists := m.runs[runID]; exists {
-		m.mu.Unlock()
-		return fmt.Errorf("run %q is already managed", runID)
 	}
 	m.runs[runID] = run
 	m.mu.Unlock()
@@ -246,16 +256,20 @@ func (m *Manager) RepairTerminals() (int, error) {
 	return repaired, repairErr
 }
 
-// WithLaunchGate refuses starts after shutdown begins, before any process is spawned.
+// WithLaunchGate refuses starts cancelled before admission or after shutdown begins.
 // An admitted start must hold a Reserve reservation and keep it until its run is
 // registered or has finished, so Shutdown waits for the start through that reservation.
-func (m *Manager) WithLaunchGate(start func()) error {
+func (m *Manager) WithLaunchGate(runID string, start func()) error {
 	m.mu.Lock()
-	closing := m.closing
-	m.mu.Unlock()
-	if closing {
+	if m.closing {
+		m.mu.Unlock()
 		return ErrServerShutdown
 	}
+	if reservation, ok := m.reserved[runID]; ok && reservation.cause != nil {
+		m.mu.Unlock()
+		return reservation.cause
+	}
+	m.mu.Unlock()
 	start()
 	return nil
 }
@@ -267,8 +281,12 @@ func (m *Manager) Shutdown(ctx context.Context) {
 	m.mu.Lock()
 	m.closing = true
 	resolved := make([]<-chan struct{}, 0, len(m.reserved))
-	for _, reservation := range m.reserved {
-		reservation.cancel(ErrServerShutdown)
+	for runID, reservation := range m.reserved {
+		if reservation.cause == nil {
+			reservation.cause = ErrServerShutdown
+			m.reserved[runID] = reservation
+			reservation.cancel(ErrServerShutdown)
+		}
 		resolved = append(resolved, reservation.resolved)
 	}
 	runs := make(map[string]*executor.Run, len(m.runs))
@@ -279,6 +297,7 @@ func (m *Manager) Shutdown(ctx context.Context) {
 	}
 	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		var wait sync.WaitGroup
 		stop := func(runID string, run *executor.Run) {
 			wait.Add(1)
@@ -294,10 +313,13 @@ func (m *Manager) Shutdown(ctx context.Context) {
 			stop(runID, run)
 		}
 		for _, resolution := range resolved {
-			<-resolution
+			select {
+			case <-resolution:
+			case <-ctx.Done():
+				return
+			}
 		}
 		wait.Wait()
-		close(done)
 	}()
 	select {
 	case <-done:

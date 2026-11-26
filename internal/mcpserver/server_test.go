@@ -375,8 +375,15 @@ func TestTaskDescriptionsRetainTheirSafetyContract(t *testing.T) {
 		"list_tasks": {
 			"tasks you need", "not the catalog", "names", "name_prefix", "query", "detail: compact",
 		},
-		"run_task":   {"positional", "name=value", "running receipt", "run_id", "promoted: true"},
-		"start_task": {"positional", "name=value", "running receipt", "run_id", "wait_run", "get_run_status"},
+		"run_task": {"positional", "name=value", "running receipt", "run_id", "promoted: true"},
+		"start_task": {
+			"positional",
+			"name=value",
+			"running receipt",
+			"run_id",
+			"wait_run",
+			"get_run_status",
+		},
 	} {
 		for _, expected := range expectedTerms {
 			description := descriptions[name]
@@ -791,7 +798,11 @@ func TestDirectHandlerFlow(t *testing.T) {
 	}
 	projectPath := projects.Projects[0].RelPath
 	tailBytes := int64(4096)
-	_, tasks, err := server.listTasks(context.Background(), nil, listTasksInput{ProjectPath: projectPath})
+	_, tasks, err := server.listTasks(
+		context.Background(),
+		nil,
+		listTasksInput{ProjectPath: projectPath},
+	)
 	if err != nil || len(tasks.Tasks) != 1 || tasks.Tasks[0].ID != "fake:echo" {
 		t.Fatalf("listTasks = %#v, %v", tasks, err)
 	}
@@ -1063,7 +1074,8 @@ func TestMCPServerHelperProcess(_ *testing.T) {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		if err := server.Run(context.Background()); err != nil && !strings.Contains(err.Error(), "broken pipe") {
+		if err := server.Run(context.Background()); err != nil &&
+			!strings.Contains(err.Error(), "broken pipe") {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -1191,7 +1203,10 @@ func TestMCPServerInstructionsFollowTheShellMode(t *testing.T) {
 					if guidePath == "" {
 						clause = "Use the returned rel_path as project_path for task tools."
 					}
-					if folded := strings.Join(strings.Fields(instructions), " "); !strings.Contains(folded, clause) {
+					if folded := strings.Join(strings.Fields(instructions), " "); !strings.Contains(
+						folded,
+						clause,
+					) {
 						t.Fatalf("instructions omit the project_path clause %q: %s", clause, instructions)
 					}
 					if shell == policy.ShellEnabled {
@@ -1227,7 +1242,8 @@ func TestRunShellCommandFromNonProjectDirectory(t *testing.T) {
 		t.Fatalf("runShellCommand = %#v, %v", receipt, err)
 	}
 	encoded, err := json.Marshal(receipt)
-	if err != nil || strings.Contains(string(encoded), "completed") || strings.Contains(string(encoded), "promoted") {
+	if err != nil || strings.Contains(string(encoded), "completed") ||
+		strings.Contains(string(encoded), "promoted") {
 		t.Fatalf("fast receipt changed = %s, %v", encoded, err)
 	}
 	assertShellRun(t, server, receipt.RunID, root)
@@ -1405,7 +1421,12 @@ func TestExplicitEmptyWriteScopeRejectsBeforeRunStart(t *testing.T) {
 			result, receipt, err := test.call(server, test.payload)
 			if err != nil || result == nil || !result.IsError || receipt.Error == nil ||
 				!strings.Contains(receipt.Error.Message, "list must not be empty") {
-				t.Fatalf("explicit empty write_scope = %#v, %#v, %v; want MCP empty-list error", result, receipt, err)
+				t.Fatalf(
+					"explicit empty write_scope = %#v, %#v, %v; want MCP empty-list error",
+					result,
+					receipt,
+					err,
+				)
 			}
 			if receipt.RunID != "" {
 				t.Fatalf("explicit empty write_scope created run %q", receipt.RunID)
@@ -1518,7 +1539,12 @@ func TestScopedRunRejectsSymlinkedTempRoot(t *testing.T) {
 	if err != nil || result != nil || receipt.Status != runstore.StatusSpawnError ||
 		!strings.Contains(receipt.Message, wantLink) ||
 		!strings.Contains(receipt.Message, "is a symbolic link; declare its target instead") {
-		t.Fatalf("scoped run with symlinked TMPDIR = %#v, %#v, %v; want named spawn_error", result, receipt, err)
+		t.Fatalf(
+			"scoped run with symlinked TMPDIR = %#v, %#v, %v; want named spawn_error",
+			result,
+			receipt,
+			err,
+		)
 	}
 	if _, statErr := os.Lstat(marker); !os.IsNotExist(statErr) {
 		t.Fatalf("scoped run with symlinked TMPDIR started a process: %v", statErr)
@@ -1556,7 +1582,12 @@ func TestScopedRunRejectsTempRootContainingDeclaredPath(t *testing.T) {
 		!strings.Contains(receipt.Message, wantTemporaryRoot) ||
 		!strings.Contains(receipt.Message, wantDeclaredRoot) ||
 		!strings.Contains(receipt.Message, "contains or equals") {
-		t.Fatalf("scoped run below TMPDIR = %#v, %#v, %v; want named containment spawn_error", result, receipt, err)
+		t.Fatalf(
+			"scoped run below TMPDIR = %#v, %#v, %v; want named containment spawn_error",
+			result,
+			receipt,
+			err,
+		)
 	}
 	if _, statErr := os.Lstat(marker); !os.IsNotExist(statErr) {
 		t.Fatalf("scoped run below TMPDIR started a process: %v", statErr)
@@ -1645,12 +1676,20 @@ func TestAgentWriteScopeComesFromRunner(t *testing.T) {
 	if err != nil || result != nil || receipt.RunID == "" {
 		t.Fatalf("startTask with runner write scope = %#v, %#v, %v", result, receipt, err)
 	}
-	scope, err := writescope.Resolve(root, []string{"allowed"}, append([]string{os.TempDir()}, required...))
+	scope, err := writescope.Resolve(
+		root,
+		[]string{"allowed"},
+		append([]string{os.TempDir()}, required...),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := scope.Roots(); !slices.Equal(receipt.WriteScope, want) {
-		t.Fatalf("agent receipt write_scope = %q, want runner-provided roots %q", receipt.WriteScope, want)
+		t.Fatalf(
+			"agent receipt write_scope = %q, want runner-provided roots %q",
+			receipt.WriteScope,
+			want,
+		)
 	}
 	_, waited, err := server.waitRun(context.Background(), nil, waitRunInput{RunID: receipt.RunID})
 	if err != nil || waited.Status != runstore.StatusNonzero {
@@ -2531,11 +2570,31 @@ func TestEarlyRejectionsReachMCPClientWithWorktreeRoot(t *testing.T) {
 		args    map[string]any
 		message string
 	}{
-		{"run_task", map[string]any{"project_path": ".", "task_id": "just:x", "tail_bytes": 65537}, "tail_bytes"},
-		{"run_task", map[string]any{"project_path": ".", "task_id": "just:x", "max_wait_ms": -2}, "max_wait_ms"},
-		{"start_task", map[string]any{"project_path": ".", "task_id": "just:x", "write_scope": []string{}}, "write_scope"},
-		{"run_shell_command", map[string]any{"command": "true", "write_scope": []string{}}, "write_scope"},
-		{"start_shell_command", map[string]any{"command": "true", "write_scope": []string{}}, "write_scope"},
+		{
+			"run_task",
+			map[string]any{"project_path": ".", "task_id": "just:x", "tail_bytes": 65537},
+			"tail_bytes",
+		},
+		{
+			"run_task",
+			map[string]any{"project_path": ".", "task_id": "just:x", "max_wait_ms": -2},
+			"max_wait_ms",
+		},
+		{
+			"start_task",
+			map[string]any{"project_path": ".", "task_id": "just:x", "write_scope": []string{}},
+			"write_scope",
+		},
+		{
+			"run_shell_command",
+			map[string]any{"command": "true", "write_scope": []string{}},
+			"write_scope",
+		},
+		{
+			"start_shell_command",
+			map[string]any{"command": "true", "write_scope": []string{}},
+			"write_scope",
+		},
 		{"get_run_status", map[string]any{"run_id": "missing"}, "invalid run_id"},
 		{"wait_run", map[string]any{"run_id": "missing"}, "invalid run_id"},
 		{"stop_run", map[string]any{"run_id": "missing"}, "invalid run_id"},
@@ -2562,7 +2621,13 @@ func TestEarlyRejectionsReachMCPClientWithWorktreeRoot(t *testing.T) {
 			}
 			message, ok := toolErr["message"].(string)
 			if !ok || !strings.Contains(message, tc.message) {
-				t.Errorf("%s %v error = %#v, want it to mention %q", tc.tool, tc.args, output["error"], tc.message)
+				t.Errorf(
+					"%s %v error = %#v, want it to mention %q",
+					tc.tool,
+					tc.args,
+					output["error"],
+					tc.message,
+				)
 			}
 		}
 	})
@@ -2585,6 +2650,66 @@ func TestNewRejectsSubMillisecondTaskTimeout(t *testing.T) {
 	config := Config{Shell: policy.ShellEnabled, Timeout: 500 * time.Microsecond}
 	if _, err = New(workspaceRegistry, runners, store, config); err == nil {
 		t.Fatal("sub-millisecond task timeout must be rejected")
+	}
+}
+
+func TestNewValidatesServeDurations(t *testing.T) {
+	root := t.TempDir()
+	runners, err := runnertest.NewRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspaceRegistry, err := workspace.NewRegistry(root, runners, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := runstore.NewForWorktree(root, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaults := map[string]time.Duration{
+		"Timeout":      15 * time.Minute,
+		"SyncDeadline": time.Minute,
+		"Retention":    72 * time.Hour,
+		"Grace":        2 * time.Second,
+	}
+	for _, configField := range reflect.VisibleFields(reflect.TypeFor[Config]()) {
+		if configField.Type != reflect.TypeFor[time.Duration]() {
+			continue
+		}
+		field := configField.Name
+		for _, value := range []time.Duration{-time.Second, 0, 3 * time.Second} {
+			t.Run(field+"/"+value.String(), func(t *testing.T) {
+				config := Config{Shell: policy.ShellEnabled}
+				reflect.ValueOf(&config).Elem().FieldByName(field).SetInt(int64(value))
+				server, err := New(workspaceRegistry, runners, store, config)
+				if value < 0 {
+					want := fmt.Sprintf("Config.%s must not be negative, got %s", field, value)
+					if field == "Timeout" {
+						want = "task timeout must not be negative"
+					}
+					if err == nil || err.Error() != want {
+						t.Fatalf("negative %s: error = %v, want %s", field, err, want)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := time.Duration(reflect.ValueOf(server.config).FieldByName(field).Int())
+				want := value
+				if value == 0 {
+					var ok bool
+					want, ok = defaults[field]
+					if !ok {
+						t.Fatalf("default for Config.%s is not covered", field)
+					}
+				}
+				if got != want {
+					t.Fatalf("%s = %s, want %s", field, got, want)
+				}
+			})
+		}
 	}
 }
 
@@ -2674,7 +2799,12 @@ func TestNewRejectsRunStoreFromAnotherRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := New(workspaceRegistry, runners, store, Config{Shell: policy.ShellEnabled}); err == nil ||
+	if _, err := New(
+		workspaceRegistry,
+		runners,
+		store,
+		Config{Shell: policy.ShellEnabled},
+	); err == nil ||
 		!strings.Contains(err.Error(), "does not match run store root") {
 		t.Fatalf("New error = %v, want root mismatch", err)
 	}
@@ -2694,7 +2824,12 @@ func TestNewRejectsRunStoreFromAnotherWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := New(workspaceRegistry, runners, store, Config{Shell: policy.ShellEnabled}); err == nil ||
+	if _, err := New(
+		workspaceRegistry,
+		runners,
+		store,
+		Config{Shell: policy.ShellEnabled},
+	); err == nil ||
 		!strings.Contains(err.Error(), "does not match run store worktree root") {
 		t.Fatalf("New error = %v, want worktree-root mismatch", err)
 	}
