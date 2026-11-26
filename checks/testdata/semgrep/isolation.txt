@@ -299,6 +299,12 @@ x.C:\Users\example
 /Volumes/Example`Disk/Users/example/x
 # ruleid: no-internal-document-reference
 /Volumes/Example"Disk/Users/example/x
+# ruleid: no-internal-document-reference
+/Volumes/Backup, "Inc/Users/example/x
+# ruleid: no-internal-document-reference
+/Volumes/Backup", Inc/Users/example/x
+# ruleid: no-internal-document-reference
+/Volumes/Backup" "Inc/Users/example/x
 # ok: no-internal-document-reference
 x/mnt/c/Users/example
 # ok: no-internal-document-reference
