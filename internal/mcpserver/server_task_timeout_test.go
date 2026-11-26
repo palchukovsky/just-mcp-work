@@ -187,7 +187,7 @@ func TestTaskTimeoutRunPhase(t *testing.T) {
 						})
 						finished <- taskTimeoutResponse{result: result, err: err}
 					}()
-					receipt := waitForTaskTimeoutStart(ctx, t, marker, finished)
+					receipt := waitForTaskTimeoutStart(ctx, t, tool, marker, finished)
 					if !tc.sync {
 						receipt = callToolOutput(t, session, "wait_run", map[string]any{
 							"run_id":      taskTimeoutRunID(t, receipt),
@@ -215,6 +215,7 @@ type taskTimeoutResponse struct {
 func waitForTaskTimeoutStart(
 	ctx context.Context,
 	t *testing.T,
+	tool string,
 	marker string,
 	finished <-chan taskTimeoutResponse,
 ) map[string]any {
@@ -231,15 +232,17 @@ func waitForTaskTimeoutStart(
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)
 		}
-		if started && receipt != nil {
-			return receipt
+		if receipt != nil {
+			if started {
+				return receipt
+			}
+			if receipt["status"] != string(runstore.StatusRunning) {
+				t.Fatalf("launch finished before its start marker: %#v", receipt)
+			}
 		}
 		select {
 		case response := <-finished:
-			receipt = requireToolOutput(t, "launch", response.result, response.err)
-			if !started && receipt["status"] != string(runstore.StatusRunning) {
-				t.Fatalf("launch finished before its start marker: %#v", receipt)
-			}
+			receipt = requireToolOutput(t, tool, response.result, response.err)
 			finished = nil
 		case <-ticker.C:
 		case <-ctx.Done():
