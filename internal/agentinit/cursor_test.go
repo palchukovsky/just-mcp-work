@@ -731,6 +731,8 @@ func TestCursorPermissionsMalformedRefusesBeforeWrites(t *testing.T) {
 		`{"permissions":{"allow":{}}}`,
 		`{"permissions":{"allow":[1]}}`,
 		`{"permissions":{"allow":[null]}}`,
+		`{"permissions":{"deny":42}}`,
+		`{"permissions":{"deny":"x"}}`,
 	} {
 		for _, write := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/write=%t", before, write), func(t *testing.T) {
@@ -745,6 +747,10 @@ func TestCursorPermissionsMalformedRefusesBeforeWrites(t *testing.T) {
 				}
 				if before == `{"permissions":1}` && !strings.Contains(err.Error(), "is not an object") {
 					t.Fatalf("malformed Cursor permissions shape was not named: %v", err)
+				}
+				if strings.Contains(before, `"deny"`) &&
+					!strings.Contains(err.Error(), "permissions.deny") {
+					t.Fatalf("malformed Cursor deny shape was not named: %v", err)
 				}
 				if string(cursorPermissionsContent(t, root)) != before {
 					t.Fatal("malformed Cursor permissions were changed")
@@ -770,7 +776,8 @@ func TestCursorPermissionsMalformedRefusesBeforeWrites(t *testing.T) {
 func TestCursorPermissionsNullAndUnmanagedRestrictions(t *testing.T) {
 	for _, before := range []string{
 		`{"permissions":null}`,
-		`{"permissions":{"allow":null,"deny":42,"ask":{"owner":true}}}`,
+		`{"permissions":{"allow":null,"deny":null,"ask":{"owner":true}}}`,
+		`{"permissions":{"allow":null,"deny":[42,{"owner":true},null,"user"],"ask":{"owner":true}}}`,
 	} {
 		t.Run(before, func(t *testing.T) {
 			root := t.TempDir()
@@ -780,6 +787,29 @@ func TestCursorPermissionsNullAndUnmanagedRestrictions(t *testing.T) {
 			}
 			if _, err := VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
 				t.Fatalf("Cursor verification read unmanaged permission values: %v", err)
+			}
+			var document struct {
+				Permissions map[string]json.RawMessage `json:"permissions"`
+			}
+			if err := json.Unmarshal(cursorPermissionsContent(t, root), &document); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(before, `"ask"`) &&
+				string(document.Permissions["ask"]) != `{"owner":true}` {
+				t.Fatal("Cursor init changed unmanaged ask")
+			}
+			if strings.Contains(before, `"deny":[`) &&
+				string(document.Permissions["deny"]) != `[42,{"owner":true},null,"user"]` {
+				t.Fatal("Cursor init changed user deny entries")
+			}
+			document.Permissions["deny"] = json.RawMessage(`42`)
+			content, err := json.Marshal(document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeCursorPermissions(t, root, content)
+			if _, err = VerifyManagedSurfaces(root, policy.ShellEnabled); err != nil {
+				t.Fatalf("Cursor verification read unmanaged deny shape: %v", err)
 			}
 		})
 	}
