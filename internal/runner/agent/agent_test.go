@@ -317,12 +317,6 @@ func TestBuildCommandUsesExactArgv(t *testing.T) {
 		want []string
 	}{
 		{
-			"codex subcommand-shaped prompt",
-			"agent:codex",
-			[]string{"resume"},
-			[]string{"codex", "exec", "--", "resume"},
-		},
-		{
 			"codex prompt",
 			"agent:codex",
 			[]string{"fix the test"},
@@ -611,6 +605,25 @@ func TestTaskSpecsRejectUnconstrainedParameter(t *testing.T) {
 	}
 }
 
+func TestTaskSpecsEnforceCombinedParameterConstraints(t *testing.T) {
+	specs := taskSpecs("", "", "", "", "")
+	empty := ""
+	param := taskParam{
+		Param:           runner.Param{Name: "bounded", Kind: runner.ParamSingular, Default: &empty},
+		argv:            []string{"--bounded", "<bounded>"},
+		allowedValues:   []string{"allowed-value"},
+		namePunctuation: "-",
+	}
+	specs[0].Command.params = append(specs[0].Command.params, param)
+	if err := validateTaskSpecs(specs); err != nil {
+		t.Fatalf("validateTaskSpecs: %v", err)
+	}
+	want := `task "agent:codex" parameter "bounded" must be one of allowed-value`
+	if err := param.validateValue("agent:codex", "other-value"); err == nil || err.Error() != want {
+		t.Fatalf("validateValue = %v, want %s", err, want)
+	}
+}
+
 func TestAgentPromptSafetyMatrix(t *testing.T) {
 	useAgentLookupFixtures(t, "codex", "claude", "grok", "agy", "cursor-agent")
 	specs := taskSpecs("", "", "", "", "")
@@ -623,26 +636,38 @@ func TestAgentPromptSafetyMatrix(t *testing.T) {
 		argv   []string
 	}{
 		"codex": {
-			"after --, CLI stops subcommand parsing (source-derived)", "resume",
+			"after --, CLI stops subcommand parsing (source-derived)",
+			"resume",
 			[]string{"codex", "exec", "--", "resume"},
 		},
 		"claude": {
-			"after --, CLI stops subcommand parsing with model allowlist (source-derived)", "update",
+			"-p skips subcommand registration (source-derived); " +
+				"cc:// and cc+unix:// triggers excluded by the model allowlist",
+			"update",
 			[]string{"claude", "-p", "--", "update"},
 		},
 		"cursor": {
-			"after --, plus single-word refusal in TestCursorRejectsSingleWordPrompts", "update now",
+			"after --, plus single-word refusal in TestCursorRejectsSingleWordPrompts",
+			"update now",
 			[]string{
-				"cursor-agent", "--print", "--output-format", "text", "--trust", "--force",
-				"--", "update now",
+				"cursor-agent",
+				"--print",
+				"--output-format",
+				"text",
+				"--trust",
+				"--force",
+				"--",
+				"update now",
 			},
 		},
 		"grok": {
-			"bound --flag=", "--help",
+			"bound --flag=",
+			"--help",
 			[]string{"grok", "--output-format", "plain", "--single=--help"},
 		},
 		"antigravity": {
-			"bound --flag=", "--help",
+			"bound --flag=",
+			"--help",
 			[]string{"agy", "--output-format", "text", "--print=--help"},
 		},
 	}

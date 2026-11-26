@@ -496,7 +496,6 @@ func (param taskParam) validateValue(taskID, value string) error {
 				param.namePunctuation,
 			)
 		}
-		return nil
 	}
 	if value != strings.TrimSpace(value) {
 		return fmt.Errorf(
