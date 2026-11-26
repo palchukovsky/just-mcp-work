@@ -52,6 +52,8 @@ The others match at any depth on purpose: `**/*_test.go`, `**/vendor/**`,
 - `isolation.yml` - no `/Users/<name>`, `/home/<name>`, `/var/home/<name>`,
   `/System/Volumes/Data/Users/<name>`, `/mnt/<drive>/Users/<name>`,
   `/usr/home/<name>`, `/export/home/<name>`, `/Volumes/<volume>/Users/<name>`
+  (volume ends at `/`, a line break, or a comma between quotes with optional
+  whitespace)
   or Windows `<drive>:\Users\<name>` roots, bare or with subpaths.
   The WSL drive is one letter; a volume is one segment and may contain spaces.
   Matching is case-insensitive; Windows

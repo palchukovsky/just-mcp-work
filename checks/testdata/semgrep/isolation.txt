@@ -212,6 +212,14 @@ web/users/profile.go
 # ok: no-internal-document-reference
 paths = ["/Volumes/Backup", "web/users/profile.go"]
 # ok: no-internal-document-reference
+paths = ['/Volumes/Backup', 'web/users/profile.go']
+# ok: no-internal-document-reference
+paths = [`/Volumes/Backup`, `web/users/profile.go`]
+# ok: no-internal-document-reference
+paths = ["/Volumes/Backup","web/users/x"]
+# ok: no-internal-document-reference
+paths = ["/Volumes/Backup" 	, 	"web/users/profile.go"]
+# ok: no-internal-document-reference
 https://api.github.com/users/octocat
 # ok: no-internal-document-reference
 ./home/x
@@ -283,6 +291,14 @@ x.C:\Users\example
 /Volumes/Macintosh HD/Users/example
 # ruleid: no-internal-document-reference
 /Volumes/Macintosh HD/Users/example/x
+# ruleid: no-internal-document-reference
+/Volumes/John's SSD/Users/example/x
+# ruleid: no-internal-document-reference
+/Volumes/Backup, Inc/Users/example/x
+# ruleid: no-internal-document-reference
+/Volumes/Example`Disk/Users/example/x
+# ruleid: no-internal-document-reference
+/Volumes/Example"Disk/Users/example/x
 # ok: no-internal-document-reference
 x/mnt/c/Users/example
 # ok: no-internal-document-reference

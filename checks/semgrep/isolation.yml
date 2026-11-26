@@ -9,7 +9,7 @@ rules:
     languages: [generic]
     patterns:
       - pattern-regex: >-
-          (?i)(?:(?<![\p{L}\p{N}._])/(?:Users|home|var/home|System/Volumes/Data/Users|mnt/[A-Z]/Users|usr/home|export/home|Volumes/[^/"'`,\r\n]+/Users)/|(?<![A-Za-z0-9])[A-Z]:[/\\]+Users[/\\]+)(?:[A-Za-z0-9._-]|[^\x00-\x7F])+
+          (?i)(?:(?<![\p{L}\p{N}._])/(?:Users|home|var/home|System/Volumes/Data/Users|mnt/[A-Z]/Users|usr/home|export/home|Volumes/(?:(?!["'`]\s*,\s*["'`])[^/\r\n])+/Users)/|(?<![A-Za-z0-9])[A-Z]:[/\\]+Users[/\\]+)(?:[A-Za-z0-9._-]|[^\x00-\x7F])+
       # Exact synthetic literals are documented in checks/README.md.
       # Use [/] and [\\]: this gate scans this file, so literal home paths would match themselves.
       - pattern-not-regex: >-
