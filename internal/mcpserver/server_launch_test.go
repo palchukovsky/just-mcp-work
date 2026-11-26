@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -1554,6 +1555,197 @@ func (ctx launchAdmissionContext) Done() <-chan struct{} {
 	return nil
 }
 
+type admissionCheckContext struct {
+	context.Context
+	checked chan struct{}
+	reads   atomic.Int32
+}
+
+func (ctx *admissionCheckContext) Err() error {
+	err := ctx.Context.Err()
+	// Without write_scope, startRun reads Err at entry and immediately before
+	// WithLaunchGate. Signal after the second read has captured its result.
+	if ctx.reads.Add(1) == 2 && err == nil {
+		close(ctx.checked)
+	}
+	//nolint:wrapcheck // Preserve the context result captured before signalling the test.
+	return err
+}
+
+//nolint:gocyclo // Keep admission ordering, process absence and ledger assertions in one scenario.
+func TestStartRunRequestCancelledBeforeAdmissionDoesNotSpawn(t *testing.T) {
+	server := newTaskTimeoutTestServer(t)
+	watchdog, stopWatchdog := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stopWatchdog()
+
+	requestCtx, cancelRequest := context.WithCancelCause(t.Context())
+	defer cancelRequest(nil)
+	launchCtx, cancelLaunch := context.WithCancelCause(requestCtx)
+	defer cancelLaunch(nil)
+
+	handle, err := server.store.Begin(runstore.Meta{
+		ProjectPath: ".",
+		TaskID:      "shell:command",
+		Runner:      "shell",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID := handle.Meta.RunID
+	if reserveErr := server.manager.Reserve(runID, cancelLaunch); reserveErr != nil {
+		t.Fatal(reserveErr)
+	}
+	defer server.manager.Release(runID)
+
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// #nosec G204,G702 -- re-execute the existing fixed test helper.
+	cmd := exec.CommandContext(
+		context.Background(),
+		executable,
+		"-test.run=^TestMCPServerHelperProcess$",
+	)
+	cmd.Dir = handle.WorktreeRoot()
+	cmd.Env = append(os.Environ(), "JMW_TEST_HELPER_PROCESS=sleep")
+
+	// CancelLaunch invokes this unrelated reservation's callback while holding
+	// manager.mu. It holds admission closed without cancelling the target run.
+	const blockerID = "admission-blocker"
+	lockHeld := make(chan struct{})
+	unlock := make(chan struct{})
+	release := sync.OnceFunc(func() { close(unlock) })
+
+	if reserveErr := server.manager.Reserve(blockerID, func(error) {
+		close(lockHeld)
+		<-unlock
+	}); reserveErr != nil {
+		t.Fatal(reserveErr)
+	}
+	defer server.manager.Release(blockerID)
+	// Release the mutex before either deferred reservation release.
+	defer release()
+
+	lockResult := make(chan error, 1)
+	go func() {
+		_, found, cancelErr := server.manager.CancelLaunch(
+			blockerID,
+			errors.New("hold admission closed"),
+		)
+		if cancelErr == nil && !found {
+			cancelErr = errors.New("admission blocker reservation disappeared")
+		}
+		lockResult <- cancelErr
+	}()
+
+	select {
+	case <-lockHeld:
+	case <-watchdog.Done():
+		t.Fatal("manager mutex was not acquired:", watchdog.Err())
+	}
+
+	checked := make(chan struct{})
+	gateCtx := &admissionCheckContext{
+		Context: launchCtx,
+		checked: checked,
+	}
+	type launchResult struct {
+		run     *executor.Run
+		receipt runTaskOutput
+	}
+	started := make(chan launchResult, 1)
+	go func() {
+		run, _, receipt := server.startRun(
+			gateCtx,
+			handle,
+			cmd,
+			executor.Config{
+				TimeoutUnlimited: true,
+				Grace:            time.Millisecond,
+			},
+			nil,
+			nil,
+			nil,
+		)
+		started <- launchResult{run: run, receipt: receipt}
+	}()
+
+	select {
+	case <-checked:
+	case result := <-started:
+		t.Fatalf("launch returned before its final check: %#v", result.receipt)
+	case <-watchdog.Done():
+		t.Fatal("launch did not reach its final context check:", watchdog.Err())
+	}
+
+	// The final underlying Err read observed nil. Admission is still locked.
+	// Cancel the actual parent request, not the manager reservation.
+	requestCause := errors.New("client cancelled before admission")
+	cancelRequest(requestCause)
+	if !errors.Is(launchCtx.Err(), context.Canceled) {
+		t.Fatal("request cancellation did not reach the launch context")
+	}
+	release()
+
+	select {
+	case lockErr := <-lockResult:
+		if lockErr != nil {
+			t.Fatal("release admission blocker:", lockErr)
+		}
+	case <-watchdog.Done():
+		t.Fatal("admission blocker did not return:", watchdog.Err())
+	}
+
+	var result launchResult
+	select {
+	case result = <-started:
+	case <-watchdog.Done():
+		t.Fatal("launch did not resolve:", watchdog.Err())
+	}
+
+	if result.run != nil {
+		defer func() {
+			if stopErr := result.run.Stop(); stopErr != nil {
+				t.Errorf("stop unexpectedly started process: %v", stopErr)
+			}
+		}()
+	}
+
+	if _, live := server.manager.Get(runID); live {
+		t.Error("request cancelled before admission registered a live run")
+	}
+	if cmd.Process != nil {
+		t.Errorf(
+			"request cancelled before admission spawned PID %d",
+			cmd.Process.Pid,
+		)
+	}
+	if result.run != nil {
+		t.Error("request cancelled before admission returned an executor run")
+	}
+	if result.receipt.Status != runstore.StatusCancelled {
+		t.Errorf(
+			"receipt status = %q, want %q",
+			result.receipt.Status,
+			runstore.StatusCancelled,
+		)
+	}
+
+	assertCancelledLaunchLedger(t, server, result.receipt)
+	meta, err := server.store.Get(runID)
+	if err != nil {
+		t.Fatal("read launch ledger:", err)
+	}
+	if meta.PID != 0 {
+		t.Errorf("ledger PID = %d, want 0", meta.PID)
+	}
+	wantError := "start process: " + requestCause.Error()
+	if !strings.Contains(result.receipt.Message, wantError) {
+		t.Errorf("receipt message = %q, want %q", result.receipt.Message, wantError)
+	}
+}
+
 func TestLaunchCancelledDuringSpawn(t *testing.T) {
 	for _, failSpawn := range []bool{false, true} {
 		t.Run(fmt.Sprintf("spawn-error=%t", failSpawn), func(t *testing.T) {
@@ -1592,7 +1784,7 @@ func TestLaunchCancelledDuringSpawn(t *testing.T) {
 			}
 			var run *executor.Run
 			var startErr, manageErr error
-			if err := server.manager.WithLaunchGate(handle.Meta.RunID, func() {
+			if err := server.manager.WithLaunchGate(t.Context(), handle.Meta.RunID, func() {
 				run, startErr, manageErr = server.startManagedRun(
 					handle,
 					cmd,

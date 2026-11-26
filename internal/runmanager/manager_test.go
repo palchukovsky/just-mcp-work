@@ -204,7 +204,11 @@ func TestManagerRejectsNilLaunchCancellationCause(t *testing.T) {
 		t.Fatalf("nil cause cancelled the launch: %v", context.Cause(ctx))
 	}
 	called := false
-	if err := manager.WithLaunchGate("launch", func() { called = true }); err != nil || !called {
+	if err := manager.WithLaunchGate(
+		t.Context(),
+		"launch",
+		func() { called = true },
+	); err != nil || !called {
 		t.Fatalf("gate after refused cancellation = %v, called = %t", err, called)
 	}
 	if err := manager.Reserve("excess", cancel); err == nil {
@@ -247,7 +251,7 @@ func TestManagerCancelledLaunchGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	called := false
-	err := manager.WithLaunchGate("launch", func() { called = true })
+	err := manager.WithLaunchGate(t.Context(), "launch", func() { called = true })
 	if !errors.Is(err, cause) || called || !errors.Is(context.Cause(ctx), cause) {
 		t.Fatalf("cancelled gate = %v, called = %t, want supplied cause without spawn", err, called)
 	}
@@ -339,11 +343,36 @@ func TestManagerShutdownCancelsAndWaitsForLaunch(t *testing.T) {
 	}
 }
 
+func TestManagerLaunchGateRefusesCancelledContext(t *testing.T) {
+	manager := New(nil, 1)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	if err := manager.Reserve("launch", cancel); err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Release("launch")
+	cause := errors.New("request cancelled before admission")
+	cancel(cause)
+
+	called := false
+	err := manager.WithLaunchGate(ctx, "launch", func() { called = true })
+	if !errors.Is(err, cause) || called {
+		t.Errorf(
+			"cancelled context gate = %v, called = %t, want supplied cause without start",
+			err,
+			called,
+		)
+	}
+	if err := manager.Reserve("excess", cancel); err == nil {
+		t.Error("refused gate released the reservation")
+	}
+}
+
 func TestManagerLaunchGateRefusesAfterShutdown(t *testing.T) {
 	manager := New(nil, 0)
 	shutdown(t, manager)
 	called := false
-	err := manager.WithLaunchGate("launch", func() { called = true })
+	err := manager.WithLaunchGate(t.Context(), "launch", func() { called = true })
 	if !errors.Is(err, ErrServerShutdown) || called {
 		t.Fatalf("launch after shutdown = %v, called = %t, want refusal without start", err, called)
 	}
@@ -372,7 +401,7 @@ func TestManagerShutdownWaitsForGatedStart(t *testing.T) {
 	var run *executor.Run
 	go func() {
 		var startErr error
-		gateErr := manager.WithLaunchGate(handle.Meta.RunID, func() {
+		gateErr := manager.WithLaunchGate(t.Context(), handle.Meta.RunID, func() {
 			close(entered)
 			select {
 			case <-proceed:
@@ -466,7 +495,7 @@ func TestManagerStartRefusesWhenShutdownBeginsInsideGate(t *testing.T) {
 	var run *executor.Run
 	var runID string
 	var startErr error
-	gateErr := manager.WithLaunchGate("launch", func() {
+	gateErr := manager.WithLaunchGate(t.Context(), "launch", func() {
 		manager.Shutdown(expired)
 		run, runID = startHelper(t, store, "sleep")
 		startErr = manager.Start(run)
@@ -507,7 +536,7 @@ func TestManagerShutdownStopsLiveRunWhileLaunchGateBlocked(t *testing.T) {
 	release := make(chan struct{})
 	started := make(chan error, 1)
 	go func() {
-		started <- manager.WithLaunchGate(launchID, func() {
+		started <- manager.WithLaunchGate(t.Context(), launchID, func() {
 			close(entered)
 			<-release
 			manager.Release(launchID)

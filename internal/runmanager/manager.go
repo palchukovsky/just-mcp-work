@@ -256,10 +256,15 @@ func (m *Manager) RepairTerminals() (int, error) {
 	return repaired, repairErr
 }
 
-// WithLaunchGate refuses starts cancelled before admission or after shutdown begins.
+// WithLaunchGate refuses a start whose launch context is already cancelled, whose
+// reservation was cancelled, or that arrives after shutdown began. These checks
+// happen under the manager mutex, and a refusal does not call start. Cancellation
+// after admission does not stop the start: the process is started detached. Start
+// then refuses to register a still-live run of a cancelled reservation, and the
+// caller stops it.
 // An admitted start must hold a Reserve reservation and keep it until its run is
 // registered or has finished, so Shutdown waits for the start through that reservation.
-func (m *Manager) WithLaunchGate(runID string, start func()) error {
+func (m *Manager) WithLaunchGate(ctx context.Context, runID string, start func()) error {
 	m.mu.Lock()
 	if m.closing {
 		m.mu.Unlock()
@@ -268,6 +273,11 @@ func (m *Manager) WithLaunchGate(runID string, start func()) error {
 	if reservation, ok := m.reserved[runID]; ok && reservation.cause != nil {
 		m.mu.Unlock()
 		return reservation.cause
+	}
+	if ctx.Err() != nil {
+		m.mu.Unlock()
+		//nolint:wrapcheck // Return the launch context's original cancellation cause.
+		return context.Cause(ctx)
 	}
 	m.mu.Unlock()
 	start()
