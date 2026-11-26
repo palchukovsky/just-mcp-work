@@ -4245,6 +4245,35 @@ func TestRunnerRegistryRequiresCompleteKnownPolicyAndFailsClosedWhenAbsent(t *te
 	}
 }
 
+func TestAgentGuideRunnerModesPolicy(t *testing.T) {
+	content, err := os.ReadFile(filepath.Join("..", "..", "docs", "agent-guide.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guide := strings.ReplaceAll(string(content), "\r\n", "\n")
+	_, section, found := strings.Cut(guide, "\n## Runner modes\n")
+	if !found {
+		t.Fatal("agent guide is missing the Runner modes heading")
+	}
+	section, _, _ = strings.Cut(section, "\n## ")
+	_, example, found := strings.Cut(section, "```json\n")
+	if !found {
+		t.Fatal("agent guide Runner modes section is missing a JSON block")
+	}
+	example, _, found = strings.Cut(example, "```")
+	if !found {
+		t.Fatal("agent guide Runner modes JSON block is not closed")
+	}
+	root := t.TempDir()
+	// #nosec G703 -- root is this test's temporary directory and the filename is fixed.
+	if err = os.WriteFile(policy.Path(root), []byte(example), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err = loadAndResolveWorkspacePolicy(root); err != nil {
+		t.Fatalf("agent guide runner policy is refused by serve: %v", err)
+	}
+}
+
 // loadAndResolveWorkspacePolicy takes the two policy steps serve takes around
 // verification: it reads the policy at root, then resolves its runner selection.
 func loadAndResolveWorkspacePolicy(

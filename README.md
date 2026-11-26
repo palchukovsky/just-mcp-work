@@ -141,8 +141,9 @@ macOS, and Windows binaries; `just package` creates the release archives and
 checksums. `just build-run <arguments>` builds the command for this machine
 and runs it, for example `just build-run init --dir ~/work/my-project`.
 
-`just release patch|minor|major` verifies the project, creates and pushes the
-next tag, then GitHub Actions builds and publishes the release.
+`just release <patch|minor|major> <notes_file>` verifies the project, commits the
+release notes from an absolute path and pushes the current branch, then creates
+and pushes the next tag. GitHub Actions then builds and publishes the release.
 `just release-dry [patch|minor|major]` runs the same checks and starts a
 pipeline dry run without creating a tag; it needs authenticated GitHub CLI
 access.

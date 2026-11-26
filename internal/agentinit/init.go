@@ -2536,7 +2536,7 @@ func (file permissionFile) validate(data []byte) error {
 			file.path,
 		)
 	}
-	keys := file.keys
+	keys := slices.Concat(file.keys, file.emptyLists)
 	for _, key := range keys {
 		value, exists := permissions[key]
 		if !exists || value == nil {

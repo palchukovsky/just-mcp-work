@@ -144,9 +144,10 @@ selected. It follows `--write-mcp-config`: true replaces JMW entries in
 `permissions.allow`; false removes them. Other entries, keys and formatting
 are preserved outside that
 list. Cursor CLI requires a `deny` list, so a write creates it empty when it is
-absent; otherwise `deny` is never edited or included in the managed hash,
-including JMW deny entries: Cursor CLI gives those restrictions precedence over
-`allow`. An empty `deny` does not keep the file on cleanup.
+absent. If `deny` is present and non-null, `init` refuses it before any write
+unless it is a list; otherwise `deny` is never edited or included in the managed
+hash, including JMW deny entries: Cursor CLI gives those restrictions precedence
+over `allow`. An empty `deny` does not keep the file on cleanup.
 `.mcp.json` and `.codex/config.toml` follow `--write-mcp-config` rather than
 `--agents`: they are rewritten when it is true and stripped of their JMW
 entries when it is false, whether or not `codex` was selected. Two selected
@@ -377,7 +378,7 @@ available, or use `--shell disabled` instead to switch them off.
 Add only the choices `--keep-recorded` does not keep, using the values the
 workspace uses now:
 
-- `--agents`: otherwise it selects `claude,codex,cursor,grok,antigravity`.
+- `--agents`: otherwise it selects `claude,codex,cursor,antigravity`.
 - `--write-mcp-config`: otherwise it is true.
 - `--claude-permissions` when `claude` is selected; see
   [Keeping recorded answers](#keeping-recorded-answers).
