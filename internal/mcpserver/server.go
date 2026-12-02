@@ -104,6 +104,7 @@ type Config struct {
 
 // Server owns MCP handlers and their workspace dependencies.
 type Server struct {
+	prepared          *mcp.Server
 	resolveWriteScope func(string, []string, []string) (writescope.Scope, error)
 	workspace         *workspace.Registry
 	runners           *runner.Registry
@@ -221,6 +222,20 @@ func shutdownBudget(grace time.Duration) time.Duration {
 	return 2*grace + time.Second
 }
 
+// Prepare constructs the SDK server and its instructions before serving. It is
+// idempotent and must be called before Run to report construction as startup.
+func (s *Server) Prepare() error {
+	if s.prepared != nil {
+		return nil
+	}
+	server, err := s.newMCPServer()
+	if err != nil {
+		return err
+	}
+	s.prepared = server
+	return nil
+}
+
 // Run serves only STDIO MCP traffic. Logs are handled by the configured logger.
 func (s *Server) Run(ctx context.Context) error {
 	s.updates.Start(ctx)
@@ -240,24 +255,32 @@ func (s *Server) Run(ctx context.Context) error {
 			}()
 		})
 	}
-	stop := context.AfterFunc(ctx, begin)
-	defer stop()
 	defer func() {
 		begin()
 		<-done
 	}()
-	server, err := s.newMCPServer()
-	if err != nil {
+	if err := s.Prepare(); err != nil {
 		return err
 	}
+	return runStdio(ctx, s.prepared, s.config.Logger, begin)
+}
+
+func runStdio(
+	ctx context.Context,
+	server *mcp.Server,
+	logger *slog.Logger,
+	begin func(),
+) error {
+	stop := context.AfterFunc(ctx, begin)
+	defer stop()
 	var stdinEOF atomic.Bool
 	transport := &mcp.IOTransport{
 		Reader: shutdownReader{ReadCloser: os.Stdin, begin: begin, eof: &stdinEOF},
 		Writer: nopCloserWriter{Writer: os.Stdout},
 	}
-	if err = server.Run(ctx, transport); err != nil {
+	if err := server.Run(ctx, transport); err != nil {
 		if isClientCloseError(stdinEOF.Load(), err) {
-			s.config.Logger.Info("session ended after the client closed its input", "error", err)
+			logger.Info("session ended after the client closed its input", "error", err)
 			return nil
 		}
 		return fmt.Errorf("run MCP transport: %w", err)

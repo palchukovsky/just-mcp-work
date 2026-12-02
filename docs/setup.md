@@ -158,10 +158,34 @@ generated configuration changed since it was written.
 ## What `init` manages
 
 Each invocation is authoritative inside the workspace scope resolved from
-`--dir`, for the surfaces it manages. When the resolved scope is above `--dir`,
-such as when an ancestor `.mcp.json` anchors it, `init` and `init --dry-run`
+`--dir`, for the surfaces it manages. Inside a linked Git worktree, `init`
+first normalises `--dir` to the worktree root, so a policy in a worktree
+subdirectory is not found by `init --dir <worktree>/sub`. The scope is the
+nearest directory, from that start upward, that holds a regular
+`.just-mcp-work.json`; `serve` finds its
+policy the same way from its served root, and `.mcp.json` plays no part. Inside
+a linked Git worktree the search runs up to the worktree root, then continues
+from the main checkout upward, so a policy kept beside the main checkout serves
+all of its worktrees. The first match wins, and a `.just-mcp-work.json` that is
+a symlink or a directory stops the search with an error. When no policy is
+found, `init` creates one at the main checkout of a linked worktree, and
+otherwise at `--dir`. A linked worktree of a bare repository has no main
+checkout, so `init` there needs `--new-scope`. Pass `--new-scope` to create a
+policy at `--dir` (at the worktree root when `--dir` is inside a linked
+worktree) instead of using the one the search found; `init` then names the
+policy the new one shadows. `--new-scope` still searches past the new location
+to name that policy, so a broken spot there - a `.just-mcp-work.json` that is a
+symlink or a directory, or a main checkout whose Git configuration `init`
+refuses - stops it with that error; repair that spot and run it again.
+When the resolved scope is outside `--dir`, `init` and `init --dry-run`
 report the workspace root and every file they write or would write outside
 `--dir` on stderr.
+A client registration without `--root`, such as one user-level entry
+`just-mcp-work serve`, serves the directory the session starts in (the linked
+worktree root inside a worktree) and finds the policy by the search above.
+That lets one policy beside the main checkout serve all its worktrees.
+Entries written by `init` pin `serve --root <scope>` and serve that scope.
+
 It adds the canonical instruction block
 for the selected agents - Claude Code, Codex, Cursor, Grok, Antigravity CLI,
 Copilot, and Windsurf -
@@ -196,10 +220,7 @@ its absolute path; without a verified guide, they contain the full reference.
 A file left holding nothing but JMW state is removed, which can happen to
 `.mcp.json`, `.codex/config.toml`, `.grok/config.toml`,
 `.agents/mcp_config.json`, `.cursor/mcp.json`, `.cursor/cli.json`, and
-`.claude/settings.json`, except
-that a
-JMW-only `.mcp.json` scope anchor is kept as an empty object whenever deleting
-it would change the scope of an identical repeated `init`. For the Codex, Grok,
+`.claude/settings.json`. For the Codex, Grok,
 Antigravity, Cursor, and Claude configs, a safe in-workspace file symlink is retained
 with its target as an empty configuration instead of deleting the target.
 Instruction files
@@ -230,7 +251,7 @@ runtime catalog. `init` asks about every declared runner; Go, just, Make,
 CMake, Docker, and the agent runner default to `safe`. Pass the
 repeatable `init --runner-mode <name>=<mode>` option to answer selected runner
 questions non-interactively. `init` writes the complete canonical selection to
-`.just-mcp-work.json` in the workspace scope root, next to `.mcp.json`. The
+`.just-mcp-work.json` in the workspace scope root. The
 questions name each runner after its tool - Golang, just, GNU Make, CMake,
 Docker, and AI agent for `go`, `just`, `make`, `cmake`, `docker`, and `agent` -
 and say what it runs; `--runner-mode` and the policy file use the short names.
@@ -417,3 +438,23 @@ workspace uses now:
 
 Apart from the shell choice above, do not repeat flags that answer recorded
 questions; see [Keeping recorded answers](#keeping-recorded-answers).
+
+## When `serve` cannot start
+
+Every refusal named above - no policy, an unreadable policy, a policy without
+`shell`, changed managed surfaces, an invalid runner selection, a failure to set
+up discovery, the run store or the server - leaves `serve` running in refusal
+mode instead of exiting. It answers the MCP handshake with instructions that
+carry the reason, the served root, the directories searched for
+`.just-mcp-work.json`, the policy found, if any, and the command that fixes it.
+Its only tool is `startup_status`, which returns the same facts and the version;
+no task, shell or run tool is offered and nothing executes. After the fix,
+restart the MCP session. `serve` still writes the refusal to
+`.just-mcp-work/log/startup-error.json`. A command-line usage error, such as
+the retired `serve --runner-mode`, exits as before.
+
+`just-mcp-work doctor [--dir <path>]` prints the same search trace for an
+implicit start in `--dir` (the current directory by default; `JMW_ROOT` is
+ignored) and ends with a verdict. Exit status 0 means `pre-start checks
+passed`; 1 means `refused`, with the refusal above. It does not create the run
+store or construct the server, and says so.

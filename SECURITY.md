@@ -20,8 +20,8 @@ the launched agent then does.
 
 Every runner must register a permission declaration before it can enter the
 runtime catalog. `init` asks for a mode from each declaration and writes the
-complete selection to `.just-mcp-work.json` in the workspace scope root, next
-to `.mcp.json`. Managed MCP and Codex server arguments are `serve --root <dir>`
+complete selection to `.just-mcp-work.json` in the workspace scope root.
+Managed MCP and Codex server arguments are `serve --root <dir>`
 and carry no runner selection. A repeatable `init --runner-mode <name>=<mode>`
 option answers selected questions non-interactively. `serve --runner-mode` is
 retired and tells the operator to run `init`.
@@ -41,10 +41,16 @@ complete policy authoritative.
 
 The policy is fail-closed. A policy that omits a registered runner is rejected
 at startup and names the missing runners; a truncated or hand-edited policy
-cannot inherit a default. An absent `.just-mcp-work.json`, or one without its
-required `shell` member, makes `serve` refuse to start. Both refusals name the
-file and tell the operator to run `just-mcp-work init`. Deleting the policy
-therefore cannot widen the task surface.
+cannot inherit a default. `serve` uses the nearest regular
+`.just-mcp-work.json`, searching upward from its served root and, in a linked
+Git worktree, then upward from the main checkout. The first policy found
+applies, and a malformed or unreadable one is a refusal; the search never
+continues past it. A policy without its required `shell` member is refused the
+same way. Deleting a nested policy lets the search reach the next enclosing
+policy, which then applies. With no policy found, `serve` enters refusal mode:
+its only tool, `startup_status`, reports the reason and the fix, and no task or
+shell tool exists. A policy nested in a repository therefore overrides an
+enclosing workspace policy for sessions served inside that repository.
 
 When a runner binary is missing, the runner omits the tasks that need it and
 reports a warning naming the binary. Attempts to run those tasks are refused

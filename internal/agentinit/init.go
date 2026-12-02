@@ -22,7 +22,6 @@ import (
 	"github.com/palchukovsky/just-mcp-work/internal/aiprofile"
 	"github.com/palchukovsky/just-mcp-work/internal/policy"
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
-	"github.com/palchukovsky/just-mcp-work/internal/workspace"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -395,7 +394,8 @@ func InstructionsDirectory(
 			strings.HasPrefix(relative, ".."+string(filepath.Separator)) ||
 			filepath.IsAbs(relative) {
 			return "", fmt.Errorf(
-				"project instruction directory %s is outside workspace scope %s",
+				"project instruction directory %s is outside workspace scope %s; "+
+					"use --instructions-target workspace or --new-scope",
 				project,
 				scope,
 			)
@@ -491,7 +491,9 @@ func claudeToolRules(tools ...string) []string {
 //
 //nolint:govet // Field order follows the documented option grouping.
 type Options struct {
-	Dir      string
+	Dir string
+	// NewScope creates or updates the policy at the implicit root of Dir.
+	NewScope bool
 	Agents   []string
 	BetaTest bool
 	// PointerInstructions writes the managed instruction block as a pointer to the
@@ -545,19 +547,10 @@ type Result struct {
 	Diffs []string
 	Notes []string
 	// OutsideDir lists resolved destinations of changes outside the requested directory
-	// only when ScopeAboveDir is set.
+	// when the resolved scope lies outside it (ScopeAboveDir is set).
 	OutsideDir []string
-	// ScopeAboveDir reports whether the canonical scope is above the requested directory.
+	// ScopeAboveDir reports whether the canonical scope is outside the requested directory.
 	ScopeAboveDir bool
-}
-
-// ResolveScope returns the workspace boundary that Apply uses for dir.
-func ResolveScope(dir string) (string, error) {
-	paths, _, err := resolveScope(dir, false)
-	if err != nil {
-		return "", err
-	}
-	return paths.scope, nil
 }
 
 type plannedEdit struct {
@@ -586,7 +579,7 @@ func Apply(options Options) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	paths, preserveMCPAnchor, err := resolveScope(options.Dir, true)
+	paths, err := resolveScope(options.Dir, options.NewScope)
 	if err != nil {
 		return Result{}, err
 	}
@@ -625,7 +618,6 @@ func Apply(options Options) (Result, error) {
 	edits := append([]plannedEdit(nil), agentEdits...)
 	workspaceEdits, workspaceSurfaces, err := planWorkspaceConfiguration(
 		scope,
-		preserveMCPAnchor,
 		selected,
 		options,
 		recorded,
@@ -668,7 +660,8 @@ func Apply(options Options) (Result, error) {
 	}
 	result := resultForEdits(edits)
 	result.Scope = scope
-	result.Notes = notes
+	result.Notes = paths.notes
+	result.Notes = append(result.Notes, notes...)
 	recordOutsideDir(&result, paths.canonicalDir, paths.canonicalScope, edits)
 	return result, applyErr
 }
@@ -822,7 +815,6 @@ func PlansShellPermission(
 
 func planWorkspaceConfiguration(
 	scope string,
-	preserveMCPAnchor bool,
 	selected map[string]struct{},
 	options Options,
 	recorded managedManifest,
@@ -830,7 +822,7 @@ func planWorkspaceConfiguration(
 ) ([]plannedEdit, []manifestSurface, error) {
 	edits := make([]plannedEdit, 0, 4)
 	surfaces := make([]manifestSurface, 0, 4)
-	mcpEdit, mcpSurface, err := planMCPConfig(scope, preserveMCPAnchor, options)
+	mcpEdit, mcpSurface, err := planMCPConfig(scope, options)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1123,7 +1115,6 @@ func planAgentGuide(scope string, shell policy.Shell) (*plannedEdit, manifestSur
 
 func planMCPConfig(
 	scope string,
-	preserveAnchor bool,
 	options Options,
 ) (*plannedEdit, *manifestSurface, error) {
 	path, collisionPath, err := findMCPConfig(scope)
@@ -1154,16 +1145,6 @@ func planMCPConfig(
 	after, remove, err := removeMCPConfig(before)
 	if err != nil {
 		return nil, nil, err
-	}
-	if remove && !preserveAnchor {
-		preserveAnchor, err = hasHigherMCPConfig(scope)
-		if err != nil {
-			return nil, nil, err
-		}
-	}
-	if remove && preserveAnchor {
-		after = []byte("{}" + documentLineBreak(before))
-		remove = false
 	}
 	edit := newEdit(mcpConfig, path, before, after, 0o644, beforeExists, remove)
 	edit.collisionPath = collisionPath
@@ -1320,50 +1301,6 @@ func readOptionalFile(path string) ([]byte, bool, error) {
 	return nil, false, fmt.Errorf("read %s: %w", path, err)
 }
 
-type scopePaths struct {
-	scope          string
-	canonicalDir   string
-	canonicalScope string
-}
-
-func resolveScope(dir string, canonicalize bool) (scopePaths, bool, error) {
-	dir, err := filepath.Abs(dir)
-	if err != nil {
-		return scopePaths{}, false, fmt.Errorf("resolve workspace directory: %w", err)
-	}
-	worktreeRoot, linked, err := workspace.ActiveWorktreeRoot(dir)
-	if err != nil {
-		return scopePaths{}, false, fmt.Errorf("resolve agent configuration worktree: %w", err)
-	}
-	var paths scopePaths
-	if linked || canonicalize {
-		paths.canonicalDir, err = resolveWorkspaceScope(dir)
-		if err != nil {
-			if linked {
-				return scopePaths{}, false, err
-			}
-			return scopePaths{}, false, fmt.Errorf("resolve canonical --dir %s: %w", dir, err)
-		}
-	}
-	start := dir
-	if linked {
-		start = paths.canonicalDir
-	}
-	scope, preserveMCPAnchor, err := findScopeRoot(dir, start, worktreeRoot)
-	if err != nil {
-		return scopePaths{}, false, err
-	}
-	paths.scope = scope
-	paths.canonicalScope = paths.canonicalDir
-	if canonicalize && scope != dir && scope != paths.canonicalDir {
-		paths.canonicalScope, err = resolveWorkspaceScope(scope)
-		if err != nil {
-			return scopePaths{}, false, fmt.Errorf("resolve canonical scope %s: %w", scope, err)
-		}
-	}
-	return paths, preserveMCPAnchor, nil
-}
-
 func newEdit(
 	surface string,
 	path string,
@@ -1481,66 +1418,6 @@ func confirmClaudePermissions(path string, diff string, options Options) (bool, 
 		return false, fmt.Errorf("confirm %s: %w", path, err)
 	}
 	return confirmed, nil
-}
-
-// findScopeRoot uses the nearest existing MCP config as the workspace boundary.
-// The bool reports that an ancestor config anchored a nested invocation, so
-// cleanup can preserve that boundary even when the config is otherwise JMW-only.
-// Without one, dir is a standalone project and owns all generated files.
-func findScopeRoot(dir, start, worktreeRoot string) (string, bool, error) {
-	for current := start; ; current = filepath.Dir(current) {
-		path := filepath.Join(current, mcpConfig)
-		info, inspectErr := os.Lstat(path)
-		if inspectErr == nil {
-			if !info.Mode().IsRegular() {
-				return "", false, fmt.Errorf("mcp config %s is not a regular file", path)
-			}
-			return current, current != start, nil
-		}
-		if !os.IsNotExist(inspectErr) {
-			return "", false, fmt.Errorf("inspect %s: %w", path, inspectErr)
-		}
-		if current == worktreeRoot {
-			return worktreeRoot, false, nil
-		}
-		if filepath.Dir(current) == current {
-			return dir, false, nil
-		}
-	}
-}
-
-// hasHigherMCPConfig reports whether removing the config at scope would expose
-// another MCP config as the boundary of the next identical invocation.
-func hasHigherMCPConfig(scope string) (bool, error) {
-	worktreeRoot, linked, err := workspace.ActiveWorktreeRoot(scope)
-	if err != nil {
-		return false, fmt.Errorf("resolve agent configuration worktree: %w", err)
-	}
-	current := filepath.Dir(scope)
-	if current == scope || linked && scope == worktreeRoot {
-		return false, nil
-	}
-	for {
-		path := filepath.Join(current, mcpConfig)
-		info, err := os.Lstat(path)
-		if err == nil {
-			if !info.Mode().IsRegular() {
-				return false, fmt.Errorf("mcp config %s is not a regular file", path)
-			}
-			return true, nil
-		}
-		if !os.IsNotExist(err) {
-			return false, fmt.Errorf("inspect %s: %w", path, err)
-		}
-		if linked && current == worktreeRoot {
-			return false, nil
-		}
-		parent := filepath.Dir(current)
-		if parent == current {
-			return false, nil
-		}
-		current = parent
-	}
 }
 
 // findAgentInstruction resolves one fixed workspace-local instruction target.

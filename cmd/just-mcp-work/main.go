@@ -50,6 +50,8 @@ func run(args []string) error {
 		return serve(args[1:])
 	case "init":
 		return initCommand(args[1:])
+	case "doctor":
+		return doctorCommand(args[1:])
 	case "version", "--version", "-version":
 		fmt.Printf("just-mcp-work %s (%s)\n", version.Current().Display(), version.Commit)
 		return nil
@@ -65,17 +67,16 @@ func run(args []string) error {
 //
 //nolint:govet // Field order follows the documented flag order.
 type serveOptions struct {
-	Root              string
-	RootExplicit      bool
-	AIProfile         aiprofile.Profile
-	Timeout           time.Duration
-	TimeoutUnlimited  bool
-	SyncDeadline      time.Duration
-	Retention         time.Duration
-	Exclude           []string
-	RetiredRunnerMode bool
-	HelpOnly          bool
-	FlagsParsed       bool
+	Root             string
+	RootExplicit     bool
+	AIProfile        aiprofile.Profile
+	Timeout          time.Duration
+	TimeoutUnlimited bool
+	SyncDeadline     time.Duration
+	Retention        time.Duration
+	Exclude          []string
+	HelpOnly         bool
+	FlagsParsed      bool
 }
 
 func (options serveOptions) startupFailureOptions() map[string]string {
@@ -147,13 +148,15 @@ func parseServeOptions(args []string) (serveOptions, string, error) {
 		"",
 		"comma-separated directory names or relative glob patterns to skip",
 	)
-	retiredRunnerMode := false
 	flags.Func(
 		"runner-mode",
 		"retired; run just-mcp-work init to write the workspace runner policy",
 		func(string) error {
-			retiredRunnerMode = true
-			return nil
+			return errors.New(
+				"--runner-mode is no longer accepted by serve; " +
+					"the runner policy lives in the workspace policy .just-mcp-work.json; " +
+					"run just-mcp-work init to write it or just-mcp-work doctor to find it",
+			)
 		},
 	)
 	flags.Usage = func() {
@@ -186,15 +189,14 @@ func parseServeOptions(args []string) (serveOptions, string, error) {
 		}
 	})
 	options := serveOptions{
-		Root:              *root,
-		RootExplicit:      rootExplicit,
-		Timeout:           *timeout,
-		TimeoutUnlimited:  *timeout == 0,
-		SyncDeadline:      *syncDeadline,
-		Retention:         *retention,
-		Exclude:           splitCSV(*exclude),
-		RetiredRunnerMode: retiredRunnerMode,
-		FlagsParsed:       true,
+		Root:             *root,
+		RootExplicit:     rootExplicit,
+		Timeout:          *timeout,
+		TimeoutUnlimited: *timeout == 0,
+		SyncDeadline:     *syncDeadline,
+		Retention:        *retention,
+		Exclude:          splitCSV(*exclude),
+		FlagsParsed:      true,
 	}
 	if flags.NArg() != 0 {
 		return options, *root, fmt.Errorf("serve accepts no positional arguments")
@@ -232,88 +234,140 @@ func parseServeOptions(args []string) (serveOptions, string, error) {
 	return options, *root, nil
 }
 
-func serve(args []string) (resultErr error) {
+type startupState struct {
+	store  *runstore.Store
+	server *mcpserver.Server
+	root   string
+	scope  agentinit.ScopeTrace
+}
+
+type serverConstructor func(
+	*workspace.Registry,
+	*runner.Registry,
+	*runstore.Store,
+	mcpserver.Config,
+) (*mcpserver.Server, error)
+
+func serve(args []string) error {
+	return serveWithConstructor(args, newServeServer)
+}
+
+func serveWithConstructor(args []string, construct serverConstructor) error {
 	options, startupRoot, err := parseServeOptions(args)
-	startupOptions := options.startupFailureOptions()
-	startupInProgress := true
-	defer func() {
-		if resultErr == nil || !startupInProgress {
-			return
-		}
-		failure := runstore.StartupFailure{
-			Time:    time.Now().UTC(),
-			Version: version.Current().Display(),
-			Commit:  version.Commit,
-			Args:    append([]string(nil), args...),
-			Root:    startupRoot,
-			Options: startupOptions,
-			Error:   resultErr.Error(),
-		}
-		if writeErr := runstore.WriteStartupFailure(startupRoot, failure); writeErr != nil {
-			fmt.Fprintln(
-				os.Stderr,
-				"just-mcp-work: could not write startup failure record:",
-				writeErr,
-			)
-		}
-	}()
 	if err != nil {
+		writeStartupFailure(args, options, startupRoot, err)
 		return err
 	}
 	if options.HelpOnly {
 		return nil
 	}
-
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	state, refusal := prepareStartup(options, logger, false, construct)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if refusal != nil {
+		writeStartupFailure(args, options, state.root, refusal)
+		logger.Error("workspace startup refused", "code", refusal.Status().Code, "error", refusal)
+		return serverRunError(ctx, refusal.Run(ctx, logger))
+	}
+	// Stale-record removal is best-effort and must not prevent a successful startup.
+	if removeErr := state.store.RemoveStartupFailure(); removeErr != nil {
+		logger.Warn("could not remove stale startup failure", "error", removeErr)
+	}
+	return serverRunError(ctx, state.server.Run(ctx))
+}
+
+func writeStartupFailure(args []string, options serveOptions, root string, err error) {
+	failure := runstore.StartupFailure{
+		Time:    time.Now().UTC(),
+		Version: version.Current().Display(),
+		Commit:  version.Commit,
+		Args:    append([]string(nil), args...),
+		Root:    root,
+		Options: options.startupFailureOptions(),
+		Error:   err.Error(),
+	}
+	if writeErr := runstore.WriteStartupFailure(root, failure); writeErr != nil {
+		fmt.Fprintln(os.Stderr, "just-mcp-work: could not write startup failure record:", writeErr)
+	}
+}
+
+// prepareStartup is shared by serve and doctor. A check-only start stops before
+// run store creation, the first step that writes workspace runtime state.
+func prepareStartup(
+	options serveOptions,
+	logger *slog.Logger,
+	checkOnly bool,
+	construct serverConstructor,
+) (startupState, *mcpserver.Refusal) {
+	state := startupState{root: options.Root}
+	absoluteRoot, err := filepath.Abs(options.Root)
+	if err != nil {
+		return state, mcpserver.NewRefusal(mcpserver.ScopeSearchFailed, state.root, state.scope, err)
+	}
+	state.root = absoluteRoot
+	options.Root = absoluteRoot
 	root, err := resolveServeRoot(options)
 	if err != nil {
-		return err
+		return state, mcpserver.NewRefusal(mcpserver.ScopeSearchFailed, state.root, state.scope, err)
 	}
-	// Before resolution, failures use an already-parsed --root, else JMW_ROOT, else ".".
-	// Afterwards they use root, so an earlier refusal may differ from what a later start clears.
-	startupRoot = root
-	stateRoot, workspacePolicy, managedSurfaces, err := resolveWorkspaceState(
-		root,
-		options.RetiredRunnerMode,
-		logger,
-	)
+	// Resolution may anchor an implicit root to its linked worktree.
+	state.root = root
+	scope, workspacePolicy, managedSurfaces, refusal := resolveWorkspaceState(root, logger)
+	state.scope = scope
+	if refusal != nil {
+		return state, refusal
+	}
+	if !checkOnly {
+		if options.AIProfile.Declared() {
+			logger.Info(
+				"AI profile selected",
+				"ai_family", options.AIProfile.Family,
+				"profile_id", options.AIProfile.ID,
+				"profile_version", options.AIProfile.Version,
+				"transport", options.AIProfile.Transport,
+			)
+		} else {
+			logger.Info("AI profile not declared")
+		}
+	}
+	registry, policyExcludes, err := resolveWorkspacePolicy(scope.PolicyDir, workspacePolicy)
 	if err != nil {
-		return err
+		return state, mcpserver.NewRefusal(mcpserver.RunnerPolicyInvalid, root, scope, err)
 	}
-	if options.AIProfile.Declared() {
-		logger.Info(
-			"AI profile selected",
-			"ai_family", options.AIProfile.Family,
-			"profile_id", options.AIProfile.ID,
-			"profile_version", options.AIProfile.Version,
-			"transport", options.AIProfile.Transport,
+	excludes, err := discoveryExclusions(scope, policyExcludes, root, options.Exclude)
+	if err != nil {
+		return state, mcpserver.NewRefusal(mcpserver.DiscoverySetupFailed, root, scope, err)
+	}
+	workspaceRegistry, err := workspace.NewRegistry(root, registry, excludes)
+	if err != nil {
+		return state, mcpserver.NewRefusal(
+			mcpserver.DiscoverySetupFailed,
+			root,
+			scope,
+			fmt.Errorf("create workspace registry: %w", err),
 		)
-	} else {
-		logger.Info("AI profile not declared")
 	}
-	registry, policyExcludes, err := resolveWorkspacePolicy(stateRoot, workspacePolicy)
-	if err != nil {
-		return err
+	if checkOnly {
+		return state, nil
 	}
-	workspaceRegistry, err := workspace.NewRegistry(
-		root,
-		registry,
-		discoveryExclusions(stateRoot, policyExcludes, root, options.Exclude),
-	)
-	if err != nil {
-		return fmt.Errorf("create workspace registry: %w", err)
-	}
-	store, err := runstore.NewForWorktree(
+
+	state.store, err = runstore.NewForWorktree(
 		workspaceRegistry.Root(),
 		workspaceRegistry.WorktreeRoot(),
 	)
 	if err != nil {
-		return fmt.Errorf("create run store: %w", err)
+		return state, mcpserver.NewRefusal(
+			mcpserver.RunStoreFailed,
+			root,
+			scope,
+			fmt.Errorf("create run store: %w", err),
+		)
 	}
-	server, err := mcpserver.New(
+	state.server, err = construct(
 		workspaceRegistry,
 		registry,
-		store,
+		state.store,
 		mcpserver.Config{
 			Shell:            workspacePolicy.Shell,
 			BetaTest:         managedSurfaces.BetaTest,
@@ -327,86 +381,88 @@ func serve(args []string) (resultErr error) {
 		},
 	)
 	if err != nil {
-		return fmt.Errorf("create MCP server: %w", err)
+		return state, mcpserver.NewRefusal(
+			mcpserver.ServerSetupFailed,
+			root,
+			scope,
+			fmt.Errorf("create MCP server: %w", err),
+		)
 	}
-	startupInProgress = false
-	// Stale-record removal is best-effort and must not prevent a successful startup.
-	if removeErr := store.RemoveStartupFailure(); removeErr != nil {
-		logger.Warn("could not remove stale startup failure", "error", removeErr)
-	}
+	return state, nil
+}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	return serverRunError(ctx, server.Run(ctx))
+func newServeServer(
+	workspaceRegistry *workspace.Registry,
+	registry *runner.Registry,
+	store *runstore.Store,
+	config mcpserver.Config,
+) (*mcpserver.Server, error) {
+	server, err := mcpserver.New(workspaceRegistry, registry, store, config)
+	if err != nil {
+		return nil, fmt.Errorf("configure MCP server: %w", err)
+	}
+	if err := server.Prepare(); err != nil {
+		return nil, fmt.Errorf("construct SDK server: %w", err)
+	}
+	return server, nil
 }
 
 func resolveServeRoot(options serveOptions) (string, error) {
 	if options.RootExplicit {
 		return options.Root, nil
 	}
-	worktreeRoot, linked, err := workspace.ActiveWorktreeRoot(options.Root)
+	root, err := workspace.ResolveImplicitRoot(options.Root)
 	if err != nil {
-		return "", fmt.Errorf("resolve implicit workspace root: %w", err)
+		return "", fmt.Errorf("resolve serve root: %w", err)
 	}
-	if linked {
-		return worktreeRoot, nil
-	}
-	return options.Root, nil
+	return root, nil
 }
 
-// resolveWorkspaceState returns the directory holding the runner policy and the
-// managed manifest for root, together with the policy read there and the
-// surfaces verified there. init anchors both at the workspace boundary it
-// resolves rather than at its --dir, so serve resolves the same boundary; a
-// --root below that boundary would otherwise find no policy and refuse to start.
-//
-// The boundary never lies below root: without an anchoring .mcp.json above it,
-// resolution returns root itself, so a served subtree keeps its own state. The
-// served root still selects the discovered projects and the run store.
-//
-// The retired --runner-mode refusal is placed ahead of the verification on
-// purpose: it answers a mistake in the command the operator just typed, which is
-// more useful to them than a workspace-integrity error that command did not
-// cause. It also needs the resolved policy path for its message. The policy is
-// read before verification, which regenerates the texts for agents with its
-// shell mode; its runner selection is resolved only after verification, so an
-// edited managed block still stops the server before any runner is built.
+// resolveWorkspaceState reads the policy and verifies managed surfaces at its
+// scope. Discovery and run storage continue to use the independent served root.
 func resolveWorkspaceState(
 	root string,
-	retiredRunnerMode bool,
 	logger *slog.Logger,
-) (string, policy.Policy, agentinit.ManagedSurfaces, error) {
-	stateRoot, err := agentinit.ResolveScope(root)
+) (agentinit.ScopeTrace, policy.Policy, agentinit.ManagedSurfaces, *mcpserver.Refusal) {
+	scope, err := agentinit.ResolveScope(root)
 	if err != nil {
-		return "",
-			policy.Policy{},
-			agentinit.ManagedSurfaces{},
-			fmt.Errorf("resolve workspace state root: %w", err)
-	}
-	// Logged unconditionally. This path is the answer to "which policy is this
-	// server running", and deciding whether to mention it by comparing the
-	// resolved path with an unnormalized --root announces a move on every
-	// ordinary start, where --root defaults to ".".
-	logger.Info("workspace state root resolved", "state_root", stateRoot)
-	if retiredRunnerMode {
-		return "", policy.Policy{}, agentinit.ManagedSurfaces{}, fmt.Errorf(
-			"--runner-mode is no longer accepted by serve; the runner policy now lives in %s; "+
-				"run just-mcp-work init to write it",
-			policy.Path(stateRoot),
+		return scope, policy.Policy{}, agentinit.ManagedSurfaces{}, mcpserver.NewRefusal(
+			mcpserver.ScopeSearchFailed,
+			root,
+			scope,
+			fmt.Errorf("resolve workspace state root: %w", err),
 		)
 	}
-	workspacePolicy, err := loadWorkspacePolicy(stateRoot)
-	if err != nil {
-		return "", policy.Policy{}, agentinit.ManagedSurfaces{}, err
+	if scope.PolicyDir == "" {
+		return scope, policy.Policy{}, agentinit.ManagedSurfaces{}, mcpserver.NewRefusal(
+			mcpserver.PolicyNotFound,
+			root,
+			scope,
+			fmt.Errorf(
+				"no .just-mcp-work.json found in the searched directories for served root %s",
+				root,
+			),
+		)
 	}
-	surfaces, err := agentinit.VerifyManagedSurfaces(stateRoot, workspacePolicy.Shell)
+	logger.Info("workspace state root resolved", "state_root", scope.PolicyDir)
+	// Read policy before verifying managed surfaces; resolve runner selections
+	// only after verification, so an edited managed block stops the server
+	// before any runner is built.
+	workspacePolicy, code, err := loadWorkspacePolicy(scope.PolicyDir)
 	if err != nil {
-		return "",
-			policy.Policy{},
-			agentinit.ManagedSurfaces{},
-			fmt.Errorf("verify managed surfaces: %w", err)
+		return scope, policy.Policy{}, agentinit.ManagedSurfaces{},
+			mcpserver.NewRefusal(code, root, scope, err)
 	}
-	return stateRoot, workspacePolicy, surfaces, nil
+	surfaces, err := agentinit.VerifyManagedSurfaces(scope.PolicyDir, workspacePolicy.Shell)
+	if err != nil {
+		return scope, policy.Policy{}, agentinit.ManagedSurfaces{}, mcpserver.NewRefusal(
+			mcpserver.ManagedSurfacesChanged,
+			root,
+			scope,
+			fmt.Errorf("verify managed surfaces: %w", err),
+		)
+	}
+	return scope, workspacePolicy, surfaces, nil
 }
 
 // runnerCatalog is the shared production registration boundary used by serve
@@ -424,43 +480,64 @@ func runnerCatalog() (*runner.Catalog, error) {
 // served root, so a policy pattern keeps its meaning when serve runs on a
 // subtree of the workspace.
 func discoveryExclusions(
-	stateRoot string,
+	scope agentinit.ScopeTrace,
 	policyPatterns []string,
 	root string,
 	flagPatterns []string,
-) []workspace.Exclusion {
+) ([]workspace.Exclusion, error) {
+	var prefix string
+	if scope.FromMainCheckout && len(policyPatterns) != 0 {
+		parts := make([]string, 0, 2)
+		for _, pair := range [][2]string{
+			{scope.PolicyDir, scope.MainCheckoutRoot},
+			{scope.WorktreeRoot, scope.StartDir},
+		} {
+			relative, err := filepath.Rel(pair[0], pair[1])
+			if err != nil || filepath.IsAbs(relative) || relative == ".." ||
+				strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+				return nil, fmt.Errorf("map policy exclusions: %s does not contain %s", pair[0], pair[1])
+			}
+			parts = append(parts, relative)
+		}
+		prefix = filepath.ToSlash(filepath.Join(parts...))
+	}
 	exclusions := make([]workspace.Exclusion, 0, len(policyPatterns)+len(flagPatterns))
 	for _, pattern := range policyPatterns {
-		exclusions = append(exclusions, workspace.Exclusion{Base: stateRoot, Pattern: pattern})
+		exclude := workspace.Exclusion{Base: scope.PolicyDir, Pattern: pattern}
+		if scope.FromMainCheckout {
+			exclude.Base = ""
+			exclude.Prefix = prefix
+		}
+		exclusions = append(exclusions, exclude)
 	}
 	for _, pattern := range flagPatterns {
 		exclusions = append(exclusions, workspace.Exclusion{Base: root, Pattern: pattern})
 	}
-	return exclusions
+	return exclusions, nil
 }
 
 // loadWorkspacePolicy reads the workspace policy at root. An absent policy, or
 // one without the "shell" member, is an error: the shell mode has no default.
-func loadWorkspacePolicy(root string) (policy.Policy, error) {
+func loadWorkspacePolicy(root string) (policy.Policy, mcpserver.RefusalCode, error) {
 	workspacePolicy, err := policy.Load(root)
 	if err != nil {
-		return policy.Policy{}, fmt.Errorf("load runner policy: %w", err)
+		return policy.Policy{}, mcpserver.PolicyUnreadable, fmt.Errorf("load runner policy: %w", err)
 	}
 	if !workspacePolicy.Found {
-		return policy.Policy{}, fmt.Errorf(
+		return policy.Policy{}, mcpserver.PolicyNotFound, fmt.Errorf(
 			`workspace policy %s is absent; run just-mcp-work init to write it, `+
 				`including its "shell" member`,
 			policy.Path(root),
 		)
 	}
 	if workspacePolicy.Shell == "" {
-		return policy.Policy{}, fmt.Errorf(
+		return policy.Policy{}, mcpserver.PolicyShellMissing, fmt.Errorf(
 			`workspace policy %s has no "shell" member (written by an older init); `+
 				`run just-mcp-work init to choose the shell mode`,
 			policy.Path(root),
 		)
 	}
-	return workspacePolicy, nil
+	return workspacePolicy, "", nil
 }
 
 // resolveWorkspacePolicy returns the runners the workspace policy loaded from
@@ -581,6 +658,7 @@ func initCommandWithIO(
 	flags := flag.NewFlagSet("init", flag.ContinueOnError)
 	flags.SetOutput(diagnosticOutput)
 	dir := flags.String("dir", ".", "workspace directory")
+	newScope := flags.Bool("new-scope", false, "create a policy at the implicit root of --dir")
 	agents := flags.String(
 		"agents",
 		strings.Join(agentinit.DefaultAgents(), ","),
@@ -673,7 +751,7 @@ func initCommandWithIO(
 		_, _ = fmt.Fprintln(
 			flags.Output(),
 			"Usage: just-mcp-work init [--dir <dir>] [--agents <names>] [--dry-run] "+
-				"[--keep-recorded] [--antigravity-server-name <name>] "+
+				"[--keep-recorded] [--new-scope] [--antigravity-server-name <name>] "+
 				"[--beta-test[=true|false]] "+
 				"[--claude-permissions ask|yes|no] [--shell enabled|disabled] "+
 				"[--shell-permission allow|ask] "+
@@ -735,6 +813,7 @@ func initCommandWithIO(
 		flags,
 		*dir,
 		*instructionsPointer,
+		*newScope,
 	)
 	if err != nil {
 		return err
@@ -830,7 +909,7 @@ func initCommandWithIO(
 	// The answers were given for the scope resolved before asking, and Apply
 	// resolves it again; a scope that moved meanwhile would receive
 	// permissions nobody confirmed for it.
-	answeredScope, err := agentinit.ResolveScope(*dir)
+	answeredScope, err := agentinit.ResolveInitScope(*dir, *newScope)
 	if err != nil {
 		return fmt.Errorf("resolve init scope: %w", err)
 	}
@@ -907,6 +986,7 @@ func initCommandWithIO(
 	result, err := agentinit.Apply(
 		agentinit.Options{
 			Dir:                   *dir,
+			NewScope:              *newScope,
 			Agents:                selectedAgents,
 			BetaTest:              *betaTest,
 			PointerInstructions:   pointerInstructions,
@@ -967,8 +1047,9 @@ func resolveInitInstructionsPointer(
 	flags *flag.FlagSet,
 	dir string,
 	requested bool,
+	newScope bool,
 ) (string, bool, error) {
-	scope, err := agentinit.ResolveScope(dir)
+	scope, err := agentinit.ResolveInitScope(dir, newScope)
 	if err != nil {
 		return "", false, fmt.Errorf("resolve init scope: %w", err)
 	}
@@ -1178,6 +1259,12 @@ func printUsage(output io.Writer) error {
 	if _, err := fmt.Fprintln(
 		output,
 		"  init            Add managed task-server instructions for coding agents",
+	); err != nil {
+		return fmt.Errorf("write usage: %w", err)
+	}
+	if _, err := fmt.Fprintln(
+		output,
+		"  doctor          Check workspace startup without serving",
 	); err != nil {
 		return fmt.Errorf("write usage: %w", err)
 	}

@@ -79,8 +79,11 @@ type Registry struct {
 // directory's name skips that directory wherever it is; any pattern is also
 // matched, as a slash-separated glob, against the path from Base, the
 // directory it was written for, which must contain the registry root.
+// Exactly one of Base and Prefix must be set. Prefix is an already validated
+// slash-separated relative path, including ".", for a main-checkout mapping.
 type Exclusion struct {
 	Base    string
+	Prefix  string
 	Pattern string
 }
 
@@ -143,22 +146,32 @@ func resolveExclusions(root string, excludes []Exclusion) ([]exclusion, error) {
 	}
 	resolved := make([]exclusion, 0, len(excludes))
 	for _, exclude := range excludes {
-		base, err := filepath.Abs(exclude.Base)
-		if err != nil {
-			return nil, fmt.Errorf("resolve base of exclusion %q: %w", exclude.Pattern, err)
+		if (exclude.Base == "") == (exclude.Prefix == "") {
+			return nil, fmt.Errorf("exclusion %q requires exactly one of Base and Prefix", exclude.Pattern)
 		}
-		canonicalBase, err := canonicalPathWithMissing(base)
-		if err != nil {
-			return nil, fmt.Errorf("resolve base of exclusion %q: %w", exclude.Pattern, err)
-		}
-		prefix, err := filepath.Rel(canonicalBase, canonicalRoot)
-		if err != nil || prefix == ".." || strings.HasPrefix(prefix, ".."+string(filepath.Separator)) {
-			return nil, fmt.Errorf(
-				"exclusion %q is written for %s, which does not contain the workspace root %s",
-				exclude.Pattern,
-				exclude.Base,
-				root,
-			)
+		prefix := exclude.Prefix
+		if prefix != "" {
+			if !filepath.IsLocal(filepath.FromSlash(prefix)) || pathpkg.Clean(prefix) != prefix {
+				return nil, fmt.Errorf("exclusion %q has invalid prefix %q", exclude.Pattern, prefix)
+			}
+		} else {
+			base, err := filepath.Abs(exclude.Base)
+			if err != nil {
+				return nil, fmt.Errorf("resolve base of exclusion %q: %w", exclude.Pattern, err)
+			}
+			canonicalBase, err := canonicalPathWithMissing(base)
+			if err != nil {
+				return nil, fmt.Errorf("resolve base of exclusion %q: %w", exclude.Pattern, err)
+			}
+			prefix, err = filepath.Rel(canonicalBase, canonicalRoot)
+			if err != nil || prefix == ".." || strings.HasPrefix(prefix, ".."+string(filepath.Separator)) {
+				return nil, fmt.Errorf(
+					"exclusion %q is written for %s, which does not contain the workspace root %s",
+					exclude.Pattern,
+					exclude.Base,
+					root,
+				)
+			}
 		}
 		resolved = append(resolved, exclusion{
 			pattern: exclude.Pattern,

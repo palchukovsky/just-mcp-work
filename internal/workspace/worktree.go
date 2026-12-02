@@ -499,13 +499,26 @@ func linkedWorktreeGitDir(markerPath string) (string, bool, error) {
 // marker is authoritative: malformed metadata or a failed registry round trip is
 // an error instead of permission to use an ancestor scope.
 func ActiveWorktreeRoot(dir string) (string, bool, error) {
+	worktree, linked, err := ResolveActiveWorktree(dir)
+	return worktree.Root, linked, err
+}
+
+// ActiveWorktree carries a linked root and its validated registry directory.
+// Repository configuration is read only when MainRoot is requested.
+type ActiveWorktree struct {
+	Root   string
+	gitDir string
+}
+
+// ResolveActiveWorktree validates the marker and registry round trip once.
+func ResolveActiveWorktree(dir string) (ActiveWorktree, bool, error) {
 	absDir, err := filepath.Abs(dir)
 	if err != nil {
-		return "", false, fmt.Errorf("resolve active directory: %w", err)
+		return ActiveWorktree{}, false, fmt.Errorf("resolve active directory: %w", err)
 	}
 	canonicalDir, err := canonicalPathWithMissing(absDir)
 	if err != nil {
-		return "", false, err
+		return ActiveWorktree{}, false, err
 	}
 	// The terminal condition must stay in the advance path below. Hoisting it
 	// to the top of the body would return before the marker of a volume or UNC
@@ -517,35 +530,97 @@ func ActiveWorktreeRoot(dir string) (string, bool, error) {
 		info, inspectErr := os.Lstat(markerPath)
 		if inspectErr == nil {
 			if info.IsDir() && info.Mode()&fs.ModeSymlink == 0 {
-				return "", false, nil
+				return ActiveWorktree{}, false, nil
 			}
 			if info.Mode()&fs.ModeSymlink != 0 || !info.Mode().IsRegular() {
-				return "", false, fmt.Errorf(
+				return ActiveWorktree{}, false, fmt.Errorf(
 					"active git marker %q is not a regular file or directory",
 					markerPath,
 				)
 			}
 			gitDir, linked, markerErr := requiredLinkedWorktreeGitDir(markerPath)
 			if markerErr != nil {
-				return "", false, markerErr
+				return ActiveWorktree{}, false, markerErr
 			}
 			if !linked {
-				return "", false, nil
+				return ActiveWorktree{}, false, nil
 			}
 			if validateErr := validateActiveWorktree(current, markerPath, gitDir); validateErr != nil {
-				return "", false, validateErr
+				return ActiveWorktree{}, false, validateErr
 			}
-			return current, true, nil
+			return ActiveWorktree{Root: current, gitDir: gitDir}, true, nil
 		}
 		if !errors.Is(inspectErr, fs.ErrNotExist) {
-			return "", false, fmt.Errorf("inspect active git marker %q: %w", markerPath, inspectErr)
+			return ActiveWorktree{}, false, fmt.Errorf(
+				"inspect active git marker %q: %w",
+				markerPath,
+				inspectErr,
+			)
 		}
 		parent := filepath.Dir(current)
 		if parent == current {
-			return "", false, nil
+			return ActiveWorktree{}, false, nil
 		}
 		current = parent
 	}
+}
+
+// ResolveImplicitRoot selects the linked worktree root containing dir, or dir
+// itself when it is outside a linked worktree. Explicit serve roots bypass it.
+func ResolveImplicitRoot(dir string) (string, error) {
+	root, linked, err := ActiveWorktreeRoot(dir)
+	if err != nil {
+		return "", fmt.Errorf("resolve implicit workspace root: %w", err)
+	}
+	if linked {
+		return root, nil
+	}
+	return dir, nil
+}
+
+// MainRoot classifies the main checkout without re-reading the worktree marker.
+// An empty root means the repository is bare and has no main checkout.
+func (w ActiveWorktree) MainRoot() (string, error) {
+	commonDir, valid := commonGitDir(w.gitDir)
+	if !valid {
+		return "", fmt.Errorf("active worktree has no validated registry directory")
+	}
+	repository, err := inspectCommonGitRepository(commonDir)
+	if err != nil {
+		return "", fmt.Errorf("inspect main checkout for %s: %w", w.Root, err)
+	}
+	if repository.bare {
+		return "", nil
+	}
+	if err := requireCanonicalDirectory(repository.worktree, "directory"); err != nil {
+		return "", fmt.Errorf("inspect main checkout: %w", err)
+	}
+	return repository.worktree, nil
+}
+
+func requireCanonicalDirectory(dir, description string) error {
+	dir = filepath.Clean(dir)
+	canonical, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return fmt.Errorf("resolve %s: %w", description, err)
+	}
+	same, err := sameResolvedPath(canonical, dir)
+	if err != nil {
+		return fmt.Errorf("compare %s identity: %w", description, err)
+	}
+	// Identity alone accepts a symlink in an ancestor directory. Require the
+	// canonical spelling too, with Windows case rules.
+	if !same || !pathNamesEqual(canonical, dir) {
+		return fmt.Errorf("%s %q contains a symlink", description, dir)
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return fmt.Errorf("inspect %s: %w", description, err)
+	}
+	if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("%s %q is not a non-symlink directory", description, dir)
+	}
+	return nil
 }
 
 func requiredLinkedWorktreeGitDir(markerPath string) (string, bool, error) {

@@ -1107,7 +1107,7 @@ func TestApplyReportsAliasedInstructionDestinationOnce(t *testing.T) {
 	root := t.TempDir()
 	project := filepath.Join(root, "project")
 	shared := filepath.Join(root, "shared.md")
-	writeTestFile(t, filepath.Join(root, ".mcp.json"), []byte("{}\n"))
+	writeTestFile(t, policy.Path(root), []byte("{}\n"))
 	writeTestFile(t, shared, []byte("# Shared instructions\n"))
 	if err := os.Mkdir(project, 0o750); err != nil {
 		t.Fatal(err)
@@ -1290,165 +1290,6 @@ func TestApplyWriteMCPConfigFalseRemovesManagedConfigs(t *testing.T) {
 		if !containsPath(result.Paths, expected) {
 			t.Fatalf("result paths = %#v, missing removed %s", result.Paths, path)
 		}
-	}
-}
-
-func TestApplyNestedCleanupPreservesMCPConfigScopeAnchor(t *testing.T) {
-	workspace := t.TempDir()
-	project := filepath.Join(workspace, "projects", "service")
-	if err := os.MkdirAll(project, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(workspace, mcpConfig)
-	managed, err := mergeMCPConfig(nil, ".", testAIFamilies().ProfileFor(aiprofile.FamilyClaude))
-	if err != nil {
-		t.Fatal(err)
-	}
-	managed = []byte(strings.ReplaceAll(string(managed), "\n", "\r\n"))
-	if writeErr := os.WriteFile(path, managed, 0o600); writeErr != nil {
-		t.Fatal(writeErr)
-	}
-	options := Options{
-		Shell:              policy.ShellEnabled,
-		InstructionsTarget: InstructionsTargetWorkspace,
-		ShellPermission:    ShellPermissionAsk,
-		Dir:                project, Agents: []string{"codex"}, RunnerModes: testRunnerModes(t),
-		AIFamilies: testAIFamilies(),
-	}
-	first, err := Apply(options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !containsPath(first.Paths, path) {
-		t.Fatalf("first result paths = %#v, want preserved anchor %s", first.Paths, path)
-	}
-	// #nosec G304 -- path is created in this test's temporary directory.
-	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(after) != "{}\r\n" {
-		t.Fatalf("preserved MCP anchor = %q, want empty CRLF object", after)
-	}
-	if _, statErr := os.Stat(filepath.Join(project, mcpConfig)); !os.IsNotExist(statErr) {
-		t.Fatalf("nested MCP config unexpectedly exists: %v", statErr)
-	}
-	second, err := Apply(options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(second.Paths) != 0 {
-		t.Fatalf("second nested cleanup changed paths: %#v", second.Paths)
-	}
-}
-
-func TestApplyLocalCleanupPreservesScopeWhenHigherMCPConfigExists(t *testing.T) {
-	ancestor := t.TempDir()
-	scope := filepath.Join(ancestor, "workspace")
-	if err := os.Mkdir(scope, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	ancestorMCPPath := filepath.Join(ancestor, mcpConfig)
-	ancestorMCPBefore := []byte(`{"mcpServers":{"other":{"command":"keep"}}}` + "\n")
-	if err := os.WriteFile(ancestorMCPPath, ancestorMCPBefore, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	ancestorAgentPath := filepath.Join(ancestor, "AGENTS.md")
-	ancestorAgentBefore := []byte("# Ancestor instructions\n")
-	if err := os.WriteFile(ancestorAgentPath, ancestorAgentBefore, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	localMCPPath := filepath.Join(scope, mcpConfig)
-	localMCPBefore, err := mergeMCPConfig(
-		nil,
-		".",
-		testAIFamilies().ProfileFor(aiprofile.FamilyClaude),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if writeErr := os.WriteFile(localMCPPath, localMCPBefore, 0o600); writeErr != nil {
-		t.Fatal(writeErr)
-	}
-	options := Options{
-		Shell:              policy.ShellEnabled,
-		InstructionsTarget: InstructionsTargetWorkspace,
-		ShellPermission:    ShellPermissionAsk,
-		Dir:                scope, Agents: []string{"codex"}, RunnerModes: testRunnerModes(t),
-		AIFamilies: testAIFamilies(),
-	}
-	first, err := Apply(options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !containsPath(first.Paths, localMCPPath) {
-		t.Fatalf("first result paths = %#v, want local anchor %s", first.Paths, localMCPPath)
-	}
-	// #nosec G304 -- paths are created in this test's temporary directory.
-	localMCPAfter, err := os.ReadFile(localMCPPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(localMCPAfter) != "{}\n" {
-		t.Fatalf("local MCP anchor = %q, want empty object", localMCPAfter)
-	}
-	for path, want := range map[string][]byte{
-		ancestorMCPPath:   ancestorMCPBefore,
-		ancestorAgentPath: ancestorAgentBefore,
-	} {
-		// #nosec G304 -- paths are created in this test's temporary directory.
-		got, readErr := os.ReadFile(path)
-		if readErr != nil || !slices.Equal(got, want) {
-			t.Fatalf("ancestor surface %s changed: %q, %v", path, got, readErr)
-		}
-	}
-	second, err := Apply(options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(second.Paths) != 0 {
-		t.Fatalf("second local cleanup changed paths: %#v", second.Paths)
-	}
-}
-
-func TestApplyRejectsNonRegularHigherMCPConfigBeforeLocalCleanup(t *testing.T) {
-	ancestor := t.TempDir()
-	scope := filepath.Join(ancestor, "workspace")
-	if err := os.Mkdir(scope, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(filepath.Join(ancestor, mcpConfig), 0o750); err != nil {
-		t.Fatal(err)
-	}
-	localMCPPath := filepath.Join(scope, mcpConfig)
-	localMCPBefore, err := mergeMCPConfig(
-		nil,
-		".",
-		testAIFamilies().ProfileFor(aiprofile.FamilyClaude),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if writeErr := os.WriteFile(localMCPPath, localMCPBefore, 0o600); writeErr != nil {
-		t.Fatal(writeErr)
-	}
-	_, err = Apply(Options{
-		Shell:              policy.ShellEnabled,
-		InstructionsTarget: InstructionsTargetWorkspace,
-		ShellPermission:    ShellPermissionAsk,
-		Dir:                scope, Agents: []string{"codex"}, RunnerModes: testRunnerModes(t),
-		AIFamilies: testAIFamilies(),
-	})
-	if err == nil || !strings.Contains(err.Error(), "is not a regular file") {
-		t.Fatalf("Apply error = %v, want non-regular higher MCP config error", err)
-	}
-	// #nosec G304 -- path is created in this test's temporary directory.
-	localMCPAfter, readErr := os.ReadFile(localMCPPath)
-	if readErr != nil || !slices.Equal(localMCPAfter, localMCPBefore) {
-		t.Fatalf("local MCP config changed before rejection: %q, %v", localMCPAfter, readErr)
-	}
-	if _, statErr := os.Stat(filepath.Join(scope, "AGENTS.md")); !os.IsNotExist(statErr) {
-		t.Fatalf("agent instructions changed before rejection: %v", statErr)
 	}
 }
 
@@ -1993,6 +1834,7 @@ func TestApplyReturnsCompletedPrefixOnFailure(t *testing.T) {
 	anchor := filepath.Join(root, ".mcp.json")
 	config := filepath.Join(root, ".codex", "config.toml")
 	writeTestFile(t, anchor, []byte("{}\n"))
+	writeTestFile(t, policy.Path(root), []byte("{}\n"))
 	writeTestFile(t, config, []byte("# Operator config\n"))
 	if err := os.Chmod(config, 0o444); err != nil {
 		t.Fatal(err)
@@ -2083,8 +1925,9 @@ func writeAgentInitWorktreeMarkers(
 	t.Helper()
 	entryDir := filepath.Join(mainDir, ".git", "worktrees", name)
 	for path, contents := range map[string]string{
-		filepath.Join(entryDir, "gitdir"):  filepath.Join(worktreeDir, ".git") + "\n",
-		filepath.Join(worktreeDir, ".git"): "gitdir: " + entryDir + "\n",
+		filepath.Join(mainDir, ".git", "config"): "[core]\n bare = false\n",
+		filepath.Join(entryDir, "gitdir"):        filepath.Join(worktreeDir, ".git") + "\n",
+		filepath.Join(worktreeDir, ".git"):       "gitdir: " + entryDir + "\n",
 	} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 			t.Fatal(err)
@@ -3758,13 +3601,14 @@ func codexTextOutsideManagedBlock(t *testing.T, data []byte) string {
 	return text[:start] + "<managed>" + text[end:]
 }
 
-func TestApplyMergesNearestMCPConfig(t *testing.T) {
+func TestApplyMergesMCPConfigAtNearestPolicy(t *testing.T) {
 	workspace := t.TempDir()
 	project := filepath.Join(workspace, "projects", "service")
 	if err := os.MkdirAll(project, 0o750); err != nil {
 		t.Fatal(err)
 	}
 	configPath := filepath.Join(workspace, mcpConfig)
+	writeTestFile(t, policy.Path(workspace), []byte("{}\n"))
 	before := `{"mcpServers":{"other":{"command":"other"}}}`
 	if err := os.WriteFile(configPath, []byte(before), 0o600); err != nil {
 		t.Fatal(err)
@@ -3837,8 +3681,9 @@ func TestApplyKeepsManagedConfigurationInsideActiveWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	for path, contents := range map[string]string{
-		filepath.Join(entryDir, "gitdir"):  backReference + "\n",
-		filepath.Join(worktreeDir, ".git"): "gitdir: " + gitDir + "\n",
+		filepath.Join(mainDir, ".git", "config"): "[core]\n bare = false\n",
+		filepath.Join(entryDir, "gitdir"):        backReference + "\n",
+		filepath.Join(worktreeDir, ".git"):       "gitdir: " + gitDir + "\n",
 	} {
 		if mkdirErr := os.MkdirAll(filepath.Dir(path), 0o750); mkdirErr != nil {
 			t.Fatal(mkdirErr)
@@ -3861,6 +3706,7 @@ func TestApplyKeepsManagedConfigurationInsideActiveWorktree(t *testing.T) {
 		InstructionsTarget: InstructionsTargetWorkspace,
 		ShellPermission:    ShellPermissionAsk,
 		Dir:                nested,
+		NewScope:           true,
 		Agents:             []string{"codex"},
 		WriteMCPConfig:     true,
 		AIFamilies:         testAIFamilies(),
@@ -3893,62 +3739,6 @@ func TestApplyKeepsManagedConfigurationInsideActiveWorktree(t *testing.T) {
 	assertCodexMCPConfig(t, filepath.Join(worktreeDir, codexConfig), worktreeDir)
 	if _, statErr := os.Stat(filepath.Join(nested, mcpConfig)); !os.IsNotExist(statErr) {
 		t.Fatalf("nested config unexpectedly exists: %v", statErr)
-	}
-}
-
-func TestApplyDirectLinkedWorktreeCleanupPreservesHigherLocalAnchor(t *testing.T) {
-	base, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	mainDir := filepath.Join(base, "main")
-	worktreeDir := filepath.Join(base, "linked")
-	scope := filepath.Join(worktreeDir, "nested")
-	writeAgentInitWorktreeMarkers(t, mainDir, worktreeDir, "feature")
-	if mkdirErr := os.MkdirAll(scope, 0o750); mkdirErr != nil {
-		t.Fatal(mkdirErr)
-	}
-	higherPath := filepath.Join(worktreeDir, mcpConfig)
-	higherBefore := []byte(`{"mcpServers":{"outer":{"command":"outer"}}}` + "\n")
-	if writeErr := os.WriteFile(higherPath, higherBefore, 0o600); writeErr != nil {
-		t.Fatal(writeErr)
-	}
-	localPath := filepath.Join(scope, mcpConfig)
-	managed, err := mergeMCPConfig(nil, scope, testAIFamilies().ProfileFor(aiprofile.FamilyClaude))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if writeErr := os.WriteFile(localPath, managed, 0o600); writeErr != nil {
-		t.Fatal(writeErr)
-	}
-	options := Options{
-		Shell:              policy.ShellEnabled,
-		InstructionsTarget: InstructionsTargetWorkspace,
-		ShellPermission:    ShellPermissionAsk,
-		Dir:                scope, Agents: []string{"codex"}, RunnerModes: testRunnerModes(t),
-		AIFamilies: testAIFamilies(),
-	}
-	first, err := Apply(options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first.Scope != scope || !containsPath(first.Paths, localPath) {
-		t.Fatalf("first result = %#v, want direct scope %q and local anchor", first, scope)
-	}
-	localAfter, err := os.ReadFile(localPath)
-	if err != nil || string(localAfter) != "{}\n" {
-		t.Fatalf("local anchor = %q, %v, want empty object", localAfter, err)
-	}
-	higherAfter, err := os.ReadFile(higherPath)
-	if err != nil || !slices.Equal(higherAfter, higherBefore) {
-		t.Fatalf("higher worktree config changed: %q, %v", higherAfter, err)
-	}
-	second, err := Apply(options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(second.Paths) != 0 {
-		t.Fatalf("second cleanup changed paths: %#v", second.Paths)
 	}
 }
 
@@ -4974,7 +4764,7 @@ func TestApplyDoesNotSearchAboveResolvedWorkspaceScope(t *testing.T) {
 	if err := os.WriteFile(ancestorPath, ancestorBefore, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(workspace, mcpConfig), []byte("{}\n"), 0o600); err != nil {
+	if err := os.WriteFile(policy.Path(workspace), []byte("{}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Apply(Options{
@@ -5019,7 +4809,7 @@ func TestApplyUpdatesSafeSymlinkedAgentInstruction(t *testing.T) {
 	if err := os.MkdirAll(project, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(workspace, mcpConfig), []byte("{}\n"), 0o600); err != nil {
+	if err := os.WriteFile(policy.Path(workspace), []byte("{}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -6504,7 +6294,7 @@ func TestApplyProjectInstructionsStayInNestedProject(t *testing.T) {
 	if err := os.MkdirAll(project, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, filepath.Join(root, mcpConfig), []byte("{}\n"))
+	writeTestFile(t, policy.Path(root), []byte("{}\n"))
 	rootInstructions := filepath.Join(root, "CLAUDE.md")
 	rootContent := []byte("shared workspace instructions\n")
 	writeTestFile(t, rootInstructions, rootContent)
@@ -6653,7 +6443,7 @@ func TestApplyChangedInstructionsTargetRemovesPreviousBlock(t *testing.T) {
 	if err := os.MkdirAll(project, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, filepath.Join(root, mcpConfig), []byte("{}\n"))
+	writeTestFile(t, policy.Path(root), []byte("{}\n"))
 	rootInstructions := filepath.Join(root, "CLAUDE.md")
 	writeTestFile(t, rootInstructions, []byte("operator text\r\n"))
 	if _, err := Apply(instructionTargetTestOptions(
@@ -7033,7 +6823,7 @@ func TestApplyRefusesMovingAliasedInstructionOwnedByUnselectedAgent(t *testing.T
 	if err := os.MkdirAll(project, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, filepath.Join(root, mcpConfig), []byte("{}\n"))
+	writeTestFile(t, policy.Path(root), []byte("{}\n"))
 	sharedPath := filepath.Join(root, "CLAUDE.md")
 	writeTestFile(t, sharedPath, []byte("shared instructions\n"))
 	if err := os.Symlink("CLAUDE.md", filepath.Join(root, "AGENTS.md")); err != nil {
