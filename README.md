@@ -106,7 +106,10 @@ A workspace whose policy predates the `shell` member must rerun `init` with
 [Set up a workspace](docs/setup.md) covers the questions, the files `init`
 owns, and when a later release asks you to run it again.
 
-Your MCP client starts `serve` from the configuration `init` wrote:
+Clients configured by `init` start `serve` from the generated entry. For
+Cline CLI, [register the server in Cline](llms-install.md#register-in-cline).
+
+`serve` accepts these options:
 
 | Flag | Environment | Default |
 | --- | --- | --- |
