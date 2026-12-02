@@ -6458,7 +6458,7 @@ func expectedFixPath(path string) string {
 	if runtime.GOOS == "windows" {
 		return `"` + path + `"`
 	}
-	return "'" + strings.ReplaceAll(path, "'", "'\\''") + "'"
+	return "'" + path + "'"
 }
 
 func TestServeImplicitRefusalUsesAbsoluteRoot(t *testing.T) {

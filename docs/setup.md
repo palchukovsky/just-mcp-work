@@ -447,6 +447,9 @@ up discovery, the run store or the server - leaves `serve` running in refusal
 mode instead of exiting. It answers the MCP handshake with instructions that
 carry the reason, the served root, the directories searched for
 `.just-mcp-work.json`, the policy found, if any, and the command that fixes it.
+The command is printed only when every path in it uses letters, digits, spaces
+and `/ . _ - ~ : + @ , =` (plus `\` on Windows, not at the end); otherwise the
+fix reads `none safe to print` and the path appears only in quotes above it.
 Its only tool is `startup_status`, which returns the same facts and the version;
 no task, shell or run tool is offered and nothing executes. After the fix,
 restart the MCP session. `serve` still writes the refusal to
