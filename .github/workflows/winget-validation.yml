@@ -21,12 +21,18 @@ jobs:
       - name: Set up WinGet
         shell: powershell
         run: |
-          $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
-          if (-not $winget -or [version]((& winget --version).TrimStart('v')) -lt [version]'1.28.0') {
-            Install-PackageProvider -Name NuGet -Force | Out-Null
-            Install-Module -Name Microsoft.WinGet.Client -RequiredVersion 1.29.380 -Repository PSGallery -Force
-            Repair-WinGetPackageManager -AllUsers -Version '1.29.380'
-          }
+          $ProgressPreference = 'SilentlyContinue'
+          $release = 'https://github.com/microsoft/winget-cli/releases/download/v1.29.380'
+          $bundle = Join-Path $env:RUNNER_TEMP 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle'
+          $archive = Join-Path $env:RUNNER_TEMP 'DesktopAppInstaller_Dependencies.zip'
+          Invoke-WebRequest "$release/Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle" -OutFile $bundle -UseBasicParsing
+          Invoke-WebRequest "$release/DesktopAppInstaller_Dependencies.zip" -OutFile $archive -UseBasicParsing
+          if ((Get-FileHash $bundle).Hash -ne '65DEA9C01CE08EE7B763366B27C0E651F97DB857C11CA9B9C301826C10092F2E') { throw 'WinGet bundle checksum mismatch' }
+          if ((Get-FileHash $archive).Hash -ne 'BA875AFE9D190F61218985AC0292A99D1DB710BF93E13C68944CA9D89F0D82D1') { throw 'Dependency archive checksum mismatch' }
+          $dependencies = Join-Path $env:RUNNER_TEMP 'winget-dependencies'
+          Expand-Archive -LiteralPath $archive -DestinationPath $dependencies
+          $x64 = (Get-ChildItem "$dependencies/x64/*.appx").FullName
+          Add-AppxPackage -Path $bundle -DependencyPath $x64
           $package = Get-AppxPackage -Name Microsoft.DesktopAppInstaller
           if (-not $package) { throw 'WinGet is unavailable after setup' }
           $package.InstallLocation | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
