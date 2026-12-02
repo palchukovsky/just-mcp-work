@@ -126,6 +126,11 @@ their environment variables.
 
 Run data is kept under `.just-mcp-work/log/` in the selected workspace.
 
+`just-mcp-work doctor [--dir <path>]` prints which `.just-mcp-work.json`
+`serve` would use from that directory and whether its startup checks pass. When
+`serve` cannot start, it still answers the MCP client with the reason and one
+tool, `startup_status`; no task or shell tool is offered and nothing runs.
+
 ## Build and release
 
 With [Just](https://just.systems/):

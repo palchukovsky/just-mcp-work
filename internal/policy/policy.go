@@ -286,6 +286,17 @@ func save(
 	return nil
 }
 
+// HasFile reports whether dir holds a regular workspace policy marker.
+// A non-regular marker is an error, even if a policy exists above it.
+func HasFile(dir string) (bool, error) {
+	path := Path(dir)
+	mode, err := inspectPolicyFile(path)
+	if err != nil {
+		return false, fmt.Errorf("inspect workspace policy %s: %w", path, err)
+	}
+	return mode != nil, nil
+}
+
 func inspectPolicyFile(path string) (*os.FileMode, error) {
 	info, err := os.Lstat(path)
 	if os.IsNotExist(err) {

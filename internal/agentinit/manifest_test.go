@@ -264,7 +264,7 @@ func TestApplyReselectedAgentCleansCarriedInstructionSurface(t *testing.T) {
 	if err := os.MkdirAll(project, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, filepath.Join(root, mcpConfig), []byte("{}\n"))
+	writeTestFile(t, policy.Path(root), []byte("{}\n"))
 	if _, err := Apply(instructionTargetTestOptions(
 		t,
 		root,
@@ -3444,7 +3444,7 @@ func TestApplyModeChangeMatchesProjectInstructionSurfaceSuffix(t *testing.T) {
 	if err := os.MkdirAll(project, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, filepath.Join(root, mcpConfig), []byte("{}\n"))
+	writeTestFile(t, policy.Path(root), []byte("{}\n"))
 	first := instructionTargetTestOptions(
 		t,
 		project,

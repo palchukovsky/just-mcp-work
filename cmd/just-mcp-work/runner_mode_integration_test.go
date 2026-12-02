@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -132,7 +133,7 @@ func TestInitRunnerModesRoundTripThroughWorkspacePolicy(t *testing.T) {
 	}
 }
 
-// initWorkspaceBelowScope writes a workspace whose .mcp.json anchors the scope
+// initWorkspaceBelowScope writes a workspace whose policy marker anchors the scope
 // one level above the project init is pointed at, and runs init there. That
 // layout separates the directory init writes its state to from the --root a
 // hand-written serve invocation is given, which no init-generated configuration
@@ -148,7 +149,7 @@ func initWorkspaceBelowScope(t *testing.T) (scope string, project string) {
 		t.Fatal(mkdirErr)
 	}
 	for path, contents := range map[string]string{
-		filepath.Join(scope, ".mcp.json"): "{}\n",
+		policy.Path(scope): "{}\n",
 		filepath.Join(project, "go.mod"): "module example.com/root-below-scope\n" +
 			"\ngo 1.25.0\n",
 	} {
@@ -189,18 +190,18 @@ func TestResolveWorkspaceStateFindsPolicyAndManifestInitWroteAboveRoot(t *testin
 	scope, project := initWorkspaceBelowScope(t)
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	stateRoot, loaded, surfaces, err := resolveWorkspaceState(project, false, logger)
-	if err != nil {
-		t.Fatal(err)
+	stateRoot, loaded, surfaces, refusal := resolveWorkspaceState(project, logger)
+	if refusal != nil {
+		t.Fatal(refusal)
 	}
-	if stateRoot != scope {
-		t.Fatalf("state root for --root %q = %q, want init scope %q", project, stateRoot, scope)
+	if stateRoot.PolicyDir != scope {
+		t.Fatalf("state root for --root %q = %q, want init scope %q", project, stateRoot.PolicyDir, scope)
 	}
 	if surfaces.AgentGuidePath == "" {
 		t.Fatal("managed manifest at the state root recorded no agent guide")
 	}
 	if !loaded.Found || loaded.Shell != policy.ShellEnabled {
-		t.Fatalf("runner policy %s read as %#v", policy.Path(stateRoot), loaded)
+		t.Fatalf("runner policy %s read as %#v", policy.Path(stateRoot.PolicyDir), loaded)
 	}
 	// Neither file exists below the scope, and the manifest's absence is silently
 	// accepted, so reading them at the served root would restore the defect.
@@ -217,11 +218,11 @@ func TestResolvedStateRootKeepsRunnersEnabledBelowWorkspaceScope(t *testing.T) {
 	_, project := initWorkspaceBelowScope(t)
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	stateRoot, loaded, _, err := resolveWorkspaceState(project, false, logger)
-	if err != nil {
-		t.Fatal(err)
+	stateRoot, loaded, _, refusal := resolveWorkspaceState(project, logger)
+	if refusal != nil {
+		t.Fatal(refusal)
 	}
-	registry, _, err := resolveWorkspacePolicy(stateRoot, loaded)
+	registry, _, err := resolveWorkspacePolicy(stateRoot.PolicyDir, loaded)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +235,7 @@ func TestResolvedStateRootKeepsRunnersEnabledBelowWorkspaceScope(t *testing.T) {
 	// The policy read must stay a strict read of the one root it is given: an upward
 	// search inside it would be an unrequested fallback rather than this fix. No
 	// policy lies below the scope, so a strict read refuses it as absent.
-	_, err = loadWorkspacePolicy(project)
+	_, _, err = loadWorkspacePolicy(project)
 	if err == nil || !strings.Contains(err.Error(), policy.Path(project)+" is absent") {
 		t.Fatalf(
 			"loadWorkspacePolicy(%q) error = %v, want the absent policy below the scope",
@@ -254,17 +255,8 @@ func TestServeReadsWorkspaceStateAtTheScopeInitWroteIt(t *testing.T) {
 	if err := os.WriteFile(policy.Path(scope), []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// A parsable but incomplete policy below the scope. A serve still reading the
-	// served root refuses over this one instead of starting and blocking the test.
-	if err := os.WriteFile(
-		policy.Path(project),
-		[]byte(`{"version":1,"runners":[{"name":"go","mode":"all"}]}`+"\n"),
-		0o600,
-	); err != nil {
-		t.Fatal(err)
-	}
 
-	err := serve([]string{"--root", project})
+	err := errors.New(serveRefusal(t, project).Detail)
 	if err == nil ||
 		!strings.Contains(err.Error(), "load runner policy") ||
 		!strings.Contains(err.Error(), policy.Path(scope)) ||
@@ -273,14 +265,15 @@ func TestServeReadsWorkspaceStateAtTheScopeInitWroteIt(t *testing.T) {
 	}
 }
 
-func TestServeRetiredRunnerModeNamesThePolicyAtTheScope(t *testing.T) {
-	scope, project := initWorkspaceBelowScope(t)
-
-	err := serve([]string{"--root", project, "--runner-mode", "go=all"})
-	if err == nil ||
-		!strings.Contains(err.Error(), policy.Path(scope)) ||
-		strings.Contains(err.Error(), policy.Path(project)) {
-		t.Fatalf("serve error = %v, want the migration message to name %s", err, policy.Path(scope))
+func TestServeRetiredRunnerModeRefusesBeforeScopeResolution(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, ".git"), []byte("malformed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := serve([]string{"--root", root, "--runner-mode", "go=all"})
+	if err == nil || !strings.Contains(err.Error(), "parse serve flags") ||
+		!strings.Contains(err.Error(), "just-mcp-work doctor to find it") {
+		t.Fatalf("serve error = %v, want parse-time runner-mode refusal", err)
 	}
 }
 
@@ -295,7 +288,7 @@ func TestInitCursorNativeConfigStaysAtWorkspaceScope(t *testing.T) {
 			if err = os.Mkdir(project, 0o750); err != nil {
 				t.Fatal(err)
 			}
-			if err = os.WriteFile(filepath.Join(root, ".mcp.json"), []byte("{}\n"), 0o600); err != nil {
+			if err = os.WriteFile(policy.Path(root), []byte("{}\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			args := append(initArgsWithRunnerModesWithoutAI(project),

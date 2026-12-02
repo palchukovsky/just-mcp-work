@@ -1180,6 +1180,43 @@ func TestNewRegistryRefusesAnExclusionWrittenForAnotherTree(t *testing.T) {
 	}
 }
 
+func TestNewRegistryValidatesExclusionPrefixChoice(t *testing.T) {
+	root := t.TempDir()
+	for _, exclude := range []Exclusion{
+		{Pattern: "out"},
+		{Base: root, Prefix: ".", Pattern: "out"},
+		{Prefix: "../repo", Pattern: "out"},
+		{Prefix: "/repo", Pattern: "out"},
+		{Prefix: "repo/../other", Pattern: "out"},
+	} {
+		if _, err := NewRegistry(root, mustRunnerRegistry(t), []Exclusion{exclude}); err == nil {
+			t.Errorf("invalid exclusion accepted: %+v", exclude)
+		}
+	}
+	registry, err := NewRegistry(root, mustRunnerRegistry(t), []Exclusion{
+		{Prefix: "repo", Pattern: "repo/build/out"},
+		{Prefix: ".", Pattern: "local"},
+		{Prefix: "repo", Pattern: "repo"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, pruned, err := registry.Discover(
+		context.Background(),
+		Filter{
+			MaxDepth:     -1,
+			CallDeadline: testCallDeadline(),
+		},
+	)
+	if err != nil || pruned.Excluded != 0 {
+		t.Fatalf("mapped prefix excluded the served root itself: %+v, %v", pruned, err)
+	}
+	if !registry.excluded(filepath.Join(root, "build", "out")) ||
+		!registry.excluded(filepath.Join(root, "local")) {
+		t.Fatal("precomputed exclusion prefix did not match")
+	}
+}
+
 func mustRunnerRegistry(t *testing.T) *runner.Registry {
 	t.Helper()
 	registry, err := runnertest.NewRegistry(testRegistration(fakeJustRunner{}))
@@ -1255,6 +1292,39 @@ func TestDiscoverAdmitsRegisteredWorktreeWithoutWideningScan(t *testing.T) {
 	worktree := projectAt(t, projects, "project/.wt/feature").Worktree
 	if worktree == nil || worktree.MainCheckout != "project" {
 		t.Fatalf("worktree annotation = %#v, want main checkout project", worktree)
+	}
+}
+
+func TestDiscoverNestedWorktreeThroughSymlinkedWorkspace(t *testing.T) {
+	base := canonicalTempDir(t)
+	root := filepath.Join(base, "workspace")
+	mainDir := filepath.Join(root, "project")
+	worktreeDir := filepath.Join(mainDir, ".wt", "feature")
+	writeFile(t, filepath.Join(mainDir, "justfile"), "main")
+	writeFile(t, filepath.Join(worktreeDir, "justfile"), "worktree")
+	writeRelativeWorktreeMarkers(t, mainDir, worktreeDir, "feature")
+	alias := filepath.Join(t.TempDir(), "workspace")
+	if err := os.Symlink(base, alias); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+
+	registry, err := NewRegistry(filepath.Join(alias, "workspace"), mustRunnerRegistry(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projects, _, err := registry.Discover(
+		context.Background(),
+		Filter{CallDeadline: testCallDeadline(), Path: ".", MaxDepth: 1},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := projectAt(t, projects, "project/.wt/feature")
+	if len(project.Errors) != 0 {
+		t.Fatalf("worktree discovery errors: %#v", project.Errors)
+	}
+	if project.Worktree == nil || project.Worktree.MainCheckout != "project" {
+		t.Fatalf("worktree annotation = %#v, want main checkout project", project.Worktree)
 	}
 }
 
@@ -2853,4 +2923,45 @@ func projectPaths(projects []Project) []string {
 		paths = append(paths, project.RelPath)
 	}
 	return paths
+}
+
+func TestActiveWorktreeMainRootUsesCommonRepositoryClassification(t *testing.T) {
+	for _, kind := range []string{"conventional", "absolute", "relative", "bare"} {
+		t.Run(kind, func(t *testing.T) {
+			base := canonicalTempDir(t)
+			main := filepath.Join(base, "main")
+			linked := filepath.Join(base, "linked")
+			common := filepath.Join(base, "common")
+			config := "[core]\n bare = false\n"
+			want := main
+			switch kind {
+			case "conventional":
+				common = filepath.Join(main, ".git")
+			case "absolute":
+				config += " worktree = " + filepath.ToSlash(main) + "\n"
+			case "relative":
+				config += " worktree = ../main\n"
+			case "bare":
+				config = "[core]\n bare = true\n"
+				want = ""
+			}
+			if err := os.MkdirAll(main, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			writeConfiguredCommonWorktreeMarkers(t, common, linked, "linked", config, true)
+			active, found, err := ResolveActiveWorktree(linked)
+			if err != nil || !found || active.Root != linked {
+				t.Fatalf("active worktree = %+v, %t, %v", active, found, err)
+			}
+			// Classification must use the validated git dir, not re-read this marker.
+			writeErr := os.WriteFile(filepath.Join(linked, ".git"), []byte("changed"), 0o600)
+			if writeErr != nil {
+				t.Fatal(writeErr)
+			}
+			got, err := active.MainRoot()
+			if err != nil || got != want {
+				t.Fatalf("main checkout = %q, %v, want %q", got, err, want)
+			}
+		})
+	}
 }

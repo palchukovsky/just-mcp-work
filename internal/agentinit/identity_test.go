@@ -106,6 +106,7 @@ func TestAntigravityIdentityWorktreeUsesItsOwnRoot(t *testing.T) {
 	}
 	options := nativeTestOptions(t, nested, "antigravity")
 	options.AntigravityServerName = "jmw-worktree"
+	options.NewScope = true
 	result, err := Apply(options)
 	if err != nil || result.Scope != worktree {
 		t.Fatalf("worktree scope = %q, want %q: %v", result.Scope, worktree, err)
