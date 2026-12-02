@@ -111,7 +111,8 @@ check-semgrep:
 check-semgrep:
     & "{{ venv_python }}" -m unittest scripts/dev_test.py
     & "{{ venv_python }}" scripts/dev.py semgrep-scan "{{ semgrep }}"
-    & "{{ venv_python }}" scripts/dev.py semgrep-test "{{ semgrep }}"
+    # Semgrep's Windows fixture workers otherwise race on its shared settings file.
+    $env:PYTHON_CPU_COUNT='1'; & "{{ venv_python }}" scripts/dev.py semgrep-test "{{ semgrep }}"
 
 # Run all project checks, including the MCP smoke test.
 verify: check
