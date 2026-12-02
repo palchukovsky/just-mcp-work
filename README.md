@@ -5,6 +5,7 @@
 [![Latest release][release-version-badge]][releases]
 [![Go][go-badge]][go-cache]
 [![License: MIT][license-badge]][license]
+[![Just MCP Work on Glama][glama-badge]][glama-listing]
 
 > Just work with your workspace - over MCP.
 
@@ -166,6 +167,8 @@ per runner, the run lifecycle, and the MCP tool reference.
 [release-badge]: https://github.com/palchukovsky/just-mcp-work/actions/workflows/release.yml/badge.svg
 [release-workflow]: https://github.com/palchukovsky/just-mcp-work/actions/workflows/release.yml
 [release-version-badge]: https://img.shields.io/github/v/release/palchukovsky/just-mcp-work
+[glama-badge]: https://glama.ai/mcp/servers/palchukovsky/just-mcp-work/badges/score.svg
+[glama-listing]: https://glama.ai/mcp/servers/palchukovsky/just-mcp-work
 [releases]: https://github.com/palchukovsky/just-mcp-work/releases
 [latest-release]: https://github.com/palchukovsky/just-mcp-work/releases/latest
 [linux-amd64-download]: https://github.com/palchukovsky/just-mcp-work/releases/latest/download/just-mcp-work_linux_amd64.tar.gz
