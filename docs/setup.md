@@ -173,7 +173,10 @@ otherwise at `--dir`. A linked worktree of a bare repository has no main
 checkout, so `init` there needs `--new-scope`. Pass `--new-scope` to create a
 policy at `--dir` (at the worktree root when `--dir` is inside a linked
 worktree) instead of using the one the search found; `init` then names the
-policy the new one shadows.
+policy the new one shadows. `--new-scope` still searches past the new location
+to name that policy, so a broken spot there - a `.just-mcp-work.json` that is a
+symlink or a directory, or a main checkout whose Git configuration `init`
+refuses - stops it with that error; repair that spot and run it again.
 When the resolved scope is outside `--dir`, `init` and `init --dry-run`
 report the workspace root and every file they write or would write outside
 `--dir` on stderr.
