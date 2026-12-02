@@ -7,7 +7,7 @@ command with Cline. Run the commands from the workspace you want Cline to use.
 
 Download the archive for your platform and `checksums.txt` from the
 [latest release](https://github.com/palchukovsky/just-mcp-work/releases/latest).
-Verify the archive's SHA-256, extract it, and put `just-mcp-work` on `PATH`
+Verify the archive's SHA256 checksum, extract it, and put `just-mcp-work` on `PATH`
 (`just-mcp-work.exe` on Windows). If you have the Go toolchain, you can also
 install from source:
 
