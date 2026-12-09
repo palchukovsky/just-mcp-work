@@ -681,7 +681,9 @@ A program that has to prove that a gate passed reads this record, not a receipt.
   out: when the run is in a linked worktree and `VIRTUAL_ENV` points into that
   repository's main checkout, `VIRTUAL_ENV`, `VIRTUAL_ENV_PROMPT`, and the
   environment's directory in `PATH` are removed, as `deactivate` does, so a
-  Python recipe uses the worktree's own `.venv`.
+  Python recipe uses the worktree's own `.venv`. When the Git metadata of the
+  run's checkout is damaged and that environment may be in the main checkout,
+  the run ends with `spawn_error`; an environment anywhere else changes nothing.
 - `run_task` and `start_task` take `env`, an object of variables for that one
   run, such as `{"JAVA_HOME": "/opt/jdk"}`. They win over everything the run
   gets otherwise. The runner itself is still found through the server's own

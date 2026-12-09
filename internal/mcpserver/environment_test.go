@@ -279,35 +279,101 @@ func TestRunsUseTheVenvOfTheirCheckout(t *testing.T) {
 	}
 }
 
-// TestRunIsRefusedWhenItsWorktreeCannotBeResolved breaks the registry entry of
-// the worktree: passing the environment on would risk the main checkout's.
-func TestRunIsRefusedWhenItsWorktreeCannotBeResolved(t *testing.T) {
-	server := newCheckoutTestServer(t)
-	entry := filepath.Join(
-		server.workspace.Root(), checkoutMain, ".git", "worktrees", "feature", "gitdir",
-	)
-	if err := os.WriteFile(entry, []byte("elsewhere\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, testCase := range []struct {
-		name string
-		venv string
-		want runstore.Status
+// TestUnresolvedWorktreeRefusesOnlyItsMainCheckoutsVenv breaks the link between a
+// worktree and its repository in every way a run can meet. Only the environment
+// of that repository's main checkout is at risk then, so only it stops the run.
+func TestUnresolvedWorktreeRefusesOnlyItsMainCheckoutsVenv(t *testing.T) {
+	for _, broken := range []struct {
+		spoil func(mainDir, worktree string) error
+		name  string
 	}{
-		{name: "no active venv", want: runstore.StatusOK},
-		{name: "active venv", venv: t.TempDir(), want: runstore.StatusSpawnError},
+		{
+			name: "registry entry names another place",
+			spoil: func(mainDir, _ string) error {
+				entry := filepath.Join(mainDir, ".git", "worktrees", "feature", "gitdir")
+				return os.WriteFile(entry, []byte("elsewhere\n"), 0o600)
+			},
+		},
+		{
+			name: "marker names a repository that moved away",
+			spoil: func(mainDir, worktree string) error {
+				gone := filepath.Join(filepath.Dir(mainDir), "gone", ".git", "worktrees", "feature")
+				return os.WriteFile(filepath.Join(worktree, ".git"), []byte("gitdir: "+gone+"\n"), 0o600)
+			},
+		},
+		{
+			name: "marker is damaged",
+			spoil: func(_, worktree string) error {
+				return os.WriteFile(filepath.Join(worktree, ".git"), []byte("damaged\n"), 0o600)
+			},
+		},
+		{
+			name: "repository has a per-worktree configuration",
+			spoil: func(mainDir, _ string) error {
+				gitDir := filepath.Join(mainDir, ".git")
+				config := []byte("[core]\n\tbare = false\n[extensions]\n\tworktreeConfig = true\n")
+				return errors.Join(
+					os.WriteFile(filepath.Join(gitDir, "config"), config, 0o600),
+					os.WriteFile(filepath.Join(gitDir, "config.worktree"), nil, 0o600),
+				)
+			},
+		},
+		{
+			name: "marker is a symbolic link",
+			spoil: func(mainDir, worktree string) error {
+				marker := filepath.Join(worktree, ".git")
+				return errors.Join(os.Remove(marker), os.Symlink(filepath.Join(mainDir, ".git"), marker))
+			},
+		},
 	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			t.Setenv("VIRTUAL_ENV", testCase.venv)
-			_, receipt, err := server.runShellCommand(context.Background(), nil, runShellCommandInput{
-				Command: "echo ran", WorkingDirectory: checkoutWorktree,
-			})
-			if err != nil {
+		t.Run(broken.name, func(t *testing.T) {
+			server := newCheckoutTestServer(t)
+			mainDir := filepath.Join(server.workspace.Root(), filepath.FromSlash(checkoutMain))
+			worktree := filepath.Join(server.workspace.Root(), filepath.FromSlash(checkoutWorktree))
+			if err := broken.spoil(mainDir, worktree); err != nil {
+				t.Skipf("the link cannot be broken this way here: %v", err)
+			}
+			repository := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(repository, ".git", "worktrees"), 0o750); err != nil {
 				t.Fatal(err)
 			}
-			refused := strings.Contains(receipt.Message, "check VIRTUAL_ENV")
-			if receipt.Status != testCase.want || refused != (testCase.venv != "") {
-				t.Errorf("run = %#v, want status %q", receipt, testCase.want)
+			for _, testCase := range []struct {
+				name string
+				venv string
+				want runstore.Status
+			}{
+				{name: "none", want: runstore.StatusOK},
+				{name: "outside any checkout", venv: t.TempDir(), want: runstore.StatusOK},
+				{
+					name: "of another repository",
+					venv: filepath.Join(repository, ".venv"),
+					want: runstore.StatusOK,
+				},
+				{
+					name: "of the worktree",
+					venv: filepath.Join(worktree, ".venv"),
+					want: runstore.StatusOK,
+				},
+				{
+					name: "of the main checkout",
+					venv: filepath.Join(mainDir, ".venv"),
+					want: runstore.StatusSpawnError,
+				},
+			} {
+				t.Run(testCase.name, func(t *testing.T) {
+					t.Setenv("VIRTUAL_ENV", testCase.venv)
+					_, receipt, err := server.runShellCommand(context.Background(), nil, runShellCommandInput{
+						Command: "echo ran", WorkingDirectory: checkoutWorktree,
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					refused := strings.Contains(receipt.Message, "check VIRTUAL_ENV")
+					if receipt.Status != testCase.want ||
+						refused != (testCase.want == runstore.StatusSpawnError) {
+						t.Errorf("run = %#v, want status %q", receipt, testCase.want)
+					}
+				})
 			}
 		})
 	}
