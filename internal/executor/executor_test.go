@@ -58,6 +58,59 @@ func TestAwaitKeepsZeroExitWhenDrainingOutputFails(t *testing.T) {
 	}
 }
 
+func TestDeniedWriteReportsOnlyScopedRefusals(t *testing.T) {
+	const refusal = "sh: refused: Operation not permitted"
+	for _, testCase := range []struct {
+		name   string
+		status runstore.Status
+		stderr string
+		want   string
+		scope  []string
+	}{
+		{name: "unscoped", status: runstore.StatusOK, stderr: refusal},
+		{name: "silent", status: runstore.StatusOK, scope: []string{"/scope"}},
+		{
+			name:   "other error",
+			status: runstore.StatusOK,
+			scope:  []string{"/scope"},
+			stderr: "sh: refused: Permission denied",
+		},
+		{
+			name:   "failed run",
+			status: runstore.StatusNonzero,
+			scope:  []string{"/scope"},
+			stderr: refusal,
+		},
+		{
+			name:   "refused line among others",
+			status: runstore.StatusOK,
+			scope:  []string{"/scope"},
+			stderr: "first\n" + refusal + "\nlast\n",
+			want:   `"` + refusal + `"`,
+		},
+		{
+			name:   "long line",
+			status: runstore.StatusOK,
+			scope:  []string{"/scope"},
+			stderr: refusal + strings.Repeat("x", 1024),
+			want:   refusal + strings.Repeat("x", 512-len(refusal)) + `..."`,
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			err := deniedWrite(testCase.status, testCase.scope, testCase.stderr)
+			if testCase.want == "" {
+				if err != nil {
+					t.Fatalf("deniedWrite = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), testCase.want) {
+				t.Fatalf("deniedWrite = %v, want it to quote %s", err, testCase.want)
+			}
+		})
+	}
+}
+
 func TestRunMetaReturnsDeepCopy(t *testing.T) {
 	run := &Run{meta: runstore.Meta{
 		Args:       []string{"argument"},

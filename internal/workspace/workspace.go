@@ -68,11 +68,12 @@ type Pruned struct {
 
 // Registry scans a workspace on demand. It does not retain stale project data.
 type Registry struct {
-	detection    map[string]runner.FileProbe[bool]
-	root         string
-	worktreeRoot string
-	runners      *runner.Registry
-	excludes     []exclusion
+	detection     map[string]runner.FileProbe[bool]
+	root          string
+	canonicalRoot string
+	worktreeRoot  string
+	runners       *runner.Registry
+	excludes      []exclusion
 }
 
 // Exclusion is one directory pattern discovery skips. A pattern equal to a
@@ -110,13 +111,14 @@ func NewRegistry(root string, runners *runner.Registry, excludes []Exclusion) (*
 	if err != nil {
 		return nil, fmt.Errorf("resolve active worktree: %w", err)
 	}
-	if !linked {
-		worktreeRoot, err = canonicalPathWithMissing(absRoot)
-		if err != nil {
-			return nil, fmt.Errorf("resolve canonical workspace root: %w", err)
-		}
+	canonicalRoot, err := canonicalPathWithMissing(absRoot)
+	if err != nil {
+		return nil, fmt.Errorf("resolve canonical workspace root: %w", err)
 	}
-	resolved, err := resolveExclusions(absRoot, excludes)
+	if !linked {
+		worktreeRoot = canonicalRoot
+	}
+	resolved, err := resolveExclusions(absRoot, canonicalRoot, excludes)
 	if err != nil {
 		return nil, err
 	}
@@ -125,25 +127,19 @@ func NewRegistry(root string, runners *runner.Registry, excludes []Exclusion) (*
 		detection[candidate.Name()] = runner.NewFileProbe[bool]()
 	}
 	return &Registry{
-		detection:    detection,
-		root:         absRoot,
-		worktreeRoot: worktreeRoot,
-		runners:      runners,
-		excludes:     resolved,
+		detection:     detection,
+		root:          absRoot,
+		canonicalRoot: canonicalRoot,
+		worktreeRoot:  worktreeRoot,
+		runners:       runners,
+		excludes:      resolved,
 	}, nil
 }
 
 // resolveExclusions finds root's path from each exclusion's base. Both sides
 // are compared canonically, so a base reached through a symbolic link still
 // matches the root it contains.
-func resolveExclusions(root string, excludes []Exclusion) ([]exclusion, error) {
-	if len(excludes) == 0 {
-		return nil, nil
-	}
-	canonicalRoot, err := canonicalPathWithMissing(root)
-	if err != nil {
-		return nil, fmt.Errorf("resolve canonical workspace root: %w", err)
-	}
+func resolveExclusions(root, canonicalRoot string, excludes []Exclusion) ([]exclusion, error) {
 	resolved := make([]exclusion, 0, len(excludes))
 	for _, exclude := range excludes {
 		if (exclude.Base == "") == (exclude.Prefix == "") {
@@ -188,6 +184,44 @@ func (r *Registry) Root() string { return r.root }
 // For a root inside a linked worktree, this is the worktree root rather than a
 // project subdirectory. Outside a linked worktree, it is the canonical root.
 func (r *Registry) WorktreeRoot() string { return r.worktreeRoot }
+
+// RelPath names path the way the registry does: an absolute path to the root or
+// into it becomes workspace-relative and slash-separated, whether the caller
+// spells the root as configured or with its symbolic links resolved. Any other
+// path is returned unchanged for Find and ResolveDir to judge.
+func (r *Registry) RelPath(path string) string {
+	if !filepath.IsAbs(path) {
+		return path
+	}
+	for _, root := range []string{r.root, r.canonicalRoot} {
+		if rel, err := filepath.Rel(root, path); err == nil && filepath.IsLocal(rel) {
+			return filepath.ToSlash(rel)
+		}
+	}
+	return path
+}
+
+// CheckoutRoot returns the root of the Git checkout that holds dir, a directory
+// of this workspace. Main checkouts and linked worktrees count alike: the
+// nearest directory with a .git entry wins. Where none lies below the workspace
+// root, it is WorktreeRoot.
+func (r *Registry) CheckoutRoot(dir string) (string, error) {
+	rel, err := filepath.Rel(r.root, dir)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("directory %q is outside the server root %s", dir, r.root)
+	}
+	for ; rel != "."; rel = filepath.Dir(rel) {
+		checkout := filepath.Join(r.canonicalRoot, rel)
+		_, err := os.Lstat(filepath.Join(checkout, ".git"))
+		if err == nil {
+			return checkout, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", fmt.Errorf("find the git checkout of %q: %w", dir, err)
+		}
+	}
+	return r.worktreeRoot, nil
+}
 
 // Discover scans a filtered workspace subtree and returns projects sorted by relative path.
 //
@@ -399,25 +433,31 @@ func suppressIncluded(project *Project, included map[includedProject]struct{}) b
 	return true
 }
 
-// Find discovers projects and looks up one relative project path.
+// Find discovers projects and looks up one project path, workspace-relative or
+// absolute inside the root.
 func (r *Registry) Find(
 	ctx context.Context,
-	relPath string,
+	path string,
 	deadline runner.Deadline,
 ) (Project, error) {
-	// The rejection carries the whole contract: a caller that sent an absolute
-	// path learns the expected form here instead of looking it up in the guide.
-	if issue := relPathIssue(relPath); issue != "" {
+	relPath := r.RelPath(path)
+	// The rejection carries the whole contract: a caller that sent a path of
+	// another tree learns the expected form here instead of looking it up in the
+	// guide.
+	if issue := r.relPathIssue(relPath); issue != "" {
 		return Project{}, fmt.Errorf(
-			"invalid project path %q: %s; project_path is workspace-relative, "+
-				"\".\" is the workspace root, and list_projects returns each rel_path",
-			relPath,
+			"invalid project path %q: %s; project_path is a rel_path from list_projects, "+
+				"\".\" for the server root, or an absolute path inside it",
+			path,
 			issue,
 		)
 	}
+	// The server root is named because the same worktree has another relative
+	// path under every root: a path written for one server is unknown to another.
+	unknown := fmt.Errorf("unknown project_path %q under the server root %s", path, r.root)
 	if _, err := r.ResolveDir(relPath); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return Project{}, fmt.Errorf("unknown project_path %q", relPath)
+			return Project{}, unknown
 		}
 		return Project{}, err
 	}
@@ -436,7 +476,7 @@ func (r *Registry) Find(
 			return project, nil
 		}
 	}
-	return Project{}, fmt.Errorf("unknown project_path %q", relPath)
+	return Project{}, unknown
 }
 
 func relativeDepth(base, path string) (int, error) {
@@ -469,36 +509,49 @@ func (r *Registry) scanBaseExcluded(path string) bool {
 	return false
 }
 
-// ResolveDir resolves a workspace-relative directory without following symlinks.
-// An empty path resolves to the workspace root.
-func (r *Registry) ResolveDir(relPath string) (string, error) {
+// ResolveDir resolves a directory, workspace-relative or absolute inside the
+// root, without following symlinks below the root. An empty path resolves to
+// the workspace root.
+func (r *Registry) ResolveDir(path string) (string, error) {
+	relPath := r.RelPath(path)
 	if relPath == "" {
 		relPath = "."
 	}
-	if relPathIssue(relPath) != "" {
-		return "", fmt.Errorf("invalid working directory %q", relPath)
+	if issue := r.relPathIssue(relPath); issue != "" {
+		return "", fmt.Errorf(
+			"invalid working directory %q: %s; pass a path relative to the server root "+
+				"or an absolute path inside it",
+			path,
+			issue,
+		)
 	}
-	path := r.root
+	dir := r.root
 	if relPath == "." {
-		return path, nil
+		return dir, nil
 	}
-	for component := range strings.SplitSeq(filepath.Clean(relPath), string(filepath.Separator)) {
-		path = filepath.Join(path, component)
-		info, err := os.Lstat(path)
+	relPath = filepath.Clean(filepath.FromSlash(relPath))
+	for component := range strings.SplitSeq(relPath, string(filepath.Separator)) {
+		dir = filepath.Join(dir, component)
+		info, err := os.Lstat(dir)
 		if err != nil {
 			if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
 				err = pathErr.Err
 			}
-			return "", fmt.Errorf("inspect working directory %q: %w", relPath, err)
+			return "", fmt.Errorf(
+				"inspect working directory %q under the server root %s: %w",
+				path,
+				r.root,
+				err,
+			)
 		}
 		if info.Mode()&fs.ModeSymlink != 0 {
-			return "", fmt.Errorf("working directory %q contains a symlink", relPath)
+			return "", fmt.Errorf("working directory %q contains a symlink", path)
 		}
 		if !info.IsDir() {
-			return "", fmt.Errorf("working directory %q is not a directory", relPath)
+			return "", fmt.Errorf("working directory %q is not a directory", path)
 		}
 	}
-	return path, nil
+	return dir, nil
 }
 
 func (r *Registry) inspect(
@@ -588,22 +641,17 @@ func (p *Project) empty() bool {
 	return len(p.Runners) == 0 && len(p.Errors) == 0 && len(p.Warnings) == 0
 }
 
-// relPathIssue names why path cannot address anything inside the workspace, or
-// returns an empty string when it can. The reason lives next to the rule so a
-// rejection can state it, instead of leaving the caller to guess which half of
-// the contract the path broke.
-func relPathIssue(path string) string {
-	switch {
-	case path == ".":
-		return ""
-	case path == "":
+// relPathIssue names why path, as RelPath returned it, cannot address anything
+// inside the workspace, or returns an empty string when it can. The reason lives
+// next to the rule so a rejection can state it, instead of leaving the caller to
+// guess which half of the contract the path broke.
+func (r *Registry) relPathIssue(path string) string {
+	if path == "" {
 		return "the path is empty"
-	case filepath.IsAbs(path):
-		return "the path is absolute"
 	}
 	clean := filepath.ToSlash(filepath.Clean(path))
-	if clean == ".." || strings.HasPrefix(clean, "../") {
-		return "the path leaves the workspace root"
+	if filepath.IsAbs(path) || clean == ".." || strings.HasPrefix(clean, "../") {
+		return "the path is outside the server root " + r.root
 	}
 	return ""
 }

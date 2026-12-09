@@ -748,8 +748,8 @@ func TestRunToolSchemasExposeWriteScope(t *testing.T) {
 }
 
 // TestProjectPathSchemaStatesItsFormat keeps the path contract in the schema of
-// every tool that resolves a project, so an absolute path is not the first way
-// an agent learns the parameter is workspace-relative.
+// every tool that resolves a project, so a rejected path is not the first way an
+// agent learns which forms the parameter takes.
 func TestProjectPathSchemaStatesItsFormat(t *testing.T) {
 	descriptions := projectPathSchemaDescriptions(t)
 	for _, name := range []string{"list_tasks", "run_task", "start_task"} {
@@ -1374,7 +1374,8 @@ func TestMCPServerInstructionsFollowTheShellMode(t *testing.T) {
 					// The short guide text and the full text word the clause differently.
 					clause := "use list_tasks with a project_path from list_projects"
 					if guidePath == "" {
-						clause = "Use the returned rel_path as project_path for task tools."
+						clause = "Use the returned rel_path, or an absolute path inside the server root, " +
+							"as project_path for task tools."
 					}
 					if folded := strings.Join(strings.Fields(instructions), " "); !strings.Contains(
 						folded,

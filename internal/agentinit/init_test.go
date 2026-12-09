@@ -2536,7 +2536,7 @@ func TestEnabledTextsKeepTheirBytes(t *testing.T) {
 	}{
 		"promptText": {
 			text: promptText,
-			want: "90b39254f14612d7a514d8c0784fc6fca20d250f86110ba3a271c40f1cfccd59",
+			want: "319ad3daa9271ece2a38ba44ad6e891528a6b7aa409c71a2706bc37c4ddf1d50",
 		},
 		"shortPromptText": {
 			text: shortPromptText,
@@ -2756,10 +2756,12 @@ func TestPromptReferenceCarriesMovedToolDetails(t *testing.T) {
 	byMode := map[policy.Shell][]string{
 		policy.ShellEnabled: {
 			"write_scope on run_task, start_task, run_shell_command, and start_shell_command " +
-				"restricts a run's writes to listed paths relative to worktree_root;",
+				"restricts a run's writes to listed paths relative to the root of the Git checkout " +
+				"the run works in, a linked worktree included, or to the server root outside any checkout;",
 			"task_timeout_ms on run_task, start_task, run_shell_command, and start_shell_command overrides",
 			"Task and shell execution",
-			"working_directory is workspace-relative and defaults to the workspace root.",
+			"working_directory is workspace-relative, or absolute inside the server root, " +
+				"and defaults to that root.",
 			"argv blocks bypass the shell",
 			"arguments is accepted only with an argv block_id",
 			"carries the full argv of that run, starting with the argv the block fixed",
@@ -2770,7 +2772,8 @@ func TestPromptReferenceCarriesMovedToolDetails(t *testing.T) {
 		},
 		policy.ShellDisabled: {
 			"write_scope on run_task and start_task restricts a run's writes to listed paths " +
-				"relative to worktree_root;",
+				"relative to the root of the Git checkout the run works in, a linked worktree " +
+				"included, or to the server root outside any checkout;",
 			"task_timeout_ms on run_task and start_task overrides",
 			"Task execution",
 			"through a shell path. Run data",
@@ -2781,7 +2784,7 @@ func TestPromptReferenceCarriesMovedToolDetails(t *testing.T) {
 			"for agent tasks, the agent state directory,",
 		"returns effective list as write_scope in receipt; " +
 			"macOS only, elsewhere scoped runs are refused.",
-		"returned rel_path as project_path for task tools",
+		"returned rel_path, or an absolute path inside the server root, as project_path for task tools",
 		"first 160 runes of the first description line",
 		"drops runner metadata and run statistics",
 		"limit defaults to 50 and has a maximum of 200",

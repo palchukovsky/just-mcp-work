@@ -1310,23 +1310,23 @@ func TestListTasksReportsTheFilterOfAFailedLookup(t *testing.T) {
 	}
 }
 
-// TestListTasksExplainsAnAbsoluteProjectPath keeps the rejection of an absolute
-// project_path self-contained: the answer names the expected form and both ways
-// to obtain one, so the agent does not go looking for the rule in the guide.
-func TestListTasksExplainsAnAbsoluteProjectPath(t *testing.T) {
+// TestListTasksExplainsAProjectPathOfAnotherTree keeps the rejection of an
+// absolute project_path outside the root self-contained: the answer names the
+// server root and the expected forms, so the agent does not go looking for the
+// rule in the guide.
+func TestListTasksExplainsAProjectPathOfAnotherTree(t *testing.T) {
 	server := newCatalogTestServer(t)
 	result, output, err := server.listTasks(context.Background(), nil, listTasksInput{
-		ProjectPath: server.workspace.Root(),
+		ProjectPath: t.TempDir(),
 	})
 	if err != nil || result == nil || !result.IsError || output.Error == nil {
-		t.Fatalf("list_tasks with an absolute project_path = %#v, %#v, %v", result, output, err)
+		t.Fatalf("list_tasks with a foreign project_path = %#v, %#v, %v", result, output, err)
 	}
 	for _, expected := range []string{
 		"invalid project path",
-		"the path is absolute",
-		"project_path is workspace-relative",
-		`"." is the workspace root`,
-		"list_projects returns each rel_path",
+		"the path is outside the server root " + server.workspace.Root(),
+		"project_path is a rel_path from list_projects",
+		"an absolute path inside it",
 	} {
 		if !strings.Contains(output.Error.Message, expected) {
 			t.Errorf("error %q does not mention %q", output.Error.Message, expected)
@@ -1334,10 +1334,10 @@ func TestListTasksExplainsAnAbsoluteProjectPath(t *testing.T) {
 	}
 }
 
-// TestListTasksAcceptsWorkspaceRelativeProjectPaths keeps both forms the
-// rejection points at working: "." for the root and a rel_path as list_projects
-// returns it.
-func TestListTasksAcceptsWorkspaceRelativeProjectPaths(t *testing.T) {
+// TestListTasksAcceptsEveryProjectPathForm keeps the forms the rejection points
+// at working: "." for the root, a rel_path as list_projects returns it, and the
+// absolute path of either.
+func TestListTasksAcceptsEveryProjectPathForm(t *testing.T) {
 	server := newCatalogTestServer(t)
 	nested := filepath.Join(server.workspace.Root(), "nested")
 	if err := os.MkdirAll(nested, 0o750); err != nil {
@@ -1359,7 +1359,7 @@ func TestListTasksAcceptsWorkspaceRelativeProjectPaths(t *testing.T) {
 	if relPath == "" {
 		t.Fatalf("list_projects returned no nested project: %#v", projects.Projects)
 	}
-	for _, path := range []string{".", relPath} {
+	for _, path := range []string{".", relPath, server.workspace.Root(), nested} {
 		result, output, listErr := server.listTasks(context.Background(), nil, listTasksInput{
 			ProjectPath: path,
 		})

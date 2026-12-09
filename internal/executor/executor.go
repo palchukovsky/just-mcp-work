@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
@@ -240,6 +241,10 @@ func (r *Run) await() {
 	}
 	if terminationErr != nil {
 		errText = joinErrorText(errText, terminationErr)
+	}
+	denied := deniedWrite(status, r.handle.Meta.WriteScope, r.stderrTail.String())
+	if denied != nil {
+		errText = joinErrorText(errText, denied)
 	}
 	var cleanupErr error
 	if r.cleanup != nil {
@@ -487,6 +492,35 @@ func joinErrorText(text string, err error) string {
 		return err.Error()
 	}
 	return errors.Join(errors.New(text), err).Error()
+}
+
+// deniedWrite reports a write the scope refused although the command went on to
+// exit zero: a shell list keeps only the status of its last command, so the
+// exit code alone would tell the caller that everything was written. The
+// boundary leaves no other trace than the kernel's text on stderr.
+func deniedWrite(status runstore.Status, scope []string, stderr string) error {
+	const (
+		kernelText   = "operation not permitted"
+		maxLineBytes = 512
+	)
+	if status != runstore.StatusOK || len(scope) == 0 {
+		return nil
+	}
+	for line := range strings.Lines(stderr) {
+		if !strings.Contains(strings.ToLower(line), kernelText) {
+			continue
+		}
+		line = strings.TrimSpace(line)
+		if len(line) > maxLineBytes {
+			line = strings.ToValidUTF8(line[:maxLineBytes], "") + "..."
+		}
+		return fmt.Errorf(
+			"the exit code is 0, but stderr reports a refused operation: %q; "+
+				"only write_scope is writable",
+			line,
+		)
+	}
+	return nil
 }
 
 func writeExecutorWarning(handle *runstore.Handle, err error) error {

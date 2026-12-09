@@ -428,17 +428,17 @@ and trust it exactly as much as you trust the rest of that Makefile.
 ## Write scope
 
 `run_task`, `start_task`, `run_shell_command`, and `start_shell_command` accept
-an optional `write_scope`: paths relative to the server's worktree root, the
-same root returned as `worktree_root` and used by `project_path` and
-`working_directory`. The scope belongs to that launch. It may accompany a
+an optional `write_scope`: paths relative to the root of the Git checkout that
+holds the run's directory, a linked worktree included, or to the server root
+when no checkout holds it. The scope belongs to that launch. It may accompany a
 `block_id`; `define_shell_block` does not store one. Omitting it or sending
 `null` preserves the unrestricted behavior and adds no receipt or metadata
 field.
 
 JMW rejects an empty list, an absolute or blank entry, an entry that escapes
-through `..`, one whose existing prefix resolves through a symlink outside the
-root, or a declared path whose final component is itself a symbolic link. A
-symbolic-link path must be replaced by its target in the declaration. These are
+that checkout through `..`, one whose existing prefix resolves through a symlink
+outside it, or a declared path whose final component is itself a symbolic link.
+A symbolic-link path must be replaced by its target in the declaration. These are
 MCP errors before a run is recorded or started. JMW adds the process temporary
 directory (`TMPDIR` when set, otherwise `/tmp`) to accepted scopes. For
 `agent:codex` it also adds `CODEX_HOME`, or `~/.codex` when unset; for
@@ -468,6 +468,11 @@ The kernel rejects an out-of-scope write when it is attempted with
 process inherits the restriction, including a background child that detaches and
 outlives its parent. Writes through an in-scope symlink to an outside target and
 renames from inside to outside are also rejected.
+
+A refused write does not change the run's status, which mirrors the exit code of
+the command. When a scoped command exits zero and its stderr reports a refused
+operation, the receipt's `message` says so; a program that swallows the error
+without printing it leaves no such trace.
 
 On every other OS, or when `/usr/bin/sandbox-exec` is missing, a scoped run is
 refused with `spawn_error` and never starts. There is no degraded mode.
@@ -505,7 +510,7 @@ The boundary deliberately does not cover these cases:
   SIP-protected system shell such as `/bin/sh` or `/bin/zsh` already lose them.
   A directly launched task program loses them only when the run is scoped.
 - Git writes repository metadata. In a linked worktree, the main repository's
-  common Git directory may be outside the server's worktree root and therefore
+  common Git directory is outside the root of the run's checkout and therefore
   cannot be declared. Git operations that write the index or history then fail
   under a scope.
 - The scope is opt-in and per call. It restrains only a caller that requests it,

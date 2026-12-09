@@ -170,7 +170,8 @@ Discovery
 - list_projects: path is a workspace-relative subtree (default .); max_depth
   defaults to 1 and -1 is unlimited; include_hidden defaults false; runners
   filters project runners. Excluded paths are operator-configured. Use the
-  returned rel_path as project_path for task tools.
+  returned rel_path, or an absolute path inside the server root, as project_path
+  for task tools.
 - list_tasks: names selects exact task names or IDs; name_prefix is a
   case-sensitive prefix; query is a case-insensitive substring of the task name
   or description; visibility is
@@ -218,19 +219,22 @@ Task{{if .Shell}} and shell{{end}} execution
   argv as defined. Each value reaches an ordinary executable without quoting,
   splitting, expansion, or other shell handling; a Windows batch target - a .bat
   or .cmd file, cmd.exe, msiexec - parses the command line by its own rules.
-- working_directory is workspace-relative and defaults to the workspace root.
+- working_directory is workspace-relative, or absolute inside the server root,
+  and defaults to that root.
 {{end}}
 Run data
 {{if .Shell}}- write_scope on run_task, start_task, run_shell_command, and
   start_shell_command restricts a run's writes to listed paths relative to
-  worktree_root; omitted leaves it unrestricted, empty errors; JMW adds the
-  temp directory and, for agent tasks, the agent state directory, returns
-  effective list as write_scope in receipt; macOS only, elsewhere scoped
-  runs are refused.{{else}}- write_scope on run_task and start_task restricts a run's writes to listed
-  paths relative to worktree_root; omitted leaves it unrestricted, empty errors;
-  JMW adds the temp directory and, for agent tasks, the agent state directory,
-  returns effective list as write_scope in receipt; macOS only, elsewhere scoped
-  runs are refused.{{end}}
+  the root of the Git checkout the run works in, a linked worktree included, or
+  to the server root outside any checkout; omitted leaves it unrestricted, empty
+  errors; JMW adds the temp directory and, for agent tasks, the agent state
+  directory, returns effective list as write_scope in receipt; macOS only,
+  elsewhere scoped runs are refused.{{else}}- write_scope on run_task and start_task restricts a run's writes to listed
+  paths relative to the root of the Git checkout the run works in, a linked
+  worktree included, or to the server root outside any checkout; omitted leaves
+  it unrestricted, empty errors; JMW adds the temp directory and, for agent
+  tasks, the agent state directory, returns effective list as write_scope in
+  receipt; macOS only, elsewhere scoped runs are refused.{{end}}
 {{if .Shell}}- tail_bytes is bytes from each stream's end. On run_task and run_shell_command,
   omit it to leave a completed receipt unchanged; 0 disables tails; 1..65536
   requests that tail. get_run_status, wait_run, and stop_run default to 4096;

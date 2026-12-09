@@ -579,22 +579,24 @@ func TestDiscoverKeepsPartiallyDiscoveredTasks(t *testing.T) {
 }
 
 // TestFindRejectsAndExplainsUnusablePaths keeps the rejection of a path that
-// cannot address a project, and makes it state the contract the path broke: an
-// absolute path is exactly the case that otherwise sends the caller looking for
-// the rule elsewhere.
+// cannot address a project, and makes it state the contract the path broke: a
+// path written for a server with another root is exactly the case that otherwise
+// sends the caller looking for the rule elsewhere.
 func TestFindRejectsAndExplainsUnusablePaths(t *testing.T) {
 	root := t.TempDir()
 	registry, err := NewRegistry(root, mustRunnerRegistry(t), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	outside := "the path is outside the server root " + root
 	for _, testCase := range []struct {
 		name   string
 		path   string
 		reason string
 	}{
-		{name: "absolute", path: root, reason: "the path is absolute"},
-		{name: "outside the workspace", path: "../outside", reason: "the path leaves the workspace root"},
+		{name: "absolute outside", path: t.TempDir(), reason: outside},
+		{name: "absolute sibling", path: root + "-sibling", reason: outside},
+		{name: "outside the workspace", path: "../outside", reason: outside},
 		{name: "empty", path: "", reason: "the path is empty"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -605,9 +607,9 @@ func TestFindRejectsAndExplainsUnusablePaths(t *testing.T) {
 			for _, expected := range []string{
 				fmt.Sprintf("invalid project path %q", testCase.path),
 				testCase.reason,
-				"project_path is workspace-relative",
-				`"." is the workspace root`,
-				"list_projects returns each rel_path",
+				"project_path is a rel_path from list_projects",
+				`"." for the server root`,
+				"an absolute path inside it",
 			} {
 				if !strings.Contains(findErr.Error(), expected) {
 					t.Errorf(
@@ -629,7 +631,7 @@ func TestFindUnknownProject(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			before := *calls
 			_, err := registry.Find(context.Background(), path, testCallDeadline())
-			want := fmt.Sprintf("unknown project_path %q", path)
+			want := fmt.Sprintf("unknown project_path %q under the server root %s", path, registry.Root())
 			if err == nil || err.Error() != want {
 				t.Errorf("Find(%q) error = %v, want %s", path, err, want)
 			}
@@ -756,7 +758,7 @@ func TestResolveDirErrorsNameCallerPath(t *testing.T) {
 				t.Errorf("ResolveDir error matches fs.ErrNotExist = %v", got)
 			}
 			if testCase.name == "missing" {
-				want := fmt.Sprintf("unknown project_path %q", testCase.path)
+				want := fmt.Sprintf("unknown project_path %q under the server root %s", testCase.path, root)
 				if findErr.Error() != want {
 					t.Errorf("Find error = %q, want %q", findErr, want)
 				}
@@ -782,9 +784,10 @@ func assertCallerPathError(
 	if !strings.Contains(message, fmt.Sprintf("%q", callerPath)) {
 		t.Errorf("%s error = %q, want quoted caller path %q", name, message, callerPath)
 	}
-	for _, privateRoot := range []string{root, canonicalRoot} {
-		if strings.Contains(message, privateRoot) {
-			t.Errorf("%s error contains registry root %q: %s", name, privateRoot, message)
+	// The root may be named, but never glued to the path in place of the caller's.
+	for _, base := range []string{root, canonicalRoot} {
+		if resolved := filepath.Join(base, callerPath); strings.Contains(message, resolved) {
+			t.Errorf("%s error contains resolved path %q: %s", name, resolved, message)
 		}
 	}
 }
@@ -817,6 +820,101 @@ func TestResolveDir(t *testing.T) {
 	}
 	if _, err := registry.ResolveDir("linked"); err == nil {
 		t.Fatal("ResolveDir followed a directory symlink")
+	}
+	if _, err := registry.ResolveDir(filepath.Join(root, "linked")); err == nil {
+		t.Fatal("ResolveDir followed a directory symlink given as an absolute path")
+	}
+}
+
+// TestAbsolutePathsInsideTheRootNameTheSameDirectory covers the form an agent
+// gets its own directory in. The root is reached through a symbolic link, so
+// both the configured spelling and the resolved one have to work.
+func TestAbsolutePathsInsideTheRootNameTheSameDirectory(t *testing.T) {
+	base := canonicalTempDir(t)
+	resolvedRoot := filepath.Join(base, "workspace")
+	writeFile(t, filepath.Join(resolvedRoot, "project", "justfile"), "fixture")
+	root := filepath.Join(base, "alias")
+	if err := os.Symlink(resolvedRoot, root); err != nil {
+		t.Skipf("directory symlinks unavailable: %v", err)
+	}
+	registry, err := NewRegistry(root, mustRunnerRegistry(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, testCase := range []struct{ path, relPath string }{
+		{path: root, relPath: "."},
+		{path: resolvedRoot, relPath: "."},
+		{path: filepath.Join(root, "project"), relPath: "project"},
+		{path: filepath.Join(resolvedRoot, "project"), relPath: "project"},
+	} {
+		if got := registry.RelPath(testCase.path); got != testCase.relPath {
+			t.Errorf("RelPath(%q) = %q, want %q", testCase.path, got, testCase.relPath)
+		}
+		want := filepath.Join(root, testCase.relPath)
+		got, resolveErr := registry.ResolveDir(testCase.path)
+		if resolveErr != nil || got != want {
+			t.Errorf("ResolveDir(%q) = %q, %v, want %q", testCase.path, got, resolveErr, want)
+		}
+	}
+	project, err := registry.Find(
+		context.Background(),
+		filepath.Join(resolvedRoot, "project"),
+		testCallDeadline(),
+	)
+	if err != nil || project.RelPath != "project" {
+		t.Errorf("Find by absolute path = %q, %v, want project", project.RelPath, err)
+	}
+	for _, path := range []string{base, resolvedRoot + "-sibling", "project", "../outside", ""} {
+		if got := registry.RelPath(path); got != path {
+			t.Errorf("RelPath(%q) = %q, want it unchanged", path, got)
+		}
+	}
+}
+
+func TestCheckoutRoot(t *testing.T) {
+	root := canonicalTempDir(t)
+	mainDir := filepath.Join(root, "project")
+	worktreeDir := filepath.Join(mainDir, ".wt", "feature")
+	for _, dir := range []string{
+		filepath.Join(root, "plain", "nested"),
+		filepath.Join(mainDir, "nested"),
+		filepath.Join(worktreeDir, "nested"),
+	} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeWorktreeMarkers(t, mainDir, worktreeDir, "feature")
+	registry, err := NewRegistry(root, mustRunnerRegistry(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, testCase := range []struct{ dir, want string }{
+		{dir: root, want: root},
+		{dir: filepath.Join(root, "plain", "nested"), want: root},
+		{dir: mainDir, want: mainDir},
+		{dir: filepath.Join(mainDir, "nested"), want: mainDir},
+		{dir: worktreeDir, want: worktreeDir},
+		{dir: filepath.Join(worktreeDir, "nested"), want: worktreeDir},
+	} {
+		got, checkoutErr := registry.CheckoutRoot(testCase.dir)
+		if checkoutErr != nil || got != testCase.want {
+			t.Errorf(
+				"CheckoutRoot(%q) = %q, %v, want %q",
+				testCase.dir, got, checkoutErr, testCase.want,
+			)
+		}
+	}
+	if got, outsideErr := registry.CheckoutRoot(filepath.Dir(root)); outsideErr == nil {
+		t.Errorf("CheckoutRoot outside the root = %q, want an error", got)
+	}
+
+	nested, err := NewRegistry(filepath.Join(worktreeDir, "nested"), mustRunnerRegistry(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := nested.CheckoutRoot(nested.Root()); err != nil || got != worktreeDir {
+		t.Errorf("CheckoutRoot under a nested root = %q, %v, want %q", got, err, worktreeDir)
 	}
 }
 

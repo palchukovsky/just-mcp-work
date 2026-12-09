@@ -79,7 +79,8 @@ flowchart TD
 - **Project** - a directory holding at least one runner. `list_projects`
   returns its workspace-relative, slash-separated path as `rel_path`, with `.`
   for the root itself. Pass that value unchanged as `project_path` to
-  `list_tasks`, `run_task`, or `start_task`.
+  `list_tasks`, `run_task`, or `start_task`. An absolute path inside the server
+  root names the same project; run records keep the relative form.
 - **Runner** - a backend detected in that directory that parses project data or
   provides a synthesized task table: `just`, `make`, `cmake`, `docker`, `go`,
   or `agent`.
@@ -722,8 +723,11 @@ same task with any arguments. Both report `runs`, `measured_runs`, `last`,
 ## Restricting a run's writes
 
 Pass `write_scope` to `run_task`, `start_task`, `run_shell_command`, or
-`start_shell_command` as a list of paths relative to `worktree_root`, the same
-base used by `project_path` and `working_directory`. It applies to that launch
+`start_shell_command` as a list of paths relative to the root of the Git
+checkout the run works in: the linked worktree for a run in a linked worktree,
+the main checkout for a run in one, and the server root for a run outside any
+checkout. The base is the same for a task and for a shell command, and it does
+not depend on where the server was started. The scope applies to that launch
 only and may accompany `block_id`; `define_shell_block` does not retain it.
 Omitting the parameter or sending `null` leaves the run unrestricted and adds
 no receipt or metadata field.
@@ -751,7 +755,12 @@ sandbox. Scoped Cursor runs use `--sandbox disabled` inside the same outer
 boundary; unrestricted runs preserve Cursor's configured sandbox setting.
 Antigravity retains its configured terminal sandbox setting.
 
-Enforcement is macOS-only. An out-of-scope write fails when attempted. On
+Enforcement is macOS-only. An out-of-scope write fails when attempted. The
+receipt's `status` still mirrors the command's own exit code, so a shell list
+whose last command succeeds ends `ok`; when its stderr reports a refused
+operation, `message` says so and quotes the line. Create a directory before you
+declare it when the program checks that its parent is writable, as `pip` does
+for its cache: the parent stays outside the scope. On
 another OS, or when `/usr/bin/sandbox-exec` is unavailable, the launch is
 refused as `spawn_error` and never starts. This boundary restricts writes, not
 reads, network, process execution, or work handed to processes outside the
@@ -928,10 +937,10 @@ field is expected and is not data loss.
 usually waiting on something, not hung.
 
 **Run something that has no task.** When the workspace policy enables shell
-tools, use `run_shell_command` with a workspace-relative `working_directory`,
-default `.`, and only when a compact receipt or a `tail_bytes` output slice is
-worth more than the full output. Shell runs land in the same ledger under the
-task ID `shell:command`, so `list_runs`,
+tools, use `run_shell_command` with a `working_directory` relative to the server
+root or absolute inside it, default `.`, and only when a compact receipt or a
+`tail_bytes` output slice is worth more than the full output. Shell runs land in
+the same ledger under the task ID `shell:command`, so `list_runs`,
 `search_run_logs`, and `get_run_logs` work on them too. This is for genuinely
 ad-hoc work, not a task hidden by a runner mode; do not edit a build file to
 expose or recreate such a task. Set `stdout_format: "json"` when a synchronous
@@ -997,10 +1006,11 @@ that question answers `no` and removes the JMW entries. If changing mode would
 leave managed instruction files outside the current `--agents` selection,
 preflight refuses and names the files and the widened selection.
 
-- `invalid project path "..."` - the path is absolute, empty, or leaves the
-  workspace root. The message states the expected form: `project_path` is
-  workspace-relative, `.` is the workspace root, and `list_projects` returns
-  each `rel_path`.
+- `invalid project path "..."` and `invalid working directory "..."` - the path
+  is empty or lies outside the server root, which the message names. A path
+  relative to another server's root is the usual cause: the same worktree is
+  `.wt/feature` under one root and `project/.wt/feature` under another. Send its
+  absolute path, which is valid under every root that contains it.
 - `unknown project_path "..."` - the path does not match the `rel_path` of any
   discovered project as `list_projects` returns it. A missing directory or
   another spelling of a real project, such as `./nested` for `nested`, lands

@@ -644,7 +644,7 @@ const (
 
 //nolint:govet,lll // Field order follows the MCP request shape; the schema help text is one string per field.
 type listTasksInput struct {
-	ProjectPath     string   `json:"project_path" jsonschema:"workspace-relative; \".\" is the root; rel_path from list_projects"`
+	ProjectPath     string   `json:"project_path" jsonschema:"workspace-relative or absolute; \".\" is the root; rel_path from list_projects"`
 	Runner          string   `json:"runner,omitempty"`
 	Names           []string `json:"names,omitempty"`
 	NamePrefix      string   `json:"name_prefix,omitempty"`
@@ -1184,10 +1184,10 @@ func singleTaskSelector(names, prefix, query bool) error {
 
 //nolint:govet,lll // Field order follows the MCP request shape; the schema help text is one string per field.
 type runTaskInput struct {
-	ProjectPath   string   `json:"project_path" jsonschema:"workspace-relative; \".\" is the root; rel_path from list_projects"`
+	ProjectPath   string   `json:"project_path" jsonschema:"workspace-relative or absolute; \".\" is the root; rel_path from list_projects"`
 	TaskID        string   `json:"task_id"`
 	Arguments     []string `json:"arguments,omitempty" jsonschema:"values"`
-	WriteScope    []string `json:"write_scope,omitempty" jsonschema:"paths relative to worktree root"`
+	WriteScope    []string `json:"write_scope,omitempty" jsonschema:"paths relative to the run's checkout root"`
 	TaskTimeoutMS *int64   `json:"task_timeout_ms,omitempty" jsonschema:"ms; omitted inherits server, 0 unlimited"`
 	MaxWaitMS     *int64   `json:"max_wait_ms,omitempty" jsonschema:"ms; 0 now, -1 complete"`
 	TailBytes     *int64   `json:"tail_bytes,omitempty" jsonschema:"tail bytes; 0 off"`
@@ -1246,7 +1246,8 @@ func (s *Server) runTask(
 	if err := validateTailBytes(input.TailBytes); err != nil {
 		return toolErrorResult(err), s.rejectedReceipt(err), nil
 	}
-	if err := s.validateWriteScope(input.WriteScope); err != nil {
+	input.ProjectPath = s.workspace.RelPath(input.ProjectPath)
+	if err := s.validateWriteScope(input.ProjectPath, input.WriteScope); err != nil {
 		return toolErrorResult(err), s.rejectedReceipt(err), nil
 	}
 	run, stats, output := s.startTaskRun(ctx, input)
@@ -1259,10 +1260,10 @@ func (s *Server) runTask(
 //nolint:lll // The schema help text is one string per field.
 type startTaskInput struct {
 	TaskTimeoutMS *int64   `json:"task_timeout_ms,omitempty" jsonschema:"ms; omitted inherits server, 0 unlimited"`
-	ProjectPath   string   `json:"project_path" jsonschema:"workspace-relative; \".\" is the root; rel_path from list_projects"`
+	ProjectPath   string   `json:"project_path" jsonschema:"workspace-relative or absolute; \".\" is the root; rel_path from list_projects"`
 	TaskID        string   `json:"task_id"`
 	Arguments     []string `json:"arguments,omitempty" jsonschema:"values"`
-	WriteScope    []string `json:"write_scope,omitempty" jsonschema:"paths relative to worktree root"`
+	WriteScope    []string `json:"write_scope,omitempty" jsonschema:"paths relative to the run's checkout root"`
 }
 
 func (s *Server) startTask(
@@ -1270,7 +1271,8 @@ func (s *Server) startTask(
 	_ *mcp.CallToolRequest,
 	input startTaskInput,
 ) (*mcp.CallToolResult, runTaskOutput, error) {
-	if err := s.validateWriteScope(input.WriteScope); err != nil {
+	input.ProjectPath = s.workspace.RelPath(input.ProjectPath)
+	if err := s.validateWriteScope(input.ProjectPath, input.WriteScope); err != nil {
 		return toolErrorResult(err), s.rejectedReceipt(err), nil
 	}
 	run, stats, output := s.startTaskRun(ctx, runTaskInput{
@@ -1286,11 +1288,22 @@ func (s *Server) startTask(
 	return nil, s.runningReceipt(run, stats, false), nil
 }
 
-func (s *Server) validateWriteScope(declared []string) error {
+// validateWriteScope refuses an unusable scope before a run is recorded. path is
+// the project path or working directory the run is asked for: it says which
+// checkout the declared paths start from.
+func (s *Server) validateWriteScope(path string, declared []string) error {
 	if declared == nil {
 		return nil
 	}
-	if _, err := writescope.Resolve(s.store.WorktreeRoot(), declared, nil); err != nil {
+	dir, err := s.workspace.ResolveDir(path)
+	if err != nil {
+		return fmt.Errorf("validate write_scope: %w", err)
+	}
+	root, err := s.workspace.CheckoutRoot(dir)
+	if err != nil {
+		return fmt.Errorf("validate write_scope: %w", err)
+	}
+	if _, err := writescope.Resolve(root, declared, nil); err != nil {
 		return fmt.Errorf("validate write_scope: %w", err)
 	}
 	return nil
@@ -1488,9 +1501,11 @@ type runShellCommandInput struct {
 	BlockID   string   `json:"block_id,omitempty" jsonschema:"define_shell_block ID; exclusive with command"`
 	Arguments []string `json:"arguments,omitempty" jsonschema:"full argv; starts with block argv"`
 
-	WorkingDirectory string `json:"working_directory,omitempty" jsonschema:"directory; default ."`
+	//nolint:lll // Struct tags must remain single string literals to preserve the MCP schema.
+	WorkingDirectory string `json:"working_directory,omitempty" jsonschema:"relative or absolute; default ."`
 
-	WriteScope []string `json:"write_scope,omitempty" jsonschema:"paths relative to worktree root"`
+	//nolint:lll // Struct tags must remain single string literals to preserve the MCP schema.
+	WriteScope []string `json:"write_scope,omitempty" jsonschema:"paths relative to the run's checkout root"`
 	//nolint:lll // Struct tags must remain single string literals to preserve the MCP schema.
 	TaskTimeoutMS *int64 `json:"task_timeout_ms,omitempty" jsonschema:"ms; omitted inherits server, 0 unlimited"`
 	MaxWaitMS     *int64 `json:"max_wait_ms,omitempty" jsonschema:"ms; 0 now, -1 complete"`
@@ -1519,9 +1534,6 @@ func (s *Server) runShellCommand(
 	if err = validateTailBytes(input.TailBytes); err != nil {
 		return toolErrorResult(err), shellCommandOutput(s.rejectedReceipt(err)), nil
 	}
-	if err = s.validateWriteScope(input.WriteScope); err != nil {
-		return toolErrorResult(err), shellCommandOutput(s.rejectedReceipt(err)), nil
-	}
 	if input.StdoutFormat != "" && input.StdoutFormat != "json" {
 		err = fmt.Errorf(`stdout_format must be omitted or "json"`)
 		return toolErrorResult(err), shellCommandOutput(s.rejectedReceipt(err)), nil
@@ -1533,6 +1545,9 @@ func (s *Server) runShellCommand(
 		input.Arguments,
 	)
 	if err != nil {
+		return toolErrorResult(err), shellCommandOutput(s.rejectedReceipt(err)), nil
+	}
+	if err = s.validateWriteScope(workingDirectory, input.WriteScope); err != nil {
 		return toolErrorResult(err), shellCommandOutput(s.rejectedReceipt(err)), nil
 	}
 	input.Command = command
@@ -1586,9 +1601,11 @@ type startShellCommandInput struct {
 	BlockID   string   `json:"block_id,omitempty" jsonschema:"define_shell_block ID; exclusive with command"`
 	Arguments []string `json:"arguments,omitempty" jsonschema:"full argv; starts with block argv"`
 
-	WorkingDirectory string `json:"working_directory,omitempty" jsonschema:"directory; default ."`
+	//nolint:lll // Struct tags must remain single string literals to preserve the MCP schema.
+	WorkingDirectory string `json:"working_directory,omitempty" jsonschema:"relative or absolute; default ."`
 
-	WriteScope []string `json:"write_scope,omitempty" jsonschema:"paths relative to worktree root"`
+	//nolint:lll // Struct tags must remain single string literals to preserve the MCP schema.
+	WriteScope []string `json:"write_scope,omitempty" jsonschema:"paths relative to the run's checkout root"`
 }
 
 func (s *Server) startShellCommand(
@@ -1596,15 +1613,15 @@ func (s *Server) startShellCommand(
 	_ *mcp.CallToolRequest,
 	input startShellCommandInput,
 ) (*mcp.CallToolResult, runTaskOutput, error) {
-	if err := s.validateWriteScope(input.WriteScope); err != nil {
-		return toolErrorResult(err), s.rejectedReceipt(err), nil
-	}
 	command, argv, workingDirectory, err := s.resolveShellCommand(
 		input.Command,
 		input.BlockID,
 		input.WorkingDirectory,
 		input.Arguments,
 	)
+	if err == nil {
+		err = s.validateWriteScope(workingDirectory, input.WriteScope)
+	}
 	if err != nil {
 		return toolErrorResult(err), s.rejectedReceipt(err), nil
 	}
@@ -1625,7 +1642,7 @@ func (s *Server) startShellRun(
 	ctx context.Context,
 	input runShellCommandInput,
 ) (*executor.Run, *runstats.Stats, runTaskOutput) {
-	workingDirectory := canonicalWorkingDirectory(input.WorkingDirectory)
+	workingDirectory := s.canonicalWorkingDirectory(input.WorkingDirectory)
 	args := []string{input.Command}
 	if len(input.Arguments) > 0 {
 		args = append([]string(nil), input.Arguments...)
@@ -1727,7 +1744,11 @@ func (s *Server) startRun(
 		extra := make([]string, 1, len(runnerWriteScope)+1)
 		extra[0] = os.TempDir()
 		extra = append(extra, runnerWriteScope...)
-		scope, err := s.resolveWriteScope(handle.WorktreeRoot(), declaredWriteScope, extra)
+		root, err := s.workspace.CheckoutRoot(handle.Meta.CWD)
+		if err != nil {
+			return nil, stats, receiptForHandle(handle, s.reject(handle, err))
+		}
+		scope, err := s.resolveWriteScope(root, declaredWriteScope, extra)
 		if err != nil {
 			return nil, stats, receiptForHandle(handle, s.reject(handle, err))
 		}
@@ -2591,6 +2612,7 @@ func (s *Server) listRuns(
 		}
 		statuses[status] = struct{}{}
 	}
+	input.ProjectPath = s.workspace.RelPath(input.ProjectPath)
 	page, err := s.store.ListRecentPage(listRunsScanLimit, input.Cursor)
 	if err != nil {
 		return toolErrorResult(err), listRunsOutput{Error: newToolError(err)}, nil
@@ -2911,11 +2933,11 @@ func maxDuration(value, minimum time.Duration) time.Duration {
 	return value
 }
 
-func canonicalWorkingDirectory(value string) string {
+func (s *Server) canonicalWorkingDirectory(value string) string {
 	if value == "" {
 		return "."
 	}
-	return filepath.ToSlash(filepath.Clean(value))
+	return filepath.ToSlash(filepath.Clean(s.workspace.RelPath(value)))
 }
 
 func validUTF8Page(data []byte) ([]byte, error) {

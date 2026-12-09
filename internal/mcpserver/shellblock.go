@@ -21,7 +21,7 @@ type shellBlock struct {
 
 type defineShellBlockInput struct {
 	Command          string   `json:"command,omitempty" jsonschema:"shell text"`
-	WorkingDirectory string   `json:"working_directory,omitempty" jsonschema:"workspace directory; default root"` //nolint:lll // Struct tags preserve the MCP schema.
+	WorkingDirectory string   `json:"working_directory,omitempty" jsonschema:"relative or absolute; default ."` //nolint:lll // Struct tags preserve the MCP schema.
 	Argv             []string `json:"argv,omitempty" jsonschema:"exact argv; no shell"`
 }
 
@@ -66,7 +66,7 @@ func (s *Server) defineShellBlock(
 		err := fmt.Errorf("argv[0] must not be empty")
 		return toolErrorResult(err), defineShellBlockOutput{Error: newToolError(err)}, nil
 	}
-	workingDirectory := canonicalWorkingDirectory(input.WorkingDirectory)
+	workingDirectory := s.canonicalWorkingDirectory(input.WorkingDirectory)
 	if _, err := s.workspace.ResolveDir(workingDirectory); err != nil {
 		return toolErrorResult(err), defineShellBlockOutput{Error: newToolError(err)}, nil
 	}
