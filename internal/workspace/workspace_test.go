@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
+	"github.com/palchukovsky/just-mcp-work/internal/runner/cmake"
 	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
 )
 
@@ -1292,6 +1293,46 @@ func TestDiscoverAdmitsRegisteredWorktreeWithoutWideningScan(t *testing.T) {
 	worktree := projectAt(t, projects, "project/.wt/feature").Worktree
 	if worktree == nil || worktree.MainCheckout != "project" {
 		t.Fatalf("worktree annotation = %#v, want main checkout project", worktree)
+	}
+}
+
+// TestDiscoverKeepsWorktreeAndSkipsBuildTreesAtAnyDepth covers the call an agent
+// makes when a row is missing: a deeper scan must keep the worktree and must not
+// answer with the sources a build tree unpacked.
+func TestDiscoverKeepsWorktreeAndSkipsBuildTreesAtAnyDepth(t *testing.T) {
+	root := canonicalTempDir(t)
+	mainDir := filepath.Join(root, "project")
+	worktreeDir := filepath.Join(mainDir, ".wt", "feature")
+	writeWorktreeMarkers(t, mainDir, worktreeDir, "feature")
+	for _, checkout := range []string{mainDir, worktreeDir} {
+		writeFile(t, filepath.Join(checkout, "CMakeLists.txt"), "fixture")
+		for _, dependency := range []string{"first", "second"} {
+			source := filepath.Join(checkout, "build", "_deps", dependency+"-src")
+			writeFile(t, filepath.Join(source, "CMakeLists.txt"), "fixture")
+			writeFile(t, filepath.Join(source, "test", "CMakeLists.txt"), "fixture")
+		}
+	}
+	runners, err := runnertest.NewRegistry(testRegistration(cmake.New("")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The exclusion init records for a build directory it finds.
+	registry, err := NewRegistry(root, runners, []Exclusion{{Base: root, Pattern: "build"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, depth := range []int{1, 6, MaxDepthUnlimited} {
+		projects, _, err := registry.Discover(
+			context.Background(),
+			Filter{CallDeadline: testCallDeadline(), Path: ".", MaxDepth: depth},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"project", "project/.wt/feature"}
+		if got := projectPaths(projects); !reflect.DeepEqual(got, want) {
+			t.Errorf("project paths at depth %d = %#v, want %#v", depth, got, want)
+		}
 	}
 }
 
