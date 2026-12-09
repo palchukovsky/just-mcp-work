@@ -14,7 +14,10 @@ import (
 	"strings"
 )
 
-const linuxProcessStartField = 19
+const (
+	linuxProcessStartField = 19
+	linuxProcessStopped    = "T"
+)
 
 func processIdentity(pid int) (string, bool) {
 	return linuxProcessIdentity(pid, os.ReadFile, unixProcessAlive)
@@ -28,17 +31,11 @@ func linuxProcessIdentity(
 	if pid <= 0 {
 		return "", false
 	}
-	statPath := filepath.Join("/proc", strconv.Itoa(pid), "stat")
-	// #nosec G304 -- pid is a validated positive integer below the fixed /proc root.
-	stat, err := readFile(statPath)
+	stat, err := readFile(linuxStatPath(pid))
 	if err != nil {
 		return "", processAlive(pid)
 	}
-	endCommand := strings.LastIndex(string(stat), ") ")
-	if endCommand < 0 {
-		return "", true
-	}
-	fields := strings.Fields(string(stat[endCommand+2:]))
+	fields := linuxStatFields(stat)
 	if len(fields) <= linuxProcessStartField {
 		return "", true
 	}
@@ -51,6 +48,29 @@ func linuxProcessIdentity(
 		bootTime,
 		fields[linuxProcessStartField],
 	), true
+}
+
+func processStopped(pid int) bool {
+	stat, err := os.ReadFile(linuxStatPath(pid))
+	if err != nil {
+		return false
+	}
+	fields := linuxStatFields(stat)
+	return len(fields) > 0 && fields[0] == linuxProcessStopped
+}
+
+func linuxStatPath(pid int) string {
+	return filepath.Join("/proc", strconv.Itoa(pid), "stat")
+}
+
+// linuxStatFields returns the stat fields after the command name, starting with
+// the process state. The name is in parentheses and may itself hold spaces.
+func linuxStatFields(stat []byte) []string {
+	endCommand := strings.LastIndex(string(stat), ") ")
+	if endCommand < 0 {
+		return nil
+	}
+	return strings.Fields(string(stat[endCommand+2:]))
 }
 
 func linuxBootTime() string {

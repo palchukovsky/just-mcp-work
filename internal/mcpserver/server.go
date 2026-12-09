@@ -1131,6 +1131,7 @@ type runDetails struct {
 	PID                 int               `json:"pid,omitempty"`
 	OwnerPID            int               `json:"owner_pid,omitempty"`
 	ProcessAlive        *bool             `json:"process_alive,omitempty"`
+	ProcessStopped      bool              `json:"process_stopped,omitempty"`
 	OwnedByThis         *bool             `json:"owned_by_this_server,omitempty"`
 	StartedAt           *time.Time        `json:"started_at,omitempty"`
 	EndedAt             *time.Time        `json:"ended_at,omitempty"`
@@ -2658,6 +2659,7 @@ func (s *Server) runDetails(meta runstore.Meta, predicted *runstats.Stats) (*run
 		OwnedByThis:     new(owned),
 		StartedAt:       &startedAt,
 		LastOutputAt:    &lastOutput,
+		ProcessStopped:  processAlive && runstore.ProcessStopped(meta.PID),
 		LastOutputAgeMS: age,
 		NoOutputYet:     new(logState.NoOutputYet),
 		StdoutBytes:     logState.StdoutBytes,

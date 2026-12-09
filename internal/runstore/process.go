@@ -17,6 +17,11 @@ func ProcessIdentity(pid int) string {
 // ProcessMatches reports whether pid is alive and still has the expected identity.
 func ProcessMatches(pid int, expected string) bool { return processMatches(pid, expected) }
 
+// ProcessStopped reports whether a job-control signal such as SIGSTOP or SIGTTIN
+// has suspended pid. Only Linux and macOS expose the state; elsewhere the answer
+// is always false.
+func ProcessStopped(pid int) bool { return processStopped(pid) }
+
 func processMatches(pid int, expected string) bool {
 	identity, alive := processIdentity(pid)
 	if !alive {

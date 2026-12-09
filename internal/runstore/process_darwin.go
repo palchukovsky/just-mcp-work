@@ -13,6 +13,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// darwinProcessStopped is SSTOP from sys/proc.h, which x/sys/unix does not export.
+const darwinProcessStopped = 4
+
 func processIdentity(pid int) (string, bool) {
 	if pid <= 0 || uint64(pid) > math.MaxInt32 {
 		return "", false
@@ -28,4 +31,9 @@ func processIdentity(pid int) (string, bool) {
 	}
 	started := process.Proc.P_starttime
 	return fmt.Sprintf("darwin:%d:%d", started.Sec, started.Usec), true
+}
+
+func processStopped(pid int) bool {
+	process, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	return err == nil && process.Proc.P_stat == darwinProcessStopped
 }

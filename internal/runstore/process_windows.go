@@ -52,3 +52,5 @@ func processIdentity(pid int) (string, bool) {
 	created := uint64(creation.HighDateTime)<<32 | uint64(creation.LowDateTime)
 	return fmt.Sprintf("windows:%d", created), true
 }
+
+func processStopped(int) bool { return false }

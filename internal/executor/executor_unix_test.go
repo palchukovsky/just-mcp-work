@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/palchukovsky/just-mcp-work/internal/runstore"
+	"golang.org/x/sys/unix"
 )
 
 func TestExecuteTimeoutKillsProcessGroup(t *testing.T) {
@@ -84,6 +85,36 @@ func TestStopWaitsForGraceBeforeSIGKILL(t *testing.T) {
 	const grace = time.Second
 	if elapsed := stopHelperProcess(t, "child", grace); elapsed < grace {
 		t.Fatalf("stop took %s, want at least %s before SIGKILL", elapsed, grace)
+	}
+}
+
+// A process that only leads its own group stays in the client's session, keeps
+// the client's terminal and is stopped by SIGTTIN on its first read from it.
+func TestStartGivesTheProcessItsOwnSession(t *testing.T) {
+	root := t.TempDir()
+	store, err := runstore.NewForWorktree(root, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := store.Begin(runstore.Meta{TaskID: "test:session"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := Start(helperCommand("sleep", ""), handle, Config{Timeout: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := run.Meta().PID
+	session, sessionErr := unix.Getsid(pid)
+	group, groupErr := unix.Getpgid(pid)
+	if stopErr := run.Stop(); stopErr != nil {
+		t.Fatal(stopErr)
+	}
+	if sessionErr != nil || groupErr != nil {
+		t.Fatalf("read process session and group: %v, %v", sessionErr, groupErr)
+	}
+	if session != pid || group != pid {
+		t.Fatalf("session = %d, group = %d, want both to be the process %d", session, group, pid)
 	}
 }
 

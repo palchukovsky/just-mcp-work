@@ -691,6 +691,52 @@ func TestStartedRunIgnoresRequestCancellation(t *testing.T) {
 	stopRunOrFail(t, server, started.RunID)
 }
 
+func TestShellReadFromStdinSeesEndOfInput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the command is a POSIX shell command")
+	}
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
+	_, receipt, err := server.runShellCommand(
+		context.Background(),
+		nil,
+		runShellCommandInput{Command: "read -r x; echo status=$?", TailBytes: new(int64(64))},
+	)
+	if err != nil || !receipt.OK || receipt.StdoutTail != "status=1\n" {
+		t.Fatalf("read from stdin = %#v, %v, want an immediate end of input", receipt, err)
+	}
+}
+
+func TestStoppedProcessIsReported(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("process state is readable only on macOS and Linux")
+	}
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
+	_, started, err := server.startShellCommand(
+		context.Background(),
+		nil,
+		startShellCommandInput{Command: "kill -STOP $$; echo resumed"},
+	)
+	if err != nil || started.Status != runstore.StatusRunning {
+		t.Fatalf("start = %#v, %v", started, err)
+	}
+	defer stopRunOrFail(t, server, started.RunID)
+	for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); {
+		_, status, statusErr := server.getRunStatus(
+			context.Background(),
+			nil,
+			getRunStatusInput{RunID: started.RunID},
+		)
+		if statusErr != nil || status.Status != runstore.StatusRunning {
+			t.Fatalf("status of a stopped process = %#v, %v, want running", status, statusErr)
+		}
+		if status.ProcessStopped {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("a stopped process was never reported as process_stopped")
+}
+
 func TestForeignRunIsObservableWithABoundedWait(t *testing.T) {
 	server, runID := newForeignRun(t)
 	_, status, err := server.getRunStatus(context.Background(), nil, getRunStatusInput{RunID: runID})

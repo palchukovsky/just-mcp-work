@@ -619,7 +619,9 @@ value. A completed synchronous receipt keeps a declared `ai_profile`, the
 nonempty stream byte counts, and true truncation flags, but carries no other
 lifecycle fields.
 A gate that has printed nothing for minutes and a gate about to hit its timeout
-look identical in `status` alone.
+look identical in `status` alone. `process_stopped: true` appears only when a
+signal such as `SIGSTOP` has suspended the run's own process, on macOS and
+Linux: it will not go on by itself, so stop the run.
 
 The `stats` block compares this invocation with its own history. `exact`
 aggregates runs of the same task with the same arguments, `task` aggregates the
@@ -627,6 +629,17 @@ same task with any arguments. Both report `runs`, `measured_runs`, `last`,
 `avg`, `min`, and `max` duration, `last_status`, `last_run_at`, and
 `aborted_runs`. Read `avg_duration_ms` to choose between `run_task` and
 `start_task`.
+
+### Shell, standard input, terminal
+
+- Shell text runs as `$SHELL -c` with the `SHELL` of the server's environment,
+  or `/bin/sh` when it is unset; on Windows, `%ComSpec%`, or `cmd.exe`. The
+  shell is not interactive: aliases and functions from your own shell profile,
+  or from the wrapper your client puts around its shell, do not exist there.
+- Standard input is empty. A command that reads it gets the end of input at
+  once.
+- A run has no controlling terminal. On Unix it starts in a session of its own,
+  so opening `/dev/tty` fails instead of suspending the process.
 
 ### Timeouts, termination, concurrency
 

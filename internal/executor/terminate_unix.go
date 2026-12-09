@@ -14,8 +14,13 @@ import (
 	"time"
 )
 
+// prepare starts cmd in a session of its own. The process leads a new process
+// group, which terminate signals, and it has no controlling terminal: a process
+// group alone would leave the task a background job of the terminal the MCP
+// client runs in, where the first terminal read stops it with SIGTTIN and the
+// run hangs without output.
 func prepare(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 }
 
 func attach(*exec.Cmd) (func() error, func() error, error) { return nil, nil, nil }
