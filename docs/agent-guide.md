@@ -743,7 +743,9 @@ refused as `spawn_error` and never starts. This boundary restricts writes, not
 reads, network, process execution, or work handed to processes outside the
 run's process tree. Fixed process support still permits writes to `/dev/null`,
 `/dev/zero`, `/dev/stdout`, `/dev/stderr`, and numbered inherited descriptors
-under `/dev/fd/<number>`.
+under `/dev/fd/<number>`, and to `/var/tmp/sh-thd-<number>`, where the system
+`bash` and `sh` keep here-documents. A scoped run gets `TMPPREFIX` inside the
+process temporary directory, which moves the here-documents of `zsh` there.
 
 An in-scope hard link created before the run by someone outside the boundary
 can alias an outside file and lets the run change its content. The scoped run

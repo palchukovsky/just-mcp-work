@@ -450,14 +450,20 @@ paths folded. It is returned as `write_scope` in the receipt, persisted in
 `meta.json`, and is exactly what the OS enforces.
 
 On macOS, JMW starts the run under `/usr/bin/sandbox-exec` with a profile that
-denies every file write outside the effective paths, except writes to
-`/dev/null`, `/dev/zero`, `/dev/stdout`, `/dev/stderr`, and numbered inherited
-descriptors under `/dev/fd/<number>`. The kernel rejects an out-of-scope write
-when it is attempted with `Operation not permitted`, and the file is never
-created. Every descendant process inherits the restriction, including a
-background child that detaches and outlives its parent. Writes through an
-in-scope symlink to an outside target and renames from inside to outside are
-also rejected.
+denies every file write outside the effective paths, with two exceptions:
+
+- Writes to `/dev/null`, `/dev/zero`, `/dev/stdout`, `/dev/stderr`, and numbered
+  inherited descriptors under `/dev/fd/<number>`.
+- Creating, writing and removing `/var/tmp/sh-thd-<number>`, where the system
+  `bash` and `sh` keep every here-document whatever `TMPDIR` says. No other name
+  in `/var/tmp` is writable. A scoped run can therefore also touch the
+  here-document of another shell of the same user while that file exists.
+
+The kernel rejects an out-of-scope write when it is attempted with
+`Operation not permitted`, and the file is never created. Every descendant
+process inherits the restriction, including a background child that detaches and
+outlives its parent. Writes through an in-scope symlink to an outside target and
+renames from inside to outside are also rejected.
 
 On every other OS, or when `/usr/bin/sandbox-exec` is missing, a scoped run is
 refused with `spawn_error` and never starts. There is no degraded mode.

@@ -1489,6 +1489,42 @@ func TestRunShellCommandWriteScopeEnforcesBoundaryAndPublishesRoots(t *testing.T
 	}
 }
 
+func TestScopedShellCommandWritesHereDocumentInsideTempRoot(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("write scope enforcement is available only on darwin")
+	}
+	for _, shell := range []string{"/bin/zsh", "/bin/bash", "/bin/sh"} {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			fixtureRoot := t.TempDir()
+			root := filepath.Join(fixtureRoot, "worktree")
+			temporaryRoot := filepath.Join(fixtureRoot, "tmp")
+			for _, path := range []string{filepath.Join(root, "allowed"), temporaryRoot} {
+				if err := os.MkdirAll(path, 0o750); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("SHELL", shell)
+			t.Setenv("TMPDIR", temporaryRoot)
+			server := newShellTestServer(t, root, policy.ShellEnabled)
+			_, receipt, err := server.runShellCommand(
+				context.Background(),
+				nil,
+				runShellCommandInput{
+					Command:    "cat <<'EOF' > allowed/out\nbody\nEOF",
+					WriteScope: []string{"allowed"},
+				},
+			)
+			if err != nil || !receipt.OK {
+				t.Fatalf("scoped here-document = %#v, %v, want ok", receipt, err)
+			}
+			content, err := os.ReadFile(filepath.Join(root, "allowed", "out"))
+			if err != nil || string(content) != "body\n" {
+				t.Fatalf("here-document output = %q, %v", content, err)
+			}
+		})
+	}
+}
+
 func TestRunWithoutWriteScopeKeepsReceiptAndMetadataSilent(t *testing.T) {
 	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	_, receipt, err := server.runShellCommand(

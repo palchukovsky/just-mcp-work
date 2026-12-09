@@ -28,7 +28,8 @@ func TestRenderProfileEscapesStringLiterals(t *testing.T) {
 		"  (subpath \"/tmp/quote\\\"root\")\n" +
 		"  (subpath \"/tmp/back\\\\slash\")\n" +
 		")\n" +
-		deviceWriteClause
+		deviceWriteClause +
+		hereDocumentWriteClause
 	if profile != want {
 		t.Fatalf("renderProfile() = %q, want escaped profile %q", profile, want)
 	}
@@ -222,6 +223,51 @@ func TestWrapAllowsStandardDeviceAndRejectsOutsideWrite(t *testing.T) {
 	}
 	if _, err := os.Lstat(outside); !os.IsNotExist(err) {
 		t.Fatalf("outside path exists after rejected write; Lstat error = %v", err)
+	}
+}
+
+func TestWrapAllowsSystemShellHereDocumentsAndNothingElseInVarTmp(t *testing.T) {
+	t.Parallel()
+
+	scope, err := Resolve(t.TempDir(), []string{"allowed"}, nil)
+	if err != nil {
+		t.Fatalf("Resolve() error = %v", err)
+	}
+	outside := filepath.Join("/private/var/tmp", "sh-thd-"+filepath.Base(t.TempDir())+"-other")
+	for _, test := range []struct {
+		name    string
+		command string
+		want    string
+		fails   bool
+	}{
+		{name: "here-document", command: "cat <<'EOF'\nbody\nEOF", want: "body\n"},
+		{name: "other file", command: `: > "$1"`, fails: true},
+		{name: "directory", command: `mkdir "$1"`, fails: true},
+	} {
+		for _, shell := range []string{"/bin/bash", "/bin/sh"} {
+			t.Run(test.name+" in "+shell, func(t *testing.T) {
+				t.Parallel()
+
+				// #nosec G204 -- the commands are fixed test-only strings.
+				cmd := exec.CommandContext(t.Context(), shell, "-c", test.command, "test", outside)
+				if wrapErr := Wrap(cmd, scope); wrapErr != nil {
+					t.Fatalf("Wrap() error = %v", wrapErr)
+				}
+				output, runErr := cmd.CombinedOutput()
+				if test.fails {
+					if runErr == nil || !bytes.Contains(output, []byte("Operation not permitted")) {
+						t.Fatalf("output = %q, error = %v; want a refused write", output, runErr)
+					}
+					if _, statErr := os.Lstat(outside); !os.IsNotExist(statErr) {
+						t.Fatalf("path exists after rejected write; Lstat error = %v", statErr)
+					}
+					return
+				}
+				if runErr != nil || string(output) != test.want {
+					t.Fatalf("output = %q, error = %v; want %q", output, runErr, test.want)
+				}
+			})
+		}
 	}
 }
 

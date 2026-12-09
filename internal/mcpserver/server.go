@@ -1682,6 +1682,9 @@ func (s *Server) startRun(
 		if err := writescope.Wrap(cmd, scope); err != nil {
 			return nil, stats, receiptForHandle(handle, s.reject(handle, err))
 		}
+		// zsh keeps here-documents under TMPPREFIX, /tmp/zsh by default, which is
+		// outside the scope; TMPDIR, which the scope admits, does not move it.
+		cmd.Env = append(cmd.Environ(), "TMPPREFIX="+filepath.Join(os.TempDir(), "zsh"))
 	}
 	if ctx.Err() != nil {
 		reason := fmt.Errorf("prepare process: %w", context.Cause(ctx))
@@ -2656,10 +2659,10 @@ func (s *Server) runDetails(meta runstore.Meta, predicted *runstats.Stats) (*run
 		PID:             meta.PID,
 		OwnerPID:        meta.OwnerPID,
 		ProcessAlive:    new(processAlive),
+		ProcessStopped:  processAlive && runstore.ProcessStopped(meta.PID),
 		OwnedByThis:     new(owned),
 		StartedAt:       &startedAt,
 		LastOutputAt:    &lastOutput,
-		ProcessStopped:  processAlive && runstore.ProcessStopped(meta.PID),
 		LastOutputAgeMS: age,
 		NoOutputYet:     new(logState.NoOutputYet),
 		StdoutBytes:     logState.StdoutBytes,
