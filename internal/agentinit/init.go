@@ -197,7 +197,8 @@ Task{{if .Shell}} and shell{{end}} execution
   files unless asked. run_task waits up to
   max_wait_ms (0 starts immediately; -1 waits for completion); start_task begins
   asynchronously. Arguments are positional; declared task parameters reject
-  name=value forms. Prefer start_task for long check/verify gates.
+  name=value forms, but a variadic one (kind plus or star) takes KEY=value items.
+  Prefer start_task for long check/verify gates.
 - A receipt with status: running and run_id is normal. promoted: true means the
   synchronous call continued in the background; follow run_id with wait_run or
   get_run_status, never launch the task again. Receipt fields include status,

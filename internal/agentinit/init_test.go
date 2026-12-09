@@ -2526,9 +2526,9 @@ func mustInstructionBlockDigest(
 	return digest
 }
 
-// TestEnabledTextsKeepTheirBytes pins the enabled renders to the texts released
-// before the shell mode existed: a workspace that keeps the shell tools must see
-// no change in its instructions, its guide, or its recorded digests.
+// TestEnabledTextsKeepTheirBytes pins the enabled renders. Their bytes are every
+// workspace's instructions, guide and recorded digests, so a new digest here
+// must come from a deliberate change of the text, never from a side effect.
 func TestEnabledTextsKeepTheirBytes(t *testing.T) {
 	for name, test := range map[string]struct {
 		text string
@@ -2536,7 +2536,7 @@ func TestEnabledTextsKeepTheirBytes(t *testing.T) {
 	}{
 		"promptText": {
 			text: promptText,
-			want: "172bab956f662cd529e9ea9a5265730f07804273444a98f61fccff09f2a7d5b9",
+			want: "90b39254f14612d7a514d8c0784fc6fca20d250f86110ba3a271c40f1cfccd59",
 		},
 		"shortPromptText": {
 			text: shortPromptText,

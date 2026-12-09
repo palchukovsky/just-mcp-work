@@ -359,9 +359,9 @@ func (s *Server) newMCPServer() (*mcp.Server, error) {
 		server,
 		&mcp.Tool{
 			Name: "run_task",
-			Description: "Run a discovered task. Arguments are positional; tasks with declared parameters " +
-				"reject name=value. A running receipt with run_id and promoted: true is normal: follow it; " +
-				"do not start the task again.",
+			Description: "Run a discovered task. Arguments are positional; declared parameters reject " +
+				"name=value, but a variadic one takes KEY=value items. A running receipt with run_id and " +
+				"promoted: true is normal: follow it; do not start the task again.",
 		},
 		recoverTool(withUpdateNotification(s, s.runTask)),
 	)
@@ -369,10 +369,10 @@ func (s *Server) newMCPServer() (*mcp.Server, error) {
 		server,
 		&mcp.Tool{
 			Name: "start_task",
-			Description: "Start a discovered task asynchronously. Arguments are positional; tasks with " +
-				"declared parameters reject name=value. Prefer it for long check/verify gates. A running " +
-				"receipt with run_id is normal: follow it with wait_run or get_run_status; " +
-				"do not start the task again.",
+			Description: "Start a discovered task asynchronously. Arguments are positional; declared " +
+				"parameters reject name=value, but a variadic one takes KEY=value items. Prefer it for long " +
+				"check/verify gates. A running receipt with run_id is normal: follow it with wait_run or " +
+				"get_run_status; do not start the task again.",
 		},
 		recoverTool(withUpdateNotification(s, s.startTask)),
 	)
@@ -1383,38 +1383,44 @@ func (s *Server) startTaskRun(
 
 var parameterAssignmentPrefix = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*=`)
 
+// validatePositionalTaskArguments refuses an argument that names a parameter
+// instead of standing in its place: the runner would take the whole text as the
+// value. An unknown name is refused as a likely misspelling, except in a variadic
+// parameter, whose list may well consist of KEY=value items.
 func validatePositionalTaskArguments(task runner.Task, arguments []string) error {
 	if !slices.ContainsFunc(task.Params, func(parameter runner.Param) bool {
 		return parameter.Name != ""
 	}) {
 		return nil
 	}
-	var rejectedArgument string
-	if !slices.ContainsFunc(arguments, func(argument string) bool {
-		if parameterAssignmentPrefix.MatchString(argument) {
-			rejectedArgument = argument
-			return true
+	for index, argument := range arguments {
+		prefix := parameterAssignmentPrefix.FindString(argument)
+		if prefix == "" {
+			continue
 		}
-		return false
-	}) {
-		return nil
+		parameterName := strings.TrimSuffix(prefix, "=")
+		if slices.ContainsFunc(task.Params, func(parameter runner.Param) bool {
+			return parameter.Name == parameterName
+		}) {
+			return fmt.Errorf(
+				"argument %q must be a positional value for declared parameter %q; omit the %q prefix",
+				argument,
+				parameterName,
+				prefix,
+			)
+		}
+		// Only the last parameter can be variadic; it takes every further argument.
+		receiver := task.Params[min(index, len(task.Params)-1)]
+		if receiver.Kind == runner.ParamSingular {
+			return fmt.Errorf(
+				"argument %q must be a positional value; "+
+					"declared parameter %q does not take the name=value form",
+				argument,
+				receiver.Name,
+			)
+		}
 	}
-	parameterName := strings.TrimSuffix(parameterAssignmentPrefix.FindString(rejectedArgument), "=")
-	if slices.ContainsFunc(task.Params, func(parameter runner.Param) bool {
-		return parameter.Name == parameterName
-	}) {
-		return fmt.Errorf(
-			"argument %q must be a positional value for declared parameter %q; omit the %q prefix",
-			rejectedArgument,
-			parameterName,
-			parameterName+"=",
-		)
-	}
-	return fmt.Errorf(
-		"argument %q must be a positional value; "+
-			"a task with declared parameters rejects the name=value form",
-		rejectedArgument,
-	)
+	return nil
 }
 
 //nolint:govet // Field order follows the MCP request shape.

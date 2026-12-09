@@ -261,9 +261,10 @@ Two task fields are worth reading before invoking anything:
 - `parameters` - name, kind (`singular`, `plus`, `star`), default, and doc.
   They survive `detail: compact`, because a parameterized task cannot be
   called without them. For a task with named parameters, values must be
-  positional: JMW rejects every `name=value` form, including an unknown or
-  misspelled name. A value that itself has that form, such as `FOO=bar`, cannot
-  be passed.
+  positional: JMW rejects `name=value` for a declared name, and for an unknown
+  or misspelled one where the value belongs to a `singular` parameter. A
+  variadic parameter (`plus`, `star`) takes items of that form, such as
+  `FOO=bar`.
 - `private` - the runner marked this task as an internal helper, such as a
   `just` recipe starting with `_` or carrying `[private]`. Hide them with
   `visibility: public`.

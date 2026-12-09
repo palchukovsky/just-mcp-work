@@ -105,6 +105,14 @@ func (catalog catalogRunner) ListTasks(ctx context.Context, _ string) ([]runner.
 				},
 			},
 			runner.Task{
+				Name:        "usage",
+				Description: "Report usage of the listed runs.",
+				Params: []runner.Param{
+					{Name: "period", Kind: runner.ParamSingular, Doc: "reported period"},
+					{Name: "runs", Kind: runner.ParamStar, Doc: "KEY=tree items"},
+				},
+			},
+			runner.Task{
 				Name:        "check-empty-parameter",
 				Description: "Run the debug gate with an unnamed test parameter.",
 				Params: []runner.Param{
@@ -238,14 +246,14 @@ func TestTaskArgumentsRejectAssignmentFormsBeforeRunnerValidation(t *testing.T) 
 			taskID:    "catalog:check-debug-dev",
 			arguments: []string{"pit_chekout=../pit"},
 			wantMessage: "argument \"pit_chekout=../pit\" must be a positional value; " +
-				"a task with declared parameters rejects the name=value form",
+				"declared parameter \"target\" does not take the name=value form",
 		},
 		{
 			name:      "wrong name",
 			taskID:    "catalog:check-debug-dev",
 			arguments: []string{"checkout=../pit"},
 			wantMessage: "argument \"checkout=../pit\" must be a positional value; " +
-				"a task with declared parameters rejects the name=value form",
+				"declared parameter \"target\" does not take the name=value form",
 		},
 		{
 			name:      "matching name after a positional value",
@@ -274,6 +282,13 @@ func TestTaskArgumentsRejectAssignmentFormsBeforeRunnerValidation(t *testing.T) 
 			arguments: []string{"labels=fast"},
 			wantMessage: "argument \"labels=fast\" must be a positional value for " +
 				"declared parameter \"labels\"; omit the \"labels=\" prefix",
+		},
+		{
+			name:      "singular parameter name among variadic items",
+			taskID:    "catalog:usage",
+			arguments: []string{"week", "JMW=tree", "period=week"},
+			wantMessage: "argument \"period=week\" must be a positional value for " +
+				"declared parameter \"period\"; omit the \"period=\" prefix",
 		},
 	}
 
@@ -451,6 +466,16 @@ func TestTaskArgumentsPreserveAllowedPositionalValues(t *testing.T) {
 			name:      "path equals value with declared parameters",
 			taskID:    "catalog:check-debug-dev",
 			arguments: []string{"path/to=x"},
+		},
+		{
+			name:      "KEY=value items of a plus parameter",
+			taskID:    "catalog:check-debug-options",
+			arguments: []string{"JMW=tree", "PIT=tree"},
+		},
+		{
+			name:      "KEY=value items of a star parameter after a singular one",
+			taskID:    "catalog:usage",
+			arguments: []string{"week", "JMW=tree", "PIT=tree"},
 		},
 		{
 			name:      "name=value shape without declared parameters",
