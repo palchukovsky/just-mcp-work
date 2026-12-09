@@ -128,21 +128,16 @@ func parseServeOptions(args []string) (serveOptions, string, error) {
 		"",
 		"caller AI family: "+strings.Join(familyNames(aiprofile.Declarable()), ", "),
 	)
-	timeout := flags.Duration(
-		"timeout",
-		durationEnvOr("JMW_TIMEOUT", 15*time.Minute),
-		"per-task timeout",
-	)
+	defaultTimeout, timeoutErr := durationEnvOr("JMW_TIMEOUT", 15*time.Minute)
+	timeout := flags.Duration("timeout", defaultTimeout, "per-task timeout")
+	defaultSyncDeadline, syncDeadlineErr := durationEnvOr("JMW_SYNC_DEADLINE", time.Minute)
 	syncDeadline := flags.Duration(
 		"sync-deadline",
-		durationEnvOr("JMW_SYNC_DEADLINE", time.Minute),
+		defaultSyncDeadline,
 		"default synchronous wait before a run goes on in the background, at most 110s",
 	)
-	retention := flags.Duration(
-		"retention",
-		durationEnvOr("JMW_RETENTION", 72*time.Hour),
-		"run-log retention",
-	)
+	defaultRetention, retentionErr := durationEnvOr("JMW_RETENTION", 72*time.Hour)
+	retention := flags.Duration("retention", defaultRetention, "run-log retention")
 	exclude := flags.String(
 		"exclude",
 		"",
@@ -177,6 +172,13 @@ func parseServeOptions(args []string) (serveOptions, string, error) {
 			return serveOptions{HelpOnly: true}, *root, nil
 		}
 		return serveOptions{}, *root, fmt.Errorf("parse serve flags: %w", err)
+	}
+	if err := errors.Join(
+		unlessFlagSet(flags, "timeout", timeoutErr),
+		unlessFlagSet(flags, "sync-deadline", syncDeadlineErr),
+		unlessFlagSet(flags, "retention", retentionErr),
+	); err != nil {
+		return serveOptions{}, *root, err
 	}
 	rootExplicit := rootFromEnvironment
 	aiExplicit := false
@@ -1318,16 +1320,27 @@ func envOr(name, fallback string) string {
 	return fallback
 }
 
-func durationEnvOr(name string, fallback time.Duration) time.Duration {
+// durationEnvOr returns the duration in the environment variable name, or
+// fallback when the variable is empty. Any other value is an error.
+func durationEnvOr(name string, fallback time.Duration) (time.Duration, error) {
 	value := os.Getenv(name)
 	if value == "" {
-		return fallback
+		return fallback, nil
 	}
 	duration, err := time.ParseDuration(value)
 	if err != nil {
-		return fallback
+		return 0, fmt.Errorf("%s must be a duration such as 90s, 15m or 720h, got %q", name, value)
 	}
-	return duration
+	return duration, nil
+}
+
+// unlessFlagSet returns err, which rejects the default of a flag, unless the
+// command line gives the flag a value of its own.
+func unlessFlagSet(flags *flag.FlagSet, name string, err error) error {
+	if flagWasSet(flags, name) {
+		return nil
+	}
+	return err
 }
 
 func splitCSV(value string) []string {

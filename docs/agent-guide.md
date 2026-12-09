@@ -1143,14 +1143,14 @@ preflight refuses and names the files and the widened selection.
   instructions. Tell the operator to run the fix and restart the MCP session;
   `just-mcp-work doctor --dir "<root>"` shows the same trace outside a session.
 - The MCP client reports that the server closed the connection or exited during
-  startup - `serve` rejected its command line or could not use its transport.
-  Read `startup-error.json` in the state directory of the root, which
-  `just-mcp-work doctor --dir "<root>"` prints: `error` is the refusal, `args`
-  the arguments `serve` received, `root` the directory it was started for, and
-  `time` when. Before `--root` is parsed, that directory is `JMW_ROOT` or the
-  server's working directory. A successful start from any
-  client removes it; the next refusal writes it again. Arguments are recorded
-  verbatim, so do not put secrets on `serve`'s command line.
+  startup - `serve` rejected its command line or a `JMW_*` duration in its
+  environment, or could not use its transport. Read `startup-error.json` in the
+  state directory of the root, which `just-mcp-work doctor --dir "<root>"`
+  prints: `error` is the refusal, `args` the arguments `serve` received, `root`
+  the directory it was started for, and `time` when. Before `--root` is parsed,
+  that directory is `JMW_ROOT` or the server's working directory. A successful
+  start from any client removes it; the next refusal writes it again. Arguments
+  are recorded verbatim, so do not put secrets on `serve`'s command line.
 - `--runner-mode is no longer accepted by serve; the runner policy lives in the
   workspace policy .just-mcp-work.json; run just-mcp-work init to write it or
   just-mcp-work doctor to find it` - an old managed configuration is still
@@ -1225,6 +1225,11 @@ The operator sets these; an agent cannot change them at runtime.
 | `--sync-deadline` | `JMW_SYNC_DEADLINE` | `1m` | Default wait, up to 110 s. |
 | `--retention` | `JMW_RETENTION` | `72h` | Run-log retention of this root. |
 | `--exclude` | - | none | Directories to skip on top of the policy. |
+
+Durations are written like `90s`, `15m`, or `720h`; there is no unit for days. A
+flag wins over its variable. A variable that holds no duration, such as
+`JMW_RETENTION=30d`, stops `serve` with an error that names it, unless the flag
+is given.
 
 `just-mcp-work init` writes the managed instruction block and the MCP
 configuration for the selected agents, and writes the runner and shell policy.

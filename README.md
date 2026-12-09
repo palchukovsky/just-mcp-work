@@ -121,8 +121,9 @@ Cline CLI, [register the server in Cline](llms-install.md#register-in-cline).
 | `--retention` | `JMW_RETENTION` | `72h` |
 | `--exclude` | - | None |
 
-`--sync-deadline` and `--retention` must be positive, including when set through
-their environment variables.
+Durations are written like `90s`, `15m`, or `720h`; there is no unit for days.
+`--sync-deadline` and `--retention` must be positive. `serve` does not start with
+an invalid value, whether it comes from a flag or from an environment variable.
 
 Run data is kept outside the workspace, under `~/.local/state/just-mcp-work/`
 (`%LocalAppData%\just-mcp-work\` on Windows).

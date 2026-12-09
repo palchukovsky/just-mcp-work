@@ -3468,13 +3468,73 @@ func TestParseServeOptionsResolvesDeadlinePrecedence(t *testing.T) {
 	if err != nil || options.SyncDeadline != 5*time.Second {
 		t.Fatalf("flag deadline = %v, %v, want 5s", options.SyncDeadline, err)
 	}
-	t.Setenv("JMW_SYNC_DEADLINE", "not-a-duration")
-	options, _, err = parseServeOptions(nil)
-	if err != nil || options.SyncDeadline != time.Minute {
-		t.Fatalf("fallback deadline = %v, %v, want 1m", options.SyncDeadline, err)
-	}
 	if _, _, err := parseServeOptions([]string{"unexpected"}); err == nil {
 		t.Fatal("positional arguments must be rejected")
+	}
+}
+
+// TestParseServeOptionsRejectsUnreadableEnvironmentDurations misspells each
+// variable: serve must name it, not run with the built-in value.
+func TestParseServeOptionsRejectsUnreadableEnvironmentDurations(t *testing.T) {
+	variables := map[string]string{
+		"JMW_TIMEOUT":       "--timeout",
+		"JMW_SYNC_DEADLINE": "--sync-deadline",
+		"JMW_RETENTION":     "--retention",
+	}
+	for env, flagName := range variables {
+		t.Run(env, func(t *testing.T) {
+			for other := range variables {
+				t.Setenv(other, "")
+			}
+			t.Setenv(env, "30d")
+			root := t.TempDir()
+			options, startupRoot, err := parseServeOptions([]string{"--root", root})
+			if want := env + ` must be a duration such as 90s, 15m or 720h, got "30d"`; err == nil ||
+				err.Error() != want {
+				t.Errorf("error = %v, want %s", err, want)
+			}
+			if !reflect.DeepEqual(options, serveOptions{}) || startupRoot != root {
+				t.Errorf("rejected options = %#v for %q, want none for %q", options, startupRoot, root)
+			}
+			if _, _, err := parseServeOptions([]string{flagName, "5s"}); err != nil {
+				t.Errorf("%s over an unreadable %s: %v", flagName, env, err)
+			}
+		})
+	}
+	t.Run("all", func(t *testing.T) {
+		for env := range variables {
+			t.Setenv(env, "30d")
+		}
+		_, _, err := parseServeOptions(nil)
+		for env := range variables {
+			if err == nil || !strings.Contains(err.Error(), env) {
+				t.Errorf("error = %v, want it to name %s", err, env)
+			}
+		}
+	})
+}
+
+// TestServeKeepsTheRecordedRetentionWhenItsVariableIsUnreadable guards the runs of
+// a root against a typo: other servers clean them by the retention on record.
+func TestServeKeepsTheRecordedRetentionWhenItsVariableIsUnreadable(t *testing.T) {
+	t.Setenv("JMW_TIMEOUT", "")
+	t.Setenv("JMW_SYNC_DEADLINE", "")
+	t.Setenv("JMW_RETENTION", "30d")
+	root := t.TempDir()
+	recorded := runstore.StartupFailure{Retention: 720 * time.Hour}
+	if err := runstore.WriteStartupFailure(stateHome(t), root, recorded); err != nil {
+		t.Fatal(err)
+	}
+	if err := serve([]string{"--root", root}); err == nil {
+		t.Fatal("serve accepted an unreadable JMW_RETENTION")
+	}
+	failure := readStartupFailureRecord(t, root)
+	if !strings.Contains(failure.Error, "JMW_RETENTION") {
+		t.Errorf("recorded error = %q, want it to name JMW_RETENTION", failure.Error)
+	}
+	record := filepath.Join(filepath.Dir(startupFailurePath(t, root)), "retention")
+	if got, err := os.ReadFile(record); err != nil || string(got) != "720h0m0s\n" {
+		t.Errorf("recorded retention = %q, %v, want 720h0m0s", got, err)
 	}
 }
 
