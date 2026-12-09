@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -69,6 +70,7 @@ func TestRunToolsTaskTimeoutOverrides(t *testing.T) {
 					} else if meta.TaskTimeoutMS == nil || *meta.TaskTimeoutMS != tc.wantMS {
 						t.Fatalf("persisted timeout = %v, want %d", meta.TaskTimeoutMS, tc.wantMS)
 					}
+					assertDefaultTimeout(t, receipt, meta, tc.value == nil && tc.wantMS != 0)
 				})
 				wantTimeout := 5 * time.Second
 				if tc.unlimited {
@@ -79,6 +81,37 @@ func TestRunToolsTaskTimeoutOverrides(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestLaunchToolsNameTheServersLimit keeps the limit a call inherits visible
+// before the launch, where the caller can still set its own.
+func TestLaunchToolsNameTheServersLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		want      string
+		unlimited bool
+	}{
+		{name: "limited", want: "Default task_timeout_ms: 900000."},
+		{name: "unlimited", want: "Default task_timeout_ms: 0, unlimited.", unlimited: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newTaskTimeoutTestServer(t)
+			server.config.Timeout = 15 * time.Minute
+			server.config.TimeoutUnlimited = tc.unlimited
+			withMCPClientSession(t, server, func(session *mcp.ClientSession) {
+				listed, err := session.ListTools(t.Context(), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, tool := range listed.Tools {
+					names := slices.Contains(taskTimeoutTools(), tool.Name)
+					if strings.Contains(tool.Description, tc.want) != names {
+						t.Errorf("%s description = %q, want the limit named: %t", tool.Name, tool.Description, names)
+					}
+				}
+			})
+		})
 	}
 }
 
@@ -369,6 +402,26 @@ func assertTaskTimeout(t *testing.T, receipt map[string]any, wantMS int64) {
 		}
 	} else if !present || value != float64(wantMS) {
 		t.Fatalf("receipt timeout = %#v, want %d", value, wantMS)
+	}
+}
+
+// assertDefaultTimeout expects a limit to be named as the server's exactly when
+// the call set none.
+func assertDefaultTimeout(
+	t *testing.T,
+	receipt map[string]any,
+	meta runstore.Meta,
+	want bool,
+) {
+	t.Helper()
+	inReceipt := receipt["task_timeout_default"] == true
+	if meta.TaskTimeoutDefault != want || inReceipt != want {
+		t.Fatalf(
+			"task_timeout_default: persisted %t, in the receipt %t, want %t",
+			meta.TaskTimeoutDefault,
+			inReceipt,
+			want,
+		)
 	}
 }
 

@@ -47,35 +47,37 @@ var ErrFinalMetadataPersistence = errors.New("final run metadata persistence fai
 // Meta is persisted as <run>/meta.json. AIProfile records the profile the run
 // was started under; a record whose profile this release does not recognize,
 // such as the retired unknown family of an earlier one, reads back as no
-// declared profile rather than as the family it names.
+// declared profile rather than as the family it names. TaskTimeoutDefault marks
+// a TaskTimeoutMS the call did not set: it is the server's own limit.
 //
 //nolint:govet // Field order follows the stable on-disk metadata schema.
 type Meta struct {
-	RunID           string            `json:"run_id"`
-	WorktreeRoot    string            `json:"worktree_root"`
-	ProjectPath     string            `json:"project_path,omitempty"`
-	Runner          string            `json:"runner,omitempty"`
-	TaskID          string            `json:"task_id,omitempty"`
-	Args            []string          `json:"args,omitempty"`
-	CWD             string            `json:"cwd,omitempty"`
-	WriteScope      []string          `json:"write_scope,omitempty"`
-	AIProfile       aiprofile.Profile `json:"ai_profile,omitzero"`
-	StartedAt       time.Time         `json:"started_at"`
-	EndedAt         time.Time         `json:"ended_at"`
-	DurationMS      int64             `json:"duration_ms,omitempty"`
-	TaskTimeoutMS   *int64            `json:"task_timeout_ms,omitempty"`
-	ExitCode        int               `json:"exit_code"`
-	Status          Status            `json:"status"`
-	RunnerVersion   string            `json:"runner_version,omitempty"`
-	OwnerPID        int               `json:"owner_pid,omitempty"`
-	OwnerIdentity   string            `json:"owner_identity,omitempty"`
-	PID             int               `json:"pid,omitempty"`
-	ProcessIdentity string            `json:"process_identity,omitempty"`
-	StdoutBytes     int64             `json:"stdout_bytes"`
-	StderrBytes     int64             `json:"stderr_bytes"`
-	StdoutTruncated bool              `json:"stdout_truncated,omitempty"`
-	StderrTruncated bool              `json:"stderr_truncated,omitempty"`
-	Error           string            `json:"error,omitempty"`
+	RunID              string            `json:"run_id"`
+	WorktreeRoot       string            `json:"worktree_root"`
+	ProjectPath        string            `json:"project_path,omitempty"`
+	Runner             string            `json:"runner,omitempty"`
+	TaskID             string            `json:"task_id,omitempty"`
+	Args               []string          `json:"args,omitempty"`
+	CWD                string            `json:"cwd,omitempty"`
+	WriteScope         []string          `json:"write_scope,omitempty"`
+	AIProfile          aiprofile.Profile `json:"ai_profile,omitzero"`
+	StartedAt          time.Time         `json:"started_at"`
+	EndedAt            time.Time         `json:"ended_at"`
+	DurationMS         int64             `json:"duration_ms,omitempty"`
+	TaskTimeoutMS      *int64            `json:"task_timeout_ms,omitempty"`
+	TaskTimeoutDefault bool              `json:"task_timeout_default,omitempty"`
+	ExitCode           int               `json:"exit_code"`
+	Status             Status            `json:"status"`
+	RunnerVersion      string            `json:"runner_version,omitempty"`
+	OwnerPID           int               `json:"owner_pid,omitempty"`
+	OwnerIdentity      string            `json:"owner_identity,omitempty"`
+	PID                int               `json:"pid,omitempty"`
+	ProcessIdentity    string            `json:"process_identity,omitempty"`
+	StdoutBytes        int64             `json:"stdout_bytes"`
+	StderrBytes        int64             `json:"stderr_bytes"`
+	StdoutTruncated    bool              `json:"stdout_truncated,omitempty"`
+	StderrTruncated    bool              `json:"stderr_truncated,omitempty"`
+	Error              string            `json:"error,omitempty"`
 }
 
 // LogState is a filesystem-derived snapshot of a run's two log files.

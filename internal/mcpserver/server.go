@@ -57,28 +57,36 @@ func listTasksDescription() string {
 		"use names, name_prefix, or query with detail: compact."
 }
 
+// shellTargetDescription is what both shell tools say about choosing what runs.
+const shellTargetDescription = "Pass exactly one of command and block_id from " +
+	"define_shell_block. A block_id takes no working_directory; an argv block takes arguments as " +
+	"its full argv, the block's own argv first."
+
 // runShellCommandDescription describes the ad-hoc escape hatch of this server.
 func runShellCommandDescription() string {
-	return "Run a genuinely ad-hoc command, never a task withheld by a runner mode through this or " +
-		"another shell path. Prefer run_task/start_task, or a normal shell for output too large " +
-		"for a tail. " +
+	return "Run a long or noisy ad-hoc command whose output you will likely not read; run any other " +
+		"in a normal shell. Never run a task withheld by a runner mode through this or another shell " +
+		"path; prefer run_task/start_task for a discovered one. " +
 		"A running receipt with promoted: true is normal: follow it; do not retry. " +
-		"Exactly one of command " +
-		"and block_id selects what runs; block_id comes from define_shell_block; " +
-		"working_directory must " +
-		"not accompany block_id. arguments is the full argv for an argv block, " +
-		"starting with the block's " +
-		"own argv. stdout_format=json returns stdout_json or stdout_json_error for completed output up " +
+		shellTargetDescription +
+		" stdout_format=json returns stdout_json or stdout_json_error for completed output up " +
 		"to 65536 bytes."
 }
 
 func startShellCommandDescription() string {
-	return "Start a genuinely ad-hoc command asynchronously, never a task withheld by a runner mode " +
-		"through this or another shell path. Prefer run_task/start_task, or a normal shell " +
-		"for output too " +
-		"large for a tail. Exactly one of command and block_id selects what runs; block_id comes from " +
-		"define_shell_block; working_directory must not accompany block_id. arguments is the full argv " +
-		"for an argv block, starting with the block's own argv."
+	return "Start a long or noisy ad-hoc command asynchronously; run any whose output you will read " +
+		"in a normal shell. Never run a task withheld by a runner mode through this or another shell " +
+		"path. Nothing reports completion of the run_id it returns: call wait_run before you end " +
+		"your turn. " + shellTargetDescription
+}
+
+// defaultTimeoutDescription tells a caller, before the launch, the limit a run
+// gets when the call sets none: nothing else shows it the server's settings.
+func defaultTimeoutDescription(config Config) string {
+	if config.TimeoutUnlimited {
+		return " Default task_timeout_ms: 0, unlimited."
+	}
+	return fmt.Sprintf(" Default task_timeout_ms: %d.", config.Timeout.Milliseconds())
 }
 
 // Config controls server-side execution defaults.
@@ -367,7 +375,8 @@ func (s *Server) newMCPServer() (*mcp.Server, error) {
 			Name: "run_task",
 			Description: "Run a discovered task. Arguments are positional; declared parameters reject " +
 				"name=value, but a variadic one takes KEY=value items. A running receipt with run_id and " +
-				"promoted: true is normal: follow it; do not start the task again.",
+				"promoted: true is normal: follow it; do not start the task again." +
+				defaultTimeoutDescription(s.config),
 		},
 		recoverTool(withUpdateNotification(s, s.runTask)),
 	)
@@ -378,8 +387,9 @@ func (s *Server) newMCPServer() (*mcp.Server, error) {
 			Name: "start_task",
 			Description: "Start a discovered task asynchronously. Arguments are positional; declared " +
 				"parameters reject name=value, but a variadic one takes KEY=value items. Prefer it for long " +
-				"check/verify gates. A running receipt with run_id is normal: follow it with wait_run or " +
-				"get_run_status; do not start the task again.",
+				"check/verify gates. Nothing reports completion of the run_id it returns: call wait_run " +
+				"before you end your turn; do not start the task again." +
+				defaultTimeoutDescription(s.config),
 		},
 		recoverTool(withUpdateNotification(s, s.startTask)),
 	)
@@ -399,7 +409,7 @@ func (s *Server) newMCPServer() (*mcp.Server, error) {
 			server,
 			&mcp.Tool{
 				Name:        runShellCommandTool,
-				Description: runShellCommandDescription(),
+				Description: runShellCommandDescription() + defaultTimeoutDescription(s.config),
 			},
 			recoverTool(withUpdateNotification(s, s.runShellCommand)),
 		)
@@ -408,7 +418,7 @@ func (s *Server) newMCPServer() (*mcp.Server, error) {
 			server,
 			&mcp.Tool{
 				Name:        startShellCommandTool,
-				Description: startShellCommandDescription(),
+				Description: startShellCommandDescription() + defaultTimeoutDescription(s.config),
 			},
 			recoverTool(withUpdateNotification(s, s.startShellCommand)),
 		)
@@ -1227,6 +1237,7 @@ type runDetails struct {
 	StdoutTruncated     bool              `json:"stdout_truncated,omitempty"`
 	StderrTruncated     bool              `json:"stderr_truncated,omitempty"`
 	TaskTimeoutMS       *int64            `json:"task_timeout_ms,omitempty"`
+	TaskTimeoutDefault  bool              `json:"task_timeout_default,omitempty"`
 	TimeToTaskTimeoutMS *int64            `json:"time_to_task_timeout_ms,omitempty"`
 	TimeoutMS           int64             `json:"timeout_ms,omitempty"`
 	TimeToTimeoutMS     *int64            `json:"time_to_timeout_ms,omitempty"`
@@ -1723,6 +1734,7 @@ func (s *Server) configureTaskTimeout(
 	if !config.TimeoutUnlimited {
 		timeout := config.Timeout.Milliseconds()
 		meta.TaskTimeoutMS = &timeout
+		meta.TaskTimeoutDefault = requestedMS == nil
 	}
 	return config, nil
 }
@@ -1864,8 +1876,10 @@ func (s *Server) syncWaitDuration(value *int64) (syncWait, error) {
 	return syncWait{duration: time.Duration(*value) * time.Millisecond}, nil
 }
 
-// Request cancellation only owns a run until this handler returns.
-// A promoted run is server-owned afterwards.
+// waitForSyncReceipt bounds the wait, never the run. The server owns a started
+// run whatever becomes of the request: clients give up on a long call by
+// cancelling it, and the run must still be there for wait_run. stop_run is what
+// ends it.
 func (s *Server) waitForSyncReceipt(
 	ctx context.Context,
 	request *mcp.CallToolRequest,
@@ -1901,11 +1915,14 @@ func (s *Server) waitForSyncReceipt(
 			s.stats.Invalidate()
 			output = s.finishedReceipt(run, stats, tailBytes)
 		case <-ctx.Done():
-			if err := run.Stop(); err != nil {
-				s.config.Logger.Error("cancel task run failed", "run_id", run.Snapshot().RunID, "error", err)
-			}
-			s.stats.Invalidate()
-			output = s.finishedReceipt(run, stats, tailBytes)
+			s.config.Logger.Info(
+				"request ended before its run; the run continues",
+				"run_id",
+				run.Snapshot().RunID,
+				"cause",
+				context.Cause(ctx),
+			)
+			output = s.runningReceipt(run, stats, true)
 		case <-timeout:
 			output = s.runningReceipt(run, stats, true)
 		}
@@ -2123,10 +2140,8 @@ func (s *Server) runningReceipt(
 	}
 	if result.Status == runstore.StatusRunning {
 		details.Promoted = promoted
-		if promoted {
-			result.Message = "Still running as a background run; " +
-				"poll get_run_status or call wait_run with this run_id."
-		}
+		result.Message = "Running in the background. Nothing reports its completion: " +
+			"call wait_run with this run_id before you end your turn."
 		if stdout, tailErr := s.store.ReadLogTail(result.RunID, "stdout", 4096); tailErr == nil {
 			result.StdoutTail = string(stdout)
 		}
@@ -2807,6 +2822,7 @@ func (s *Server) runDetails(meta runstore.Meta, predicted *runstats.Stats) (*run
 	if meta.TaskTimeoutMS != nil {
 		timeout := *meta.TaskTimeoutMS
 		details.TaskTimeoutMS = &timeout
+		details.TaskTimeoutDefault = meta.TaskTimeoutDefault
 		details.TimeoutMS = timeout
 	}
 	if !meta.EndedAt.IsZero() {

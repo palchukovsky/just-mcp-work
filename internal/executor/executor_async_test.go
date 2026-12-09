@@ -236,34 +236,52 @@ func TestStartUnlimitedTimeoutDoesNotCreateDeadline(t *testing.T) {
 	}
 }
 
-func TestTimeoutDiagnosticPreservesAppliedLimit(t *testing.T) {
-	root := t.TempDir()
-	store, err := runstore.NewForWorktree(root, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	handle, err := store.Begin(runstore.Meta{TaskID: "test:timeout-diagnostic"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	const timeout = 10 * time.Millisecond
-	run, err := Start(
-		helperCommand("child", ""),
-		handle,
-		Config{Timeout: timeout, Grace: 10 * time.Millisecond},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	result := run.Wait(context.Background())
-	if result.Status != runstore.StatusTimeout ||
-		!strings.Contains(result.Message, timeout.String()) ||
-		!strings.Contains(result.Message, "task_timeout_ms") ||
-		!strings.Contains(result.Message, "JMW_TIMEOUT") {
-		t.Fatalf("timeout result = %#v", result)
-	}
-	meta, err := store.Get(result.RunID)
-	if err != nil || !strings.Contains(meta.Error, result.Message) {
-		t.Fatalf("timeout metadata = %#v, %v", meta, err)
+func TestTimeoutDiagnosticNamesTheLimitAndWhoSetIt(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		want          string
+		serverDefault bool
+	}{
+		{
+			name:          "server",
+			serverDefault: true,
+			want: "Task exceeded the server's default timeout of 10ms: the call set no " +
+				"task_timeout_ms; pass it (0 is unlimited) or change --timeout or JMW_TIMEOUT.",
+		},
+		{
+			name: "call",
+			want: "Task exceeded the task_timeout_ms of its call, 10ms; raise it or pass 0 for no limit.",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			store, err := runstore.NewForWorktree(root, root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handle, err := store.Begin(runstore.Meta{
+				TaskID:             "test:timeout-diagnostic",
+				TaskTimeoutDefault: tc.serverDefault,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := Start(
+				helperCommand("child", ""),
+				handle,
+				Config{Timeout: 10 * time.Millisecond, Grace: 10 * time.Millisecond},
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := run.Wait(context.Background())
+			if result.Status != runstore.StatusTimeout || result.Message != tc.want {
+				t.Fatalf("timeout result = %#v, want message %q", result, tc.want)
+			}
+			meta, err := store.Get(result.RunID)
+			if err != nil || meta.Error != result.Message {
+				t.Fatalf("timeout metadata = %#v, %v", meta, err)
+			}
+		})
 	}
 }

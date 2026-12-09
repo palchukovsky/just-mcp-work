@@ -122,18 +122,14 @@ func TestRunShellCommandDescriptionNamesItsAlternatives(t *testing.T) {
 		"start_shell_command": startShellCommandDescription(),
 	} {
 		for _, expected := range []string{
-			"ad-hoc",
+			"long or noisy ad-hoc command",
 			"withheld",
 			"runner mode",
 			"another shell path",
-			"normal shell",
-			"too large for a tail",
-			"Exactly one of command and block_id",
-			"block_id comes from define_shell_block",
-			"working_directory must not accompany block_id",
-			"arguments is the full argv",
-			"starting with the block's own argv",
-			"argv block",
+			"in a normal shell",
+			"exactly one of command and block_id from define_shell_block",
+			"A block_id takes no working_directory",
+			"arguments as its full argv, the block's own argv first",
 		} {
 			if !strings.Contains(description, expected) {
 				t.Errorf("%s description does not mention %q", name, expected)
@@ -551,10 +547,11 @@ func TestTaskDescriptionsRetainTheirSafetyContract(t *testing.T) {
 		"start_task": {
 			"positional",
 			"name=value",
-			"running receipt",
-			"run_id",
-			"wait_run",
-			"get_run_status",
+			"Nothing reports completion of the run_id it returns: call wait_run",
+			"do not start the task again",
+		},
+		"start_shell_command": {
+			"Nothing reports completion of the run_id it returns: call wait_run",
 		},
 	} {
 		for _, expected := range expectedTerms {
@@ -2565,21 +2562,78 @@ func TestStartShellCommandReportsLedgerCreationFailureAsMCPError(t *testing.T) {
 	}
 }
 
-func TestRunShellCommandCancellationIsOwnedByExecutor(t *testing.T) {
-	root := t.TempDir()
-	server := newShellTestServer(t, root, policy.ShellEnabled)
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		cancel()
-	}()
+// TestSynchronousRunSurvivesAnAbandonedCall covers a client that gives up on a
+// long call: Codex cancels it after 300 seconds. The run goes on, the ledger
+// lists it, and wait_run gets its result.
+func TestSynchronousRunSurvivesAnAbandonedCall(t *testing.T) {
+	for _, tool := range []string{"run_task", "run_shell_command"} {
+		t.Run(tool, func(t *testing.T) {
+			server := newTaskTimeoutTestServer(t)
+			withMCPClientSession(t, server, func(session *mcp.ClientSession) {
+				args := taskTimeoutArguments(tool)
+				args["max_wait_ms"] = -1
+				ctx, abandon := context.WithCancel(t.Context())
+				defer abandon()
+				returned := make(chan error, 1)
+				go func() {
+					_, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+					returned <- err
+				}()
+				runID := startedRunID(t, session)
+				abandon()
+				if err := <-returned; !errors.Is(err, context.Canceled) {
+					t.Fatalf("abandoned %s = %v, want a cancelled call", tool, err)
+				}
+				// The cancellation is a notification: give the server time to act on it.
+				time.Sleep(100 * time.Millisecond)
+				status := callToolOutput(t, session, "wait_run", map[string]any{
+					"run_id": runID, "max_wait_ms": 0,
+				})
+				if status["status"] != string(runstore.StatusRunning) || status["process_alive"] != true {
+					t.Fatalf("run after its call was abandoned = %#v, want it running", status)
+				}
+				stopped := callToolOutput(t, session, "stop_run", map[string]any{"run_id": runID})
+				if stopped["status"] != string(runstore.StatusCancelled) {
+					t.Fatalf("stop_run = %#v, want cancelled", stopped)
+				}
+			})
+		})
+	}
+}
+
+// startedRunID waits until the only run of the ledger has a process.
+func startedRunID(t *testing.T, session *mcp.ClientSession) string {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		listed := callToolOutput(t, session, "list_runs", nil)
+		if runs, ok := listed["runs"].([]any); ok && len(runs) == 1 {
+			runID := listedLaunchingRunID(t, listed)
+			status := callToolOutput(t, session, "get_run_status", map[string]any{"run_id": runID})
+			if status["process_alive"] == true {
+				return runID
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("no run with a process appeared in the ledger")
+	return ""
+}
+
+func TestShellCommandRunsWithTheServersPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the command is a POSIX shell command")
+	}
+	t.Setenv("SHELL", "/bin/sh")
+	want := t.TempDir() + string(os.PathListSeparator) + os.Getenv("PATH")
+	t.Setenv("PATH", want)
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	_, receipt, err := server.runShellCommand(
-		ctx,
+		context.Background(),
 		nil,
-		runShellCommandInput{Command: shellSleepCommand()},
+		runShellCommandInput{Command: `printf %s "$PATH"`, TailBytes: new(int64(65536))},
 	)
-	if err != nil || receipt.Status != runstore.StatusCancelled {
-		t.Fatalf("cancelled shell command = %#v, %v", receipt, err)
+	if err != nil || !receipt.OK || receipt.StdoutTail != want {
+		t.Fatalf("PATH of a shell command = %#v, %v, want %q", receipt, err, want)
 	}
 }
 

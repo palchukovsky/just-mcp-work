@@ -379,8 +379,8 @@ the server requires to start with the argv the block fixed, so such a run names
 the program it is about to execute. In both cases the block's own elements
 cannot be replaced by the run that uses it.
 
-Enabled tools remain available for genuinely ad-hoc commands outside the
-discovered or withheld task surfaces. A task may be absent because its runner
+Enabled tools are for ad-hoc commands outside the discovered or withheld task
+surfaces. A task may be absent because its runner
 mode withheld it; agents must not recreate or run that task through any of these
 tools or another shell path. Runner selections do not implement a general shell
 authorization policy, so grant access to the shell tools only when arbitrary
@@ -561,7 +561,9 @@ Lifecycle controls are separate from runner authorization. They bound
 *runaway* processes, not what a process is allowed to do:
 
 - Every run has a timeout.
-- On timeout or cancellation, jmw terminates the whole child process tree.
+- On timeout, `stop_run`, or server shutdown, jmw terminates the whole child
+  process tree. A client that cancels or abandons a call does not stop the run
+  it started: stop it with `stop_run`.
 - Termination is best-effort: a task that deliberately daemonizes (`setsid`,
   `nohup`, double-fork) can detach and survive reaping.
 

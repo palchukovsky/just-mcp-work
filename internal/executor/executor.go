@@ -183,6 +183,22 @@ func (r *Run) failSetup(err error) {
 	)
 }
 
+// timeoutText names the limit that stopped a run and who set it, because the
+// remedy differs: a caller that set no limit does not know one applied.
+func timeoutText(limit time.Duration, serverDefault bool) string {
+	if serverDefault {
+		return fmt.Sprintf(
+			"Task exceeded the server's default timeout of %s: the call set no task_timeout_ms; "+
+				"pass it (0 is unlimited) or change --timeout or JMW_TIMEOUT.",
+			limit,
+		)
+	}
+	return fmt.Sprintf(
+		"Task exceeded the task_timeout_ms of its call, %s; raise it or pass 0 for no limit.",
+		limit,
+	)
+}
+
 func (r *Run) await() {
 	waitDone := make(chan error, 1)
 	go func() { waitDone <- r.cmd.Wait() }()
@@ -204,10 +220,7 @@ func (r *Run) await() {
 	case waitErr = <-waitDone:
 	case <-timeout:
 		status = runstore.StatusTimeout
-		errText = fmt.Sprintf(
-			"Task exceeded configured timeout of %s; adjust task_timeout_ms, --timeout or JMW_TIMEOUT.",
-			r.config.Timeout,
-		)
+		errText = timeoutText(r.config.Timeout, r.handle.Meta.TaskTimeoutDefault)
 		terminationErr = terminate(r.cmd, r.config.Grace, r.killTree)
 		waitErr = <-waitDone
 	case request := <-r.stop:
