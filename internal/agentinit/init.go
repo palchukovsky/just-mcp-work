@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"text/template"
+	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
 	"github.com/palchukovsky/just-mcp-work/internal/aiprofile"
@@ -1161,12 +1162,17 @@ func planCodexConfig(scope string, options Options) (*plannedEdit, *manifestSurf
 		return nil, nil, err
 	}
 	if options.WriteMCPConfig {
+		var codexPATH *string
+		if value, exists := os.LookupEnv("PATH"); exists {
+			codexPATH = &value
+		}
 		after, mergeErr := mergeCodexConfig(
 			before,
 			scope,
 			options.Shell,
 			options.ShellPermission,
 			options.AIFamilies.ProfileFor(aiprofile.FamilyCodex),
+			codexPATH,
 		)
 		if mergeErr != nil {
 			return nil, nil, fmt.Errorf("merge %s: %w", path, mergeErr)
@@ -1180,6 +1186,7 @@ func planCodexConfig(scope string, options Options) (*plannedEdit, *manifestSurf
 		if surfaceErr != nil {
 			return nil, nil, fmt.Errorf("record %s: %w", path, surfaceErr)
 		}
+		surface.CodexPATH = codexPATH
 		return newEdit(codexConfig, path, before, after, 0o600, beforeExists, false), &surface, nil
 	}
 	after, remove, err := removeCodexConfig(before)
@@ -2539,19 +2546,31 @@ func mergeCodexConfig(
 	shell policy.Shell,
 	shellPermission ShellPermission,
 	profile aiprofile.Profile,
+	pathEnv *string,
 ) ([]byte, error) {
-	approvalLines, err := codexApprovalLines(shell, shellPermission)
+	settings, err := codexApprovalLines(shell, shellPermission)
 	if err != nil {
 		return nil, err
 	}
-	return mergeTOMLMCPConfig(before, root, profile, approvalLines)
+	if pathEnv != nil {
+		value, encodeErr := tomlString(*pathEnv)
+		if encodeErr != nil {
+			return nil, fmt.Errorf(
+				"encode Codex MCP PATH: %w; correct PATH, or unset it to leave env.PATH out, "+
+					"and run init again",
+				encodeErr,
+			)
+		}
+		settings = append(settings, "env.PATH = "+value)
+	}
+	return mergeTOMLMCPConfig(before, root, profile, settings)
 }
 
 func mergeTOMLMCPConfig(
 	before []byte,
 	root string,
 	profile aiprofile.Profile,
-	approvalLines []string,
+	settings []string,
 ) ([]byte, error) {
 	if _, _, _, err := codexBlockRange(string(before)); err != nil {
 		return nil, err
@@ -2586,7 +2605,7 @@ func mergeTOMLMCPConfig(
 		"args = " + argsValue,
 		"startup_timeout_sec = 120",
 	}
-	blockLines = append(blockLines, approvalLines...)
+	blockLines = append(blockLines, settings...)
 	blockLines = append(blockLines, codexEnd)
 	block := strings.Join(blockLines, lineBreak)
 	text := string(before)
@@ -2740,12 +2759,20 @@ func containsCodexServerTable(text string) (bool, error) {
 	return metadata.IsDefined("mcp_servers", "just-mcp-work"), nil
 }
 
+// tomlString encodes value as a TOML basic string. Every escape json.Marshal
+// writes is also a TOML escape, and its HTML escaping of < and > keeps the
+// managed block markers out of every encoded value. DEL, which JSON leaves raw
+// and TOML forbids, is escaped here; invalid UTF-8, which json.Marshal would
+// silently replace, is refused.
 func tomlString(value string) (string, error) {
+	if !utf8.ValidString(value) {
+		return "", errors.New("not valid UTF-8")
+	}
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		return "", fmt.Errorf("marshal TOML string: %w", err)
 	}
-	return string(encoded), nil
+	return strings.ReplaceAll(string(encoded), "\x7f", `\u007f`), nil
 }
 
 func tomlStringArray(values []string) (string, error) {

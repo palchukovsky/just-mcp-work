@@ -80,10 +80,15 @@ type agentInstructions struct {
 	SHA256 string `json:"sha256,omitempty"`
 }
 
+//nolint:govet // Field order follows the stable on-disk schema.
 type manifestSurface struct {
 	Path   string `json:"path"`
 	Kind   string `json:"kind"`
 	SHA256 string `json:"sha256"`
+	// CodexPATH is the PATH captured at init for the Codex surface; serve
+	// regenerates the block with it. An omitted value means a block without
+	// env.PATH, which is also what every manifest before this field recorded.
+	CodexPATH *string `json:"codex_path,omitempty"`
 }
 
 // ManagedSurfaces reports the modes verified from a workspace's managed manifest.
@@ -437,7 +442,9 @@ func planManifest(
 	after = append(after, '\n')
 	edits = appendEdit(
 		edits,
-		newEdit(manifestFile, path, before, after, 0o644, beforeExists, false),
+		// The manifest can record the captured PATH, so it is created private
+		// like the Codex config that carries the same value.
+		newEdit(manifestFile, path, before, after, 0o600, beforeExists, false),
 	)
 	return edits, notes, nil
 }
@@ -1523,6 +1530,7 @@ func generatedManifestSurface(
 			shell,
 			shellPermission,
 			families.ProfileFor(aiprofile.FamilyCodex),
+			recorded.CodexPATH,
 		)
 		if err != nil {
 			return manifestSurface{}, err

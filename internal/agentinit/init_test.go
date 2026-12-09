@@ -240,7 +240,8 @@ func TestApplyWritesAgentGuide(t *testing.T) {
 			}
 			if testCase.before == "" {
 				manifestPath := filepath.Join(dir, manifestFile)
-				assertSameFileMode(t, path, manifestPath)
+				assertSameFileMode(t, path, policy.Path(dir))
+				assertFileMode(t, manifestPath, 0o600)
 				assertSameFileMode(t, filepath.Dir(path), filepath.Dir(manifestPath))
 			}
 		})
@@ -3291,55 +3292,193 @@ func TestApplyKeepsCodexBlockInPlace(t *testing.T) {
 	}
 }
 
-func TestApplyRejectsManagedCodexReplacementThatDuplicatesOperatorKey(t *testing.T) {
+func TestApplyCapturesCodexMCPPath(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, codexConfig)
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-		t.Fatal(err)
-	}
-	path = resolvedTestPath(t, path)
-	before := []byte(strings.Join(
-		[]string{
-			codexBegin,
-			codexTable,
-			`command = "old"`,
-			`args = []`,
-			`startup_timeout_sec = 120`,
-			codexEnd,
-			`default_tools_approval_mode = "approve"`,
-			"",
-		},
-		"\n",
-	))
-	if err := os.WriteFile(path, before, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	_, err := Apply(Options{
-		Shell:              policy.ShellEnabled,
-		InstructionsTarget: InstructionsTargetWorkspace,
-		ShellPermission:    ShellPermissionAsk,
+	options := Options{
 		Dir:                dir,
 		Agents:             []string{"codex"},
-		WriteMCPConfig:     true,
+		InstructionsTarget: InstructionsTargetWorkspace,
 		AIFamilies:         testAIFamilies(),
 		RunnerModes:        testRunnerModes(t),
-	})
-	if err == nil || !strings.Contains(err.Error(), path) ||
-		!strings.Contains(err.Error(), "default_tools_approval_mode") {
-		t.Fatalf(
-			"Apply() error = %v, want duplicate default_tools_approval_mode and %s",
-			err,
-			path,
-		)
+		Shell:              policy.ShellDisabled,
+		WriteMCPConfig:     true,
 	}
-	// #nosec G304 -- path is created in this test's temporary directory.
-	after, readErr := os.ReadFile(path)
-	if readErr != nil {
-		t.Fatal(readErr)
+	markers := strings.Join(
+		[]string{
+			filepath.Join(dir, "tool bin"),
+			filepath.Join(dir, codexBegin),
+			filepath.Join(dir, codexEnd),
+		},
+		string(os.PathListSeparator),
+	)
+	updated := filepath.Join(dir, "updated tool bin")
+	empty := ""
+	// The cases share one workspace, in order: each init replaces the block the
+	// previous one wrote. A nil path unsets PATH, which leaves env.PATH out.
+	for _, testCase := range []struct {
+		path *string
+		name string
+	}{
+		{name: "block markers", path: &markers},
+		{name: "rerun", path: &updated},
+		{name: "empty", path: &empty},
+		{name: "unset", path: nil},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Setenv("PATH", "")
+			if testCase.path == nil {
+				if err := os.Unsetenv("PATH"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				t.Setenv("PATH", *testCase.path)
+			}
+			if _, err := Apply(options); err != nil {
+				t.Fatal(err)
+			}
+			var config struct {
+				MCPServers map[string]struct {
+					Env map[string]string
+				} `toml:"mcp_servers"`
+			}
+			data := readTestFile(t, filepath.Join(dir, codexConfig))
+			if _, err := toml.Decode(string(data), &config); err != nil {
+				t.Fatal(err)
+			}
+			got, found := config.MCPServers[serverName].Env["PATH"]
+			manifest, manifestData := readManagedManifest(t, dir)
+			recorded := manifestSurfaceByPath(t, manifest.Surfaces, codexConfig).CodexPATH
+			if testCase.path == nil {
+				// The member is omitted, not written as null.
+				if found || bytes.Contains(manifestData, []byte(`"codex_path"`)) {
+					t.Fatalf(
+						"unset PATH wrote env.PATH (%t) or codex_path:\n%s\n%s",
+						found,
+						data,
+						manifestData,
+					)
+				}
+			} else {
+				want := *testCase.path
+				if !found || got != want {
+					t.Fatalf("Codex MCP PATH = %q (present %t), want %q", got, found, want)
+				}
+				if recorded == nil || *recorded != want {
+					t.Fatalf("manifest codex_path is missing or not %q", want)
+				}
+			}
+			t.Setenv("PATH", filepath.Join(dir, "client bin"))
+			if _, err := VerifyManagedSurfaces(dir, policy.ShellDisabled); err != nil {
+				t.Fatalf("verify with the client's PATH: %v", err)
+			}
+		})
 	}
-	if !bytes.Equal(after, before) {
-		t.Fatalf("Codex config changed after rejected merge:\nbefore: %s\nafter: %s", before, after)
+}
+
+// TestVerifyManagedSurfacesRefusesCodexPATHMissingFromManifest keeps an older
+// manifest honest: one without codex_path describes a block without env.PATH,
+// so a block that has one is refused rather than accepted.
+func TestVerifyManagedSurfacesRefusesCodexPATHMissingFromManifest(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", filepath.Join(dir, "tool bin"))
+	if _, err := Apply(Options{
+		Dir:                dir,
+		Agents:             []string{"codex"},
+		InstructionsTarget: InstructionsTargetWorkspace,
+		AIFamilies:         testAIFamilies(),
+		RunnerModes:        testRunnerModes(t),
+		Shell:              policy.ShellDisabled,
+		WriteMCPConfig:     true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	manifest, _ := readManagedManifest(t, dir)
+	cleared := false
+	for i := range manifest.Surfaces {
+		if manifest.Surfaces[i].Path == codexConfig && manifest.Surfaces[i].CodexPATH != nil {
+			manifest.Surfaces[i].CodexPATH = nil
+			cleared = true
+		}
+	}
+	if !cleared {
+		t.Fatalf("manifest records no Codex PATH: %#v", manifest.Surfaces)
+	}
+	writeJSONFile(t, filepath.Join(dir, manifestFile), manifest)
+	_, err := VerifyManagedSurfaces(dir, policy.ShellDisabled)
+	if err == nil ||
+		!strings.Contains(err.Error(), "generated configuration changed since it was written") {
+		t.Fatalf("VerifyManagedSurfaces() error = %v, want the Codex block refused", err)
+	}
+}
+
+func TestApplyRejectsManagedCodexReplacementThatDuplicatesOperatorKey(t *testing.T) {
+	// Each operator line after the block redefines a key the managed block
+	// writes; an env table collides with the env.PATH captured from PATH.
+	for _, testCase := range []struct {
+		operatorLine string
+		key          string
+	}{
+		{
+			operatorLine: `default_tools_approval_mode = "approve"`,
+			key:          "default_tools_approval_mode",
+		},
+		{
+			operatorLine: `env = { FOO = "bar" }`,
+			key:          "mcp_servers." + serverName + ".env",
+		},
+	} {
+		t.Run(testCase.key, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, codexConfig)
+			if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			path = resolvedTestPath(t, path)
+			before := []byte(strings.Join(
+				[]string{
+					codexBegin,
+					codexTable,
+					`command = "old"`,
+					`args = []`,
+					`startup_timeout_sec = 120`,
+					codexEnd,
+					testCase.operatorLine,
+					"",
+				},
+				"\n",
+			))
+			if err := os.WriteFile(path, before, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", filepath.Join(dir, "tool bin"))
+
+			_, err := Apply(Options{
+				Shell:              policy.ShellEnabled,
+				InstructionsTarget: InstructionsTargetWorkspace,
+				ShellPermission:    ShellPermissionAsk,
+				Dir:                dir,
+				Agents:             []string{"codex"},
+				WriteMCPConfig:     true,
+				AIFamilies:         testAIFamilies(),
+				RunnerModes:        testRunnerModes(t),
+			})
+			if err == nil || !strings.Contains(err.Error(), path) ||
+				!strings.Contains(err.Error(), testCase.key) {
+				t.Fatalf("Apply() error = %v, want duplicate %s and %s", err, testCase.key, path)
+			}
+			// #nosec G304 -- path is created in this test's temporary directory.
+			after, readErr := os.ReadFile(path)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if !bytes.Equal(after, before) {
+				t.Fatalf(
+					"Codex config changed after rejected merge:\nbefore: %s\nafter: %s",
+					before,
+					after,
+				)
+			}
+		})
 	}
 }
 
@@ -4191,6 +4330,7 @@ func TestApplyDisablePreservesSafeSymlinkedCodexConfigFile(t *testing.T) {
 		policy.ShellEnabled,
 		ShellPermissionAsk,
 		testAIFamilies().ProfileFor(aiprofile.FamilyCodex),
+		nil,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -4875,6 +5015,7 @@ func TestApplyDisableKeepsSafeCodexConfigDirectorySymlink(t *testing.T) {
 		policy.ShellEnabled,
 		ShellPermissionAsk,
 		testAIFamilies().ProfileFor(aiprofile.FamilyCodex),
+		nil,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -5008,20 +5149,34 @@ func assertManagedServerArgs(
 	}
 }
 
-func TestTOMLStringEscapesWindowsPath(t *testing.T) {
-	value := `C:\Users\runneradmin\just-mcp-work.exe`
-	encoded, err := tomlString(value)
-	if err != nil {
-		t.Fatal(err)
+func TestTOMLStringRoundTrips(t *testing.T) {
+	for _, value := range []string{
+		`C:\Users\runneradmin\just-mcp-work.exe`,
+		// JSON leaves DEL raw, and TOML forbids it.
+		"tool\x7fbin",
+	} {
+		encoded, err := tomlString(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.ContainsRune(encoded, 0x7f) {
+			t.Fatalf("encoded value %q keeps a raw DEL", encoded)
+		}
+		var config struct {
+			Command string
+		}
+		if _, err := toml.Decode("command = "+encoded, &config); err != nil {
+			t.Fatalf("decode %s: %v", encoded, err)
+		}
+		if config.Command != value {
+			t.Fatalf("command = %q, want %q", config.Command, value)
+		}
 	}
-	var config struct {
-		Command string
-	}
-	if _, err := toml.Decode("command = "+encoded, &config); err != nil {
-		t.Fatalf("decode encoded Windows path: %v", err)
-	}
-	if config.Command != value {
-		t.Fatalf("command = %q, want %q", config.Command, value)
+}
+
+func TestTOMLStringRefusesInvalidUTF8(t *testing.T) {
+	if encoded, err := tomlString("tool\xffbin"); err == nil {
+		t.Fatalf("tomlString(invalid UTF-8) = %q, want an error", encoded)
 	}
 }
 

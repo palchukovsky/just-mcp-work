@@ -213,6 +213,17 @@ untouched. If moving a selected agent would remove a block from a path also
 recorded for an unselected agent, `init` refuses and gives the `--agents` value
 that makes the move safe.
 
+When `PATH` is set, the managed Codex entry sets `env.PATH` to the value `init`
+runs with, so Codex Desktop launches JMW with the tool paths available during
+setup. Codex applies it over its own `PATH` for every client that reads the
+entry - Desktop, the CLI and the IDE extension alike - so JMW keeps that
+setup-time `PATH` until `init` runs again; rerun it after your tool paths
+change. The value is machine-specific and is also recorded in
+`.just-mcp-work/managed.json`, so keep that file and `.codex/config.toml`
+local. While the entry carries `env.PATH`, an `env` table or an `env.PATH` key
+of your own for the `just-mcp-work` server conflicts with it, and `init` refuses
+to merge until you remove it.
+
 It also writes `.just-mcp-work/guide.txt`, a generated reference for agents
 working with JMW. Once `serve` verifies it, the short MCP instructions point to
 its absolute path; without a verified guide, they contain the full reference.
