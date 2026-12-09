@@ -158,7 +158,7 @@ func TestDetectAcceptsGitDirectoryAndRegularFileOnly(t *testing.T) {
 	assertDetected(t, r, t.TempDir(), false)
 }
 
-func TestListTasksIncludesAvailableBinariesAndWarnsForMissingOnesWithoutRedetecting(t *testing.T) {
+func TestListTasksMarksAgentsWithoutBinariesUnavailableWithoutRedetecting(t *testing.T) {
 	dir := t.TempDir()
 
 	t.Run("both present", func(t *testing.T) {
@@ -211,11 +211,13 @@ func TestListTasksIncludesAvailableBinariesAndWarnsForMissingOnesWithoutRedetect
 			context.Background(),
 			dir,
 		)
-		want := []string{"agent:codex", "agent:cursor", "agent:grok"}
-		if got := taskIDs(tasks); !reflect.DeepEqual(got, want) {
-			t.Fatalf("task IDs = %#v, want %#v", got, want)
+		if err != nil {
+			t.Fatalf("ListTasks: %v", err)
 		}
-		assertMissingToolWarning(t, err)
+		assertUnavailableAgents(t, tasks, map[string]string{
+			"agent:claude":      "jmw-absent-claude-fixture",
+			"agent:antigravity": "jmw-absent-claude-fixture",
+		})
 	})
 
 	t.Run("both missing", func(t *testing.T) {
@@ -225,15 +227,42 @@ func TestListTasksIncludesAvailableBinariesAndWarnsForMissingOnesWithoutRedetect
 			"jmw-absent-claude-fixture",
 		)
 		tasks, err := agentRunner.ListTasks(context.Background(), dir)
-		if len(tasks) != 0 {
-			t.Fatalf("tasks = %#v, want none", tasks)
+		if err != nil {
+			t.Fatalf("ListTasks: %v", err)
 		}
-		assertMissingToolWarning(t, err)
-		if !strings.Contains(err.Error(), "jmw-absent-codex-fixture") ||
-			!strings.Contains(err.Error(), "jmw-absent-claude-fixture") {
-			t.Fatalf("joined missing tool warning = %v", err)
-		}
+		assertUnavailableAgents(t, tasks, map[string]string{
+			"agent:codex":       "jmw-absent-codex-fixture",
+			"agent:claude":      "jmw-absent-claude-fixture",
+			"agent:antigravity": "jmw-absent-claude-fixture",
+			"agent:cursor":      "jmw-absent-codex-fixture",
+			"agent:grok":        "jmw-absent-codex-fixture",
+		})
 	})
+}
+
+// assertUnavailableAgents requires every agent task in table order, with a
+// missing-binary reason on exactly the wanted ones.
+func assertUnavailableAgents(t *testing.T, tasks []runner.Task, want map[string]string) {
+	t.Helper()
+	ids := []string{
+		"agent:codex", "agent:claude", "agent:antigravity", "agent:cursor", "agent:grok",
+	}
+	if got := taskIDs(tasks); !reflect.DeepEqual(got, ids) {
+		t.Fatalf("task IDs = %#v, want %#v", got, ids)
+	}
+	for _, task := range tasks {
+		binary, missing := want[task.ID]
+		if !missing {
+			if task.Unavailable != "" {
+				t.Errorf("%s is unavailable: %s", task.ID, task.Unavailable)
+			}
+			continue
+		}
+		prefix := "find the " + binary + " binary: " + runner.ErrToolUnavailable.Error()
+		if !strings.HasPrefix(task.Unavailable, prefix) {
+			t.Errorf("%s reason = %q, want prefix %q", task.ID, task.Unavailable, prefix)
+		}
+	}
 }
 
 func TestListTasksLooksUpEachBinaryWithoutExecutingIt(t *testing.T) {
@@ -245,10 +274,14 @@ func TestListTasksLooksUpEachBinaryWithoutExecutingIt(t *testing.T) {
 	r := newRunner(taskSpecs(binary, binary, binary, binary, binary))
 
 	tasks, err := r.ListTasks(context.Background(), dir)
-	if len(tasks) != 0 {
-		t.Fatalf("tasks before install = %#v, want none", tasks)
+	if err != nil {
+		t.Fatalf("ListTasks before install: %v", err)
 	}
-	assertMissingToolWarning(t, err)
+	for _, task := range tasks {
+		if task.Unavailable == "" {
+			t.Fatalf("%s is available before install", task.ID)
+		}
+	}
 
 	// #nosec G306 -- the fixture must be executable for exec.LookPath to find it.
 	if err = os.WriteFile(binary, []byte("#!/bin/sh\ntouch \"$0.ran\"\n"), 0o700); err != nil {
@@ -258,12 +291,7 @@ func TestListTasksLooksUpEachBinaryWithoutExecutingIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTasks after install: %v", err)
 	}
-	want := []string{
-		"agent:codex", "agent:claude", "agent:antigravity", "agent:cursor", "agent:grok",
-	}
-	if got := taskIDs(tasks); !reflect.DeepEqual(got, want) {
-		t.Fatalf("task IDs after install = %#v, want %#v", got, want)
-	}
+	assertUnavailableAgents(t, tasks, nil)
 	if _, err := os.Stat(binary + ".ran"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("discovery executed agent binary: %v", err)
 	}
@@ -278,12 +306,14 @@ func TestListTasksDiscoversNewClientsWithoutCodexOrClaude(t *testing.T) {
 		os.Args[0],
 	))
 	tasks, err := r.ListTasks(context.Background(), t.TempDir())
-	assertMissingToolWarning(t, err)
-	want := []string{"agent:antigravity", "agent:cursor", "agent:grok"}
-	if got := taskIDs(tasks); !reflect.DeepEqual(got, want) {
-		t.Fatalf("new client discovery = %q, want %q", got, want)
+	if err != nil {
+		t.Fatalf("ListTasks: %v", err)
 	}
-	for _, task := range tasks {
+	assertUnavailableAgents(t, tasks, map[string]string{
+		"agent:codex":  "jmw-absent-codex",
+		"agent:claude": "jmw-absent-claude",
+	})
+	for _, task := range tasks[2:] {
 		err = r.ValidateTaskInput(task, []string{"valid prompt", "--unsafe"})
 		wantError := fmt.Sprintf(
 			"task %q parameter %q must start with an ASCII letter or digit "+
@@ -1133,12 +1163,4 @@ func taskIDs(tasks []runner.Task) []string {
 		ids[index] = task.ID
 	}
 	return ids
-}
-
-func assertMissingToolWarning(t *testing.T, err error) {
-	t.Helper()
-	warning, failure := runner.SplitIssues(err)
-	if warning == nil || !errors.Is(warning, runner.ErrToolUnavailable) || failure != nil {
-		t.Fatalf("ListTasks issue = warning %v, failure %v", warning, failure)
-	}
 }

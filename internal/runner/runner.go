@@ -165,6 +165,10 @@ type Task struct {
 	Params      []Param        `json:"parameters,omitempty"`
 	Private     bool           `json:"private"`
 	Meta        map[string]any `json:"metadata,omitempty"`
+	// Unavailable is why this one task cannot start on this host while the rest
+	// of its runner works, such as a missing optional binary. Such a task is not
+	// offered; the reason goes only to a caller that asked for the task.
+	Unavailable string `json:"-"`
 }
 
 // MatchDiscoveredTask requires the task to equal the freshly discovered task with

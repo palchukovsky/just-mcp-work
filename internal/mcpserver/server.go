@@ -6,6 +6,7 @@
 package mcpserver
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -740,12 +741,14 @@ func (s *Server) listTasks(
 			Error:         newToolError(err),
 		}, nil
 	}
-	result := listTasksOutput{Errors: project.Errors, Warnings: project.Warnings}
+	result := listTasksOutput{Errors: project.Errors}
 	if input.Runner != "" {
-		result.Errors = selectIssues(project.Errors, input.Runner, s.runners)
-		result.Warnings = selectIssues(project.Warnings, input.Runner, s.runners)
+		result.Errors = selectIssues(project.Errors, s.runners, func(name string) bool {
+			return name == input.Runner
+		})
 	}
 	selected := s.selectTasks(project, input.Runner, filter, input.Cursor, limit, &applied)
+	result.Warnings = s.listingWarnings(project, input.Runner, filter, selected, applied)
 	if input.Cursor != "" && !selected.cursorFound {
 		cursorErr := fmt.Errorf("unknown task cursor %q", input.Cursor)
 		applied.Returned = 0
@@ -763,17 +766,17 @@ func (s *Server) listTasks(
 	return nil, result, nil
 }
 
-// selectIssues keeps issues for selectedRunner and all issues whose keys are
+// selectIssues keeps issues of the wanted runners and all issues whose keys are
 // not registered runner names. It excludes only issues owned by other runners.
 func selectIssues(
 	issues map[string]string,
-	selectedRunner string,
 	runners *runner.Registry,
+	wanted func(runnerName string) bool,
 ) map[string]string {
 	selected := make(map[string]string)
 	for name, issue := range issues {
 		_, isRunner := runners.Get(name)
-		if isRunner && name != selectedRunner {
+		if isRunner && !wanted(name) {
 			continue
 		}
 		selected[name] = issue
@@ -784,7 +787,58 @@ func selectIssues(
 	return selected
 }
 
+// listingWarnings returns the warnings that explain this listing. A runner's
+// own warning is left out when the request found all it asked for in other
+// runners. An unavailable task is named only when the request singles it out,
+// or when there is nothing else to show.
+func (s *Server) listingWarnings(
+	project workspace.Project,
+	runnerName string,
+	filter taskFilter,
+	selected selectedTaskPage,
+	applied appliedTaskFilterOutput,
+) map[string]string {
+	answered := filter.narrowsNames() && len(selected.runners) > 0 && len(applied.UnknownNames) == 0
+	warnings := selectIssues(project.Warnings, s.runners, func(name string) bool {
+		if runnerName != "" && name != runnerName {
+			return false
+		}
+		_, contributes := selected.runners[name]
+		return contributes || !answered
+	})
+	if runnerName == "" && !filter.narrowsNames() && len(selected.runners) > 0 {
+		return warnings
+	}
+	for _, name := range project.Runners {
+		reasons := unavailableTaskReasons(project.Tasks[name], filter)
+		if len(reasons) == 0 || (runnerName != "" && name != runnerName) {
+			continue
+		}
+		if warnings == nil {
+			warnings = make(map[string]string)
+		}
+		if own := warnings[name]; own != "" {
+			reasons = append([]string{own}, reasons...)
+		}
+		warnings[name] = strings.Join(reasons, "\n")
+	}
+	return warnings
+}
+
+// unavailableTaskReasons returns why each selected unavailable task cannot start.
+func unavailableTaskReasons(tasks []runner.Task, filter taskFilter) []string {
+	var reasons []string
+	for _, task := range tasks {
+		if task.Unavailable != "" && filter.visible(task) && filter.selects(task) {
+			reasons = append(reasons, task.Unavailable)
+		}
+	}
+	return reasons
+}
+
 type selectedTaskPage struct {
+	// runners names the runners with a selected task on any page.
+	runners     map[string]struct{}
 	nextCursor  string
 	tasks       []taskOutput
 	cursorFound bool
@@ -804,11 +858,15 @@ func (s *Server) selectTasks(
 ) selectedTaskPage {
 	matched := make(map[string]struct{}, len(filter.names))
 	selected := selectedTaskPage{
+		runners:     make(map[string]struct{}),
 		tasks:       make([]taskOutput, 0, min(limit, discoveredTaskCount(project))),
 		cursorFound: cursor == "",
 	}
 	for _, name := range project.Runners {
 		for _, task := range project.Tasks[name] {
+			if task.Unavailable != "" {
+				continue
+			}
 			applied.Discovered++
 			filter.recordExactMatches(task, matched)
 			if runnerName != "" && name != runnerName {
@@ -823,6 +881,7 @@ func (s *Server) selectTasks(
 				applied.Pruned.Name++
 				continue
 			}
+			selected.runners[name] = struct{}{}
 			if !selected.cursorFound {
 				if task.ID == cursor {
 					selected.cursorFound = true
@@ -878,6 +937,11 @@ func (f taskFilter) recordExactMatches(task runner.Task, matched map[string]stru
 	if _, found := f.names[task.ID]; found {
 		matched[task.ID] = struct{}{}
 	}
+}
+
+// narrowsNames reports whether the request selects tasks by name or text.
+func (f taskFilter) narrowsNames() bool {
+	return f.names != nil || f.namePrefix != "" || f.query != ""
 }
 
 // selects answers whether a task satisfies the active name selector.
@@ -1289,12 +1353,12 @@ func (s *Server) startTaskRun(
 		)
 	}
 	task, ok := taskByID(project.Tasks[runnerName], input.TaskID)
-	if !ok {
+	if !ok || task.Unavailable != "" {
 		message := fmt.Sprintf("unknown task_id %q for project %q", input.TaskID, input.ProjectPath)
 		if issue := project.Errors[runnerName]; issue != "" {
 			message += fmt.Sprintf("; %s discovery error: %s", runnerName, issue)
 		}
-		if issue := project.Warnings[runnerName]; issue != "" {
+		if issue := cmp.Or(task.Unavailable, project.Warnings[runnerName]); issue != "" {
 			message += fmt.Sprintf("; %s discovery warning: %s", runnerName, issue)
 		}
 		return nil, stats, runTaskOutput{

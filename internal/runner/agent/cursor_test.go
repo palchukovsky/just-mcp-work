@@ -150,15 +150,16 @@ func TestCursorMissingExecutableDoesNotUseAgent(t *testing.T) {
 	useAgentLookupFixtures(t, "agent")
 	r := newRunner(taskSpecs("", "", "", "", ""))
 	tasks, err := r.ListTasks(t.Context(), t.TempDir())
-	assertMissingToolWarning(t, err)
-	if !strings.Contains(err.Error(), "cursor-agent") {
-		t.Fatalf("missing Cursor warning = %v", err)
+	if err != nil {
+		t.Fatalf("ListTasks: %v", err)
 	}
-	for _, task := range tasks {
-		if task.ID == "agent:cursor" {
-			t.Fatal("Cursor task used another vendor's agent executable")
-		}
-	}
+	assertUnavailableAgents(t, tasks, map[string]string{
+		"agent:codex":       "codex",
+		"agent:claude":      "claude",
+		"agent:antigravity": "agy",
+		"agent:cursor":      "cursor-agent",
+		"agent:grok":        "grok",
+	})
 }
 
 func TestCursorStateDirectoryResolution(t *testing.T) {

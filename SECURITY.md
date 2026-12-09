@@ -53,8 +53,9 @@ shell tool exists. A policy nested in a repository therefore overrides an
 enclosing workspace policy for sessions served inside that repository.
 
 When a runner binary is missing, the runner omits the tasks that need it and
-reports a warning naming the binary. Attempts to run those tasks are refused
-before any process starts, including if the binary disappears after listing.
+reports a warning naming the binary; a missing agent CLI is named only to a
+request that asks for its task. Attempts to run those tasks are refused before
+any process starts, including if the binary disappears after listing.
 
 The reviewed declarations provide these modes:
 

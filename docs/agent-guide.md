@@ -177,10 +177,19 @@ names, plus a small set of reserved keys that describe the project itself.
   If a binary is missing, the runner omits every task that needs it and names
   the binary in the warning. A launch is refused before any process starts,
   including when the binary disappears after listing. The status stays `ready`.
+  An agent CLI that is not installed is not a warning of the project, because
+  the agents are alternatives: `list_projects` says nothing about it.
 
 `list_tasks` repeats both maps. With a `runner` filter it drops only the issues
 owned by other runners and keeps the reserved keys, so a listing that returns
-nothing explains itself without a second call.
+nothing explains itself without a second call. Its `warnings` answer the
+request alone:
+
+- when `names`, `name_prefix`, or `query` found tasks and no requested name is
+  unknown, only the runners of those tasks keep their warnings;
+- an agent CLI that is not installed is named when the request singles it out,
+  through `runner: agent` or a selector that matches its task, or when the
+  listing has nothing to show.
 
 ## Task identity per runner
 

@@ -349,15 +349,20 @@ func (*Runner) Detect(projectDir string) (bool, error) {
 	return info.IsDir() || info.Mode().IsRegular(), nil
 }
 
+// ListTasks returns every agent task. The agents are alternatives, so one whose
+// binary is not installed is an unavailable task, not an issue of the runner.
 func (r *Runner) ListTasks(_ context.Context, _ string) ([]runner.Task, error) {
 	tasks := make([]runner.Task, 0, len(r.table.Tasks))
 	issues := make([]error, 0, len(r.table.Tasks))
 	for _, spec := range r.table.Tasks {
-		if err := runner.LookupTool(spec.Command.binary); err != nil {
+		task := canonicalTask(spec)
+		if err := runner.LookupTool(spec.Command.binary); errors.Is(err, runner.ErrToolUnavailable) {
+			task.Unavailable = err.Error()
+		} else if err != nil {
 			issues = append(issues, err)
 			continue
 		}
-		tasks = append(tasks, canonicalTask(spec))
+		tasks = append(tasks, task)
 	}
 	return tasks, errors.Join(issues...)
 }

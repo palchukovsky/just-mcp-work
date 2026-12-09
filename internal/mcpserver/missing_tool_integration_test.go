@@ -10,12 +10,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/palchukovsky/just-mcp-work/internal/aiprofile"
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
+	agentrunner "github.com/palchukovsky/just-mcp-work/internal/runner/agent"
 	"github.com/palchukovsky/just-mcp-work/internal/runner/builtin"
+	gorunner "github.com/palchukovsky/just-mcp-work/internal/runner/go"
+	makerunner "github.com/palchukovsky/just-mcp-work/internal/runner/make"
 	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
 	"github.com/palchukovsky/just-mcp-work/internal/runstore"
 )
@@ -171,8 +176,129 @@ func TestMissingBuiltinToolsAtMCPBoundary(t *testing.T) {
 					t.Fatalf("list_tasks warning = %q, want %q", warning, want)
 				}
 			}
-			assertMissingTaskLaunchRefused(t, server, store, name, test.task.ID, warning)
+			// An agent launch names only its own binary, the first one listed.
+			ownWarning, _, _ := strings.Cut(warning, "\n")
+			assertMissingTaskLaunchRefused(t, server, store, name, test.task.ID, ownWarning)
 		})
+	}
+}
+
+func TestListingWarnsOnlyAboutWhatTheRequestAskedFor(t *testing.T) {
+	root := missingToolProject(t)
+	registrations := []runner.Registration{
+		agentrunner.Registration("", "", "", "", ""),
+		gorunner.Registration(""),
+		makerunner.Registration(""),
+	}
+	registry, err := runnertest.ResolveRegistry([]runner.Selection{
+		{Name: "agent", Mode: runner.ModeSafe},
+		{Name: "go", Mode: runner.ModeSafe},
+		{Name: "make", Mode: runner.ModeSafe},
+	}, registrations...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binaries := t.TempDir()
+	for _, binary := range []string{"codex", "go"} {
+		if runtime.GOOS == "windows" {
+			binary += ".exe"
+		}
+		// #nosec G306 -- these files must be executable to pass lookup.
+		if err = os.WriteFile(filepath.Join(binaries, binary), nil, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", binaries)
+	server, store := newPermissionBoundaryServer(t, root, registry, aiprofile.Profile{})
+
+	for name, test := range map[string]struct {
+		want  map[string][]string
+		input listTasksInput
+	}{
+		"whole catalog": {
+			want: map[string][]string{"make": {"make"}},
+		},
+		"found by name": {
+			input: listTasksInput{Names: []string{"go:test", "build"}},
+		},
+		"found by query": {
+			input: listTasksInput{Query: "analyzer"},
+		},
+		"unavailable agent by name": {
+			input: listTasksInput{Names: []string{"grok"}},
+			want:  map[string][]string{"agent": {"grok"}, "make": {"make"}},
+		},
+		"unavailable agent by prefix": {
+			input: listTasksInput{NamePrefix: "c"},
+			want:  map[string][]string{"agent": {"claude", "cursor-agent"}},
+		},
+		"nothing found by query": {
+			input: listTasksInput{Query: "review"},
+			want:  map[string][]string{"make": {"make"}},
+		},
+		"one name is unknown": {
+			input: listTasksInput{Names: []string{"go:test", "deploy"}},
+			want:  map[string][]string{"make": {"make"}},
+		},
+		"agent runner": {
+			input: listTasksInput{Runner: "agent"},
+			want:  map[string][]string{"agent": {"claude", "agy", "cursor-agent", "grok"}},
+		},
+		"other runner": {
+			input: listTasksInput{Runner: "go"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			test.input.ProjectPath = "."
+			_, listed, listErr := server.listTasks(t.Context(), nil, test.input)
+			if listErr != nil || listed.Error != nil {
+				t.Fatalf("list_tasks = %#v, %v", listed.Error, listErr)
+			}
+			assertMissingBinaries(t, listed.Warnings, test.want)
+			if slices.Contains(listedTaskIDs(listed.Tasks), "agent:grok") {
+				t.Fatal("list_tasks offers an agent that is not installed")
+			}
+		})
+	}
+
+	_, projects, err := server.listProjects(t.Context(), nil, listProjectsInput{})
+	if err != nil || len(projects.Projects) != 1 {
+		t.Fatalf("list_projects = %#v, %v", projects, err)
+	}
+	assertMissingBinaries(t, projects.Projects[0].Warnings, map[string][]string{"make": {"make"}})
+
+	_, refused, err := server.runTask(t.Context(), nil, runTaskInput{
+		ProjectPath: ".", TaskID: "agent:grok", Arguments: []string{"fixture prompt"},
+	})
+	assertTaskLaunchRejected(
+		t,
+		store,
+		refused,
+		err,
+		`unknown task_id "agent:grok" for project "."; agent discovery warning: find the grok binary: `,
+	)
+	if strings.Contains(refused.Message, "claude") {
+		t.Fatalf("refusal names other agents: %q", refused.Message)
+	}
+}
+
+// assertMissingBinaries requires one warning line per missing binary and no
+// warning about anything else.
+func assertMissingBinaries(t *testing.T, got map[string]string, want map[string][]string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("warnings = %#v, want binaries %v", got, want)
+	}
+	for runnerName, binaries := range want {
+		lines := strings.Split(got[runnerName], "\n")
+		if len(lines) != len(binaries) {
+			t.Fatalf("%s warning = %q, want binaries %v", runnerName, got[runnerName], binaries)
+		}
+		for index, binary := range binaries {
+			if !strings.HasPrefix(lines[index], "find the "+binary+" binary: ") {
+				t.Errorf("%s warning line = %q, want binary %q", runnerName, lines[index], binary)
+			}
+		}
 	}
 }
 
