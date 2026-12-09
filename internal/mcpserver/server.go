@@ -1438,7 +1438,7 @@ type runShellCommandInput struct {
 // unreachable pair of fields in their output schema.
 type runShellCommandOutput struct {
 	runTaskOutput
-	StdoutJSON      *any   `json:"stdout_json,omitempty"`
+	StdoutJSON      *any   `json:"stdout_json,omitempty" jsonschema:"parsed stdout; any JSON value"`
 	StdoutJSONError string `json:"stdout_json_error,omitempty"`
 }
 

@@ -195,6 +195,178 @@ func TestStructuredStdoutFieldsReachOnlyRunShellCommand(t *testing.T) {
 	}
 }
 
+// TestAdvertisedPropertySchemasAreObjects pins the catalog shape Cursor IDE
+// accepts: it rejects the whole tools/list when a property schema is a boolean,
+// which an untagged interface field infers to (the empty schema marshals as true).
+func TestAdvertisedPropertySchemasAreObjects(t *testing.T) {
+	var stdoutJSON any
+	for _, tool := range registeredTools(t, policy.ShellEnabled) {
+		for _, side := range []struct {
+			schema any
+			name   string
+		}{
+			{schema: tool.InputSchema, name: "input"},
+			{schema: tool.OutputSchema, name: "output"},
+		} {
+			decoded := decodeToolSchema(t, tool.Name, side.name, side.schema)
+			for _, violation := range nonObjectPropertySchemas(decoded, "$") {
+				t.Errorf(
+					"%s %s schema: property %s, want a JSON object schema",
+					tool.Name,
+					side.name,
+					violation,
+				)
+			}
+			if tool.Name == "run_shell_command" && side.name == "output" {
+				stdoutJSON = schemaProperty(decoded, "stdout_json")
+			}
+		}
+	}
+	// stdout_json carries any JSON value: a description and nothing that narrows it.
+	pinned, isObject := stdoutJSON.(map[string]any)
+	if !isObject {
+		t.Fatalf(
+			"run_shell_command output property stdout_json is %v, want a JSON object schema",
+			stdoutJSON,
+		)
+	}
+	description, isString := pinned["description"].(string)
+	if !isString || description == "" {
+		t.Errorf("run_shell_command stdout_json schema has no description: %v", pinned)
+	}
+	for key := range pinned {
+		if key != "description" {
+			t.Errorf(
+				"run_shell_command stdout_json schema narrows by %q, want any JSON value: %v",
+				key,
+				pinned,
+			)
+		}
+	}
+}
+
+func decodeToolSchema(t *testing.T, toolName, side string, schema any) any {
+	t.Helper()
+	encoded, err := json.Marshal(schema)
+	if err != nil {
+		t.Fatalf("marshal %s %s schema: %v", toolName, side, err)
+	}
+	var decoded any
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatalf("decode %s %s schema: %v", toolName, side, err)
+	}
+	return decoded
+}
+
+// nonObjectPropertySchemas walks a decoded JSON schema and returns every value
+// of a properties map, at any depth, that is not a JSON object. Booleans outside
+// a properties map, such as additionalProperties: false, are legitimate. The
+// values of the data keywords default, const, enum and examples are instance
+// data rather than schema, so the walk does not descend into them. The values
+// of properties, $defs, definitions, patternProperties, dependentSchemas and
+// dependencies are keyed by name; only under properties must they be objects.
+func nonObjectPropertySchemas(node any, path string) []string {
+	var found []string
+	switch value := node.(type) {
+	case map[string]any:
+		for key, child := range value {
+			if slices.Contains([]string{"default", "const", "enum", "examples"}, key) {
+				continue
+			}
+			childPath := path + "." + key
+			schemas, isMap := child.(map[string]any)
+			if !isMap || !slices.Contains(
+				[]string{
+					"properties", "$defs", "definitions", "patternProperties",
+					"dependentSchemas", "dependencies",
+				},
+				key,
+			) {
+				found = append(found, nonObjectPropertySchemas(child, childPath)...)
+				continue
+			}
+			// A name-keyed map: its keys are names, never keywords.
+			for name, schema := range schemas {
+				schemaPath := childPath + "." + name
+				if _, isObject := schema.(map[string]any); isObject {
+					found = append(found, nonObjectPropertySchemas(schema, schemaPath)...)
+				} else if key == "properties" {
+					found = append(found, fmt.Sprintf("%s is %v", schemaPath, schema))
+				}
+			}
+		}
+	case []any:
+		for i, child := range value {
+			childPath := fmt.Sprintf("%s[%d]", path, i)
+			found = append(found, nonObjectPropertySchemas(child, childPath)...)
+		}
+	}
+	return found
+}
+
+func TestNonObjectPropertySchemas(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		schema string
+		want   []string
+	}{
+		{
+			name: "data keyword value is not schema",
+			schema: `{"type":"object","properties":{"payload":{"type":"object",` +
+				`"default":{"properties":{"enabled":true}}}}}`,
+		},
+		{
+			name:   "nested boolean property",
+			schema: `{"properties":{"a":{"properties":{"b":true}}}}`,
+			want:   []string{"$.properties.a.properties.b is true"},
+		},
+		{
+			name:   "boolean outside properties",
+			schema: `{"additionalProperties":false}`,
+		},
+		{
+			name:   "definition named like a keyword",
+			schema: `{"$defs":{"properties":{"type":"string"}}}`,
+		},
+		{
+			name:   "boolean property inside a definition named like a data keyword",
+			schema: `{"$defs":{"default":{"properties":{"x":true}}}}`,
+			want:   []string{"$.$defs.default.properties.x is true"},
+		},
+		{
+			name:   "boolean property inside a dependency named like a data keyword",
+			schema: `{"dependencies":{"default":{"properties":{"x":true}},"y":["z"]}}`,
+			want:   []string{"$.dependencies.default.properties.x is true"},
+		},
+		{
+			name:   "boolean schema in a name-keyed map other than properties",
+			schema: `{"$defs":{"a":true},"patternProperties":{"^x":false}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var decoded any
+			if err := json.Unmarshal([]byte(tc.schema), &decoded); err != nil {
+				t.Fatal(err)
+			}
+			if got := nonObjectPropertySchemas(decoded, "$"); !slices.Equal(got, tc.want) {
+				t.Errorf("nonObjectPropertySchemas = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func schemaProperty(schema any, name string) any {
+	object, isObject := schema.(map[string]any)
+	if !isObject {
+		return nil
+	}
+	properties, hasProperties := object["properties"].(map[string]any)
+	if !hasProperties {
+		return nil
+	}
+	return properties[name]
+}
+
 func TestShellToolInputSchemasDescribeArgvFields(t *testing.T) {
 	for _, tool := range registeredTools(t, policy.ShellEnabled) {
 		expected := map[string][]string{
