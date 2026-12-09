@@ -663,6 +663,11 @@ same task with any arguments. Both report `runs`, `measured_runs`, `last`,
   or `/bin/sh` when it is unset; on Windows, `%ComSpec%`, or `cmd.exe`. The
   shell is not interactive: aliases and functions from your own shell profile,
   or from the wrapper your client puts around its shell, do not exist there.
+- A run inherits the environment `serve` was started with. One thing is left
+  out: when the run is in a linked worktree and `VIRTUAL_ENV` points into that
+  repository's main checkout, `VIRTUAL_ENV`, `VIRTUAL_ENV_PROMPT`, and the
+  environment's directory in `PATH` are removed, as `deactivate` does, so a
+  Python recipe uses the worktree's own `.venv`.
 - Standard input is empty. A command that reads it gets the end of input at
   once.
 - A run has no controlling terminal. On Unix it starts in a session of its own,

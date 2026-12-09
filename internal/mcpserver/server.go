@@ -1752,36 +1752,14 @@ func (s *Server) startRun(
 		reason := fmt.Errorf("prepare process: %w", context.Cause(ctx))
 		return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
 	}
+	if err := s.leaveMainCheckoutVenv(cmd, handle.Meta); err != nil {
+		return nil, stats, receiptForHandle(handle, s.reject(handle, err))
+	}
 	if declaredWriteScope != nil {
-		extra := make([]string, 1, len(runnerWriteScope)+1)
-		extra[0] = os.TempDir()
-		extra = append(extra, runnerWriteScope...)
-		root, err := s.workspace.CheckoutRoot(handle.Meta.CWD)
-		if err != nil {
-			return nil, stats, receiptForHandle(handle, s.reject(handle, err))
+		refusal := s.confineRun(ctx, handle, cmd, declaredWriteScope, runnerWriteScope)
+		if refusal != nil {
+			return nil, stats, receiptForHandle(handle, *refusal)
 		}
-		scope, err := s.resolveWriteScope(root, declaredWriteScope, extra)
-		if err != nil {
-			return nil, stats, receiptForHandle(handle, s.reject(handle, err))
-		}
-		if ctx.Err() != nil {
-			reason := fmt.Errorf("prepare process: %w", context.Cause(ctx))
-			return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
-		}
-		handle.Meta.WriteScope = scope.Roots()
-		if err := handle.PersistRunning(); err != nil {
-			return nil, stats, receiptForHandle(handle, s.reject(handle, err))
-		}
-		if ctx.Err() != nil {
-			reason := fmt.Errorf("prepare process: %w", context.Cause(ctx))
-			return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
-		}
-		if err := writescope.Wrap(cmd, scope); err != nil {
-			return nil, stats, receiptForHandle(handle, s.reject(handle, err))
-		}
-		// zsh keeps here-documents under TMPPREFIX, /tmp/zsh by default, which is
-		// outside the scope; TMPDIR, which the scope admits, does not move it.
-		cmd.Env = append(cmd.Environ(), "TMPPREFIX="+filepath.Join(os.TempDir(), "zsh"))
 	}
 	if ctx.Err() != nil {
 		reason := fmt.Errorf("prepare process: %w", context.Cause(ctx))
@@ -1818,6 +1796,52 @@ func (s *Server) startRun(
 		return nil, stats, receiptForHandle(handle, run.Snapshot())
 	}
 	return run, stats, runTaskOutput{}
+}
+
+// confineRun limits the writes of cmd to the declared paths, the temporary
+// directory, and what its runner needs. A non-nil result is the finished record
+// of a run that must not start.
+func (s *Server) confineRun(
+	ctx context.Context,
+	handle *runstore.Handle,
+	cmd *exec.Cmd,
+	declared []string,
+	runnerPaths []string,
+) *executor.Result {
+	rejected := func(err error) *executor.Result {
+		result := s.reject(handle, err)
+		return &result
+	}
+	cancelled := func() *executor.Result {
+		result := s.cancel(handle, fmt.Errorf("prepare process: %w", context.Cause(ctx)))
+		return &result
+	}
+	root, err := s.workspace.CheckoutRoot(handle.Meta.CWD)
+	if err != nil {
+		return rejected(err)
+	}
+	extra := append([]string{os.TempDir()}, runnerPaths...)
+	scope, err := s.resolveWriteScope(root, declared, extra)
+	if err != nil {
+		return rejected(err)
+	}
+	if ctx.Err() != nil {
+		return cancelled()
+	}
+	handle.Meta.WriteScope = scope.Roots()
+	if err := handle.PersistRunning(); err != nil {
+		return rejected(err)
+	}
+	if ctx.Err() != nil {
+		return cancelled()
+	}
+	if err := writescope.Wrap(cmd, scope); err != nil {
+		return rejected(err)
+	}
+	// zsh keeps here-documents under TMPPREFIX, /tmp/zsh by default, which is
+	// outside the scope; TMPDIR, which the scope admits, does not move it.
+	cmd.Env = append(cmd.Environ(), "TMPPREFIX="+filepath.Join(os.TempDir(), "zsh"))
+	return nil
 }
 
 //nolint:wrapcheck // Preserve separate start and registration errors for the caller.

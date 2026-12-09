@@ -42,6 +42,11 @@ func (checkoutWritingRunner) BuildCommand(
 // holds a main checkout with a linked worktree, the layout agents work in.
 func newCheckoutTestServer(t *testing.T) *Server {
 	t.Helper()
+	return newCheckoutTestServerWith(t, checkoutWritingRunner{})
+}
+
+func newCheckoutTestServerWith(t *testing.T, candidate runner.Runner) *Server {
+	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +73,7 @@ func newCheckoutTestServer(t *testing.T) *Server {
 			t.Fatal(err)
 		}
 	}
-	return newRunnerTestServer(t, root, checkoutWritingRunner{})
+	return newRunnerTestServer(t, root, candidate)
 }
 
 // launchAt runs one launch tool at path and returns the finished receipt.
