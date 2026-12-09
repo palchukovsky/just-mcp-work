@@ -136,7 +136,7 @@ func parseServeOptions(args []string) (serveOptions, string, error) {
 	syncDeadline := flags.Duration(
 		"sync-deadline",
 		durationEnvOr("JMW_SYNC_DEADLINE", time.Minute),
-		"maximum synchronous wait before a run is promoted to the background",
+		"default synchronous wait before a run goes on in the background, at most 110s",
 	)
 	retention := flags.Duration(
 		"retention",

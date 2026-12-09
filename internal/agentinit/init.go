@@ -206,10 +206,9 @@ Task{{if .Shell}} and shell{{end}} execution
   so. 0 disables it; positive integers are milliseconds. Negative
   values and durations exceeding 9223372036854 ms are rejected before creating a
   run. max_wait_ms controls response waiting separately and never extends this
-  limit, -1 included.
+  limit.
 - Prefer a discovered task over a hand-written command, and do not edit build
-  files unless asked. run_task waits up to
-  max_wait_ms (0 starts immediately; -1 waits for completion); start_task begins
+  files unless asked. run_task waits for the run, start_task begins
   asynchronously. Arguments are positional; declared task parameters reject
   name=value forms, but a variadic one (kind plus or star) takes KEY=value items.
   Prefer start_task for long check/verify gates.
@@ -224,12 +223,14 @@ Task{{if .Shell}} and shell{{end}} execution
   field that is absent has nothing to report. Everything else recorded about the
   run - arguments, times, limits, the effective write_scope, process state - is
   in get_run.
+- max_wait_ms bounds how long one call waits, finding the task included: 0
+  answers at once, 110000 is the longest, and -1 or a larger value means the
+  longest too. Clients abandon longer calls. Omitted, it is 110000 for wait_run
+  and --sync-deadline / JMW_SYNC_DEADLINE (one minute by default) elsewhere.
 - Nothing notifies you when a background run finishes: call wait_run before you
-  end your turn, and again while it answers running. A client may give up on a
-  long call sooner than max_wait_ms - Codex after 300 s, Claude Code may move it
-  to the background after about 120 s - so ask for less than that. A call your
-  client gave up on does not stop its run: find the run_id with list_runs and
-  wait for it; stop_run ends it.
+  end your turn, and again while it answers running. A call your client gave up
+  on does not stop its run: find the run_id with list_runs and wait for it;
+  stop_run ends it.
 {{if .Shell}}- run_shell_command and start_shell_command are only for long or noisy ad-hoc
   commands outside discovered or withheld tasks. A task may be absent because the
   operator withheld it through a runner mode. Never recreate or run such a task
@@ -294,10 +295,10 @@ Run data
   offsets go straight to get_run_logs. get_run_logs reads stdout or stderr by raw
   byte offset (default 0), with a default limit of 65536 bytes and a maximum of
   1048576 bytes, as utf8 (default) or base64.
-- wait_run defaults to 30000 ms (maximum 600000) and does not stop the run when
-  the wait expires; timeout_ms is its deprecated alias. stop_run only stops a
-  run owned by this server. list_runs is newest first, cuts each argument to 160
-  runes, and pages with limit 20 by default (maximum 200) and next_cursor.
+- wait_run does not stop the run when the wait expires; timeout_ms is a
+  deprecated alias of its max_wait_ms. stop_run only stops a run owned by this
+  server. list_runs is newest first, cuts each argument to 160 runes, and pages
+  with limit 20 by default (maximum 200) and next_cursor.
 - version_status checks the installed version against the latest stable release.`
 
 // pointerBlockText is the pointer form of the managed block: the opening

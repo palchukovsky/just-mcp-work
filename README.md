@@ -117,7 +117,7 @@ Cline CLI, [register the server in Cline](llms-install.md#register-in-cline).
 | `--root` | `JMW_ROOT` | Current directory |
 | `--ai` | - | None |
 | `--timeout` | `JMW_TIMEOUT` | `15m` (`0` disables the timeout) |
-| `--sync-deadline` | `JMW_SYNC_DEADLINE` | `1m` |
+| `--sync-deadline` | `JMW_SYNC_DEADLINE` | `1m` (`110s` at most) |
 | `--retention` | `JMW_RETENTION` | `72h` |
 | `--exclude` | - | None |
 

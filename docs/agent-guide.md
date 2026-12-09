@@ -558,8 +558,13 @@ flowchart TD
 `--sync-deadline` of one minute. When that wait expires the run keeps going in
 the background, and the receipt says `status: running` with a `run_id`. That is
 a normal answer, not a failure - follow the `run_id`, and never launch the task
-again. `max_wait_ms: 0` answers at once; `-1` waits until the process ends,
-bounded only by the task timeout.
+again.
+
+`max_wait_ms: 0` answers at once. The longest wait of any call is 110000 ms, and
+`-1` or a larger value means exactly that: Claude Code moves a call to the
+background after about 120 seconds and Codex aborts it after 300, and the answer
+is lost to the agent. The wait counts from the call's arrival, so finding the
+task is part of it.
 
 `start_task` skips the synchronous phase and returns a `run_id` at once. Prefer
 it for `check`, `verify`, and CI-style gates, and for any task whose `stats` in
@@ -567,9 +572,7 @@ it for `check`, `verify`, and CI-style gates, and for any task whose `stats` in
 
 Nothing reports the completion of a background run: MCP gives a server no way
 to wake an agent whose turn is over. Call `wait_run` before you end the turn,
-and again while it answers `running`. Ask for less than your client waits for
-one call: Codex gives up after 300 seconds, and Claude Code may move a call to
-the background after about 120.
+and again while it answers `running`.
 
 A call the client gives up on, or cancels, does not stop its run. The answer
 with the `run_id` is lost then: `list_runs` with `status: ["running"]` names the
@@ -858,8 +861,8 @@ Observation:
 - **`get_run_status`** - a non-blocking snapshot. Inputs: `run_id`,
   `tail_bytes`.
 - **`wait_run`** - block until the run finishes or the wait expires; the run
-  keeps going either way. Inputs: `run_id`, `max_wait_ms` (default 30000,
-  maximum 600000), `tail_bytes`.
+  keeps going either way. Inputs: `run_id`, `max_wait_ms` (default and maximum
+  110000), `tail_bytes`.
 - **`stop_run`** - terminate a run this server owns. Inputs: `run_id`,
   `tail_bytes`.
 - **`get_run`** - [the whole record](#the-whole-record-of-a-run) of one run,
@@ -973,8 +976,7 @@ started in another worktree. Only `stop_run` needs the server that owns the run.
 1. `list_tasks` with `names: ["verify"]`, or `query: "check"`, and
    `include_stats: true`.
 2. Read `stats.avg_duration_ms`. Long: `start_task`. Short: `run_task`.
-3. `wait_run` with a `max_wait_ms` you are willing to spend, repeated while
-   `status` is `running`.
+3. `wait_run`, repeated while `status` is `running`.
 4. Green: stop there. Report the status and exit code.
 5. Red: read `stderr_tail`, then `stdout_tail`, then search the logs with
    `search_run_logs`, or with your own tools at `stderr_path` and `stdout_path`.
@@ -1116,8 +1118,6 @@ preflight refuses and names the files and the widened selection.
   across the page boundary. Move `offset` or `limit`, or use `base64`.
 - `run ... is owned by PID N and cannot be stopped` - another server process
   started it, and only that process can stop it.
-- `max_wait_ms must be between 0 and 600000` - `wait_run` accepts at most ten
-  minutes per call. Call it again; the run keeps going.
 - The server offers only the tool `startup_status`, and its instructions begin
   `just-mcp-work <version> cannot serve this workspace and runs in refusal
   mode` - `serve` refused to start and answers in refusal mode. No task, shell
@@ -1209,7 +1209,7 @@ The operator sets these; an agent cannot change them at runtime.
 | `--root` | `JMW_ROOT` | cwd | Workspace scope. |
 | `--ai` | - | None | Family: `codex`, `claude`, `antigravity`, or `cursor`. |
 | `--timeout` | `JMW_TIMEOUT` | `15m` | Default timeout; `0` disables it. |
-| `--sync-deadline` | `JMW_SYNC_DEADLINE` | `1m` | Default synchronous wait. |
+| `--sync-deadline` | `JMW_SYNC_DEADLINE` | `1m` | Default wait, up to 110 s. |
 | `--retention` | `JMW_RETENTION` | `72h` | Run-log retention. |
 | `--exclude` | - | none | Directories to skip on top of the policy. |
 

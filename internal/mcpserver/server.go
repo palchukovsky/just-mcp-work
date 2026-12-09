@@ -102,6 +102,7 @@ type Config struct {
 	Timeout          time.Duration
 	TimeoutUnlimited bool
 	// SyncDeadline must not be negative; zero uses the default synchronous wait of one minute.
+	// New cuts a longer one to the 110 seconds one call may last and logs that.
 	SyncDeadline time.Duration
 	// Retention must not be negative; zero uses the default retention of 72 hours.
 	Retention time.Duration
@@ -127,6 +128,8 @@ type Server struct {
 	shellBlocksMu sync.Mutex
 	// listDiscoveryTimeout bounds each runner call in list_tasks and list_projects.
 	listDiscoveryTimeout time.Duration
+	// maxCallWait bounds how long one call waits for its run.
+	maxCallWait time.Duration
 }
 
 // New creates an MCP server facade.
@@ -193,6 +196,16 @@ func New(
 	if config.Logger == nil {
 		config.Logger = slog.Default()
 	}
+	if config.SyncDeadline > maxCallWait {
+		config.Logger.Warn(
+			"the synchronous wait is longer than one call may last and is cut",
+			"sync_deadline",
+			config.SyncDeadline,
+			"longest_call",
+			maxCallWait,
+		)
+		config.SyncDeadline = maxCallWait
+	}
 	if config.Updates == nil {
 		config.Updates = updatecheck.New(
 			updatecheck.Config{
@@ -214,6 +227,7 @@ func New(
 		config:               config,
 		shellBlocks:          make(map[string]shellBlock),
 		listDiscoveryTimeout: discoveryDeadline,
+		maxCallWait:          maxCallWait,
 		resolveWriteScope:    writescope.Resolve,
 	}, nil
 }
@@ -464,7 +478,7 @@ func (s *Server) newMCPServer() (*mcp.Server, error) {
 		server,
 		&mcp.Tool{
 			Name:        "wait_run",
-			Description: "Wait for a run; expiry does not stop it.",
+			Description: "Wait for a run, up to 110 s a call; repeat while it answers running.",
 		},
 		recoverTool(withUpdateNotification(s, s.waitRun)),
 	)
@@ -1215,7 +1229,7 @@ type runTaskInput struct {
 	Arguments     []string `json:"arguments,omitempty" jsonschema:"values"`
 	WriteScope    []string `json:"write_scope,omitempty" jsonschema:"paths relative to the run's checkout root"`
 	TaskTimeoutMS *int64   `json:"task_timeout_ms,omitempty" jsonschema:"ms; omitted inherits server, 0 unlimited"`
-	MaxWaitMS     *int64   `json:"max_wait_ms,omitempty" jsonschema:"ms; 0 now, -1 complete"`
+	MaxWaitMS     *int64   `json:"max_wait_ms,omitempty" jsonschema:"ms; 0 now, max 110000"`
 	TailBytes     *int64   `json:"tail_bytes,omitempty" jsonschema:"default 4096 on failure; 0 off"`
 }
 
@@ -1224,7 +1238,7 @@ func (s *Server) runTask(
 	request *mcp.CallToolRequest,
 	input runTaskInput,
 ) (*mcp.CallToolResult, runReceipt, error) {
-	wait, err := s.syncWaitDuration(input.MaxWaitMS)
+	until, err := s.waitUntil(input.MaxWaitMS, s.config.SyncDeadline)
 	if err != nil {
 		return toolErrorResult(err), rejectedReceipt(err), nil
 	}
@@ -1239,7 +1253,7 @@ func (s *Server) runTask(
 	if run == nil {
 		return mcpErrorFor(output), output, nil
 	}
-	return nil, s.waitForSyncReceipt(ctx, request, run, wait, input.TailBytes), nil
+	return nil, s.waitForSyncReceipt(ctx, request, run, until, input.TailBytes), nil
 }
 
 //nolint:lll // The schema help text is one string per field.
@@ -1483,7 +1497,7 @@ type runShellCommandInput struct {
 	WriteScope []string `json:"write_scope,omitempty" jsonschema:"paths relative to the run's checkout root"`
 	//nolint:lll // Struct tags must remain single string literals to preserve the MCP schema.
 	TaskTimeoutMS *int64 `json:"task_timeout_ms,omitempty" jsonschema:"ms; omitted inherits server, 0 unlimited"`
-	MaxWaitMS     *int64 `json:"max_wait_ms,omitempty" jsonschema:"ms; 0 now, -1 complete"`
+	MaxWaitMS     *int64 `json:"max_wait_ms,omitempty" jsonschema:"ms; 0 now, max 110000"`
 	TailBytes     *int64 `json:"tail_bytes,omitempty" jsonschema:"default 4096 on failure; 0 off"`
 	StdoutFormat  string `json:"stdout_format,omitempty" jsonschema:"json or omitted"`
 }
@@ -1502,7 +1516,7 @@ func (s *Server) runShellCommand(
 	request *mcp.CallToolRequest,
 	input runShellCommandInput,
 ) (*mcp.CallToolResult, runShellCommandOutput, error) {
-	wait, err := s.syncWaitDuration(input.MaxWaitMS)
+	until, err := s.waitUntil(input.MaxWaitMS, s.config.SyncDeadline)
 	if err != nil {
 		return toolErrorResult(err), shellCommandOutput(rejectedReceipt(err)), nil
 	}
@@ -1532,7 +1546,7 @@ func (s *Server) runShellCommand(
 	if run == nil {
 		return mcpErrorFor(output), shellCommandOutput(output), nil
 	}
-	receipt := s.waitForSyncReceipt(ctx, request, run, wait, input.TailBytes)
+	receipt := s.waitForSyncReceipt(ctx, request, run, until, input.TailBytes)
 	return nil, s.shellCommandReceipt(receipt, input), nil
 }
 
@@ -1838,25 +1852,28 @@ func (s *Server) startManagedRun(
 	return run, startErr, manageErr
 }
 
-type syncWait struct {
-	duration        time.Duration
-	untilCompletion bool
-}
+// maxCallWait is the longest the server holds one call for a run. Clients give
+// up on a call sooner than slow runs end - Claude Code moves it to the
+// background after about 120 s, Codex aborts it after 300 s - and an answer they
+// no longer wait for loses its run_id.
+const maxCallWait = 110 * time.Second
 
-func (s *Server) syncWaitDuration(value *int64) (syncWait, error) {
-	if value == nil {
-		return syncWait{duration: s.config.SyncDeadline}, nil
+// waitUntil returns when a call that waits for its run has to answer. The time
+// counts from the call's arrival, so finding the task is part of it. omitted is
+// the wait without max_wait_ms; -1 asks for the longest one, and so does
+// everything above it.
+func (s *Server) waitUntil(maxWaitMS *int64, omitted time.Duration) (time.Time, error) {
+	wait := omitted
+	switch {
+	case maxWaitMS == nil:
+	case *maxWaitMS < -1:
+		return time.Time{}, fmt.Errorf("max_wait_ms must be -1 or greater, got %d", *maxWaitMS)
+	case *maxWaitMS == -1, *maxWaitMS > s.maxCallWait.Milliseconds():
+		wait = s.maxCallWait
+	default:
+		wait = time.Duration(*maxWaitMS) * time.Millisecond
 	}
-	if *value == -1 {
-		return syncWait{untilCompletion: true}, nil
-	}
-	if *value < -1 {
-		return syncWait{}, fmt.Errorf("max_wait_ms must be -1 or greater")
-	}
-	if *value > (1<<63-1)/int64(time.Millisecond) {
-		return syncWait{}, fmt.Errorf("max_wait_ms is too large")
-	}
-	return syncWait{duration: time.Duration(*value) * time.Millisecond}, nil
+	return time.Now().Add(wait), nil
 }
 
 // waitForSyncReceipt bounds the wait, never the run. The server owns a started
@@ -1867,17 +1884,13 @@ func (s *Server) waitForSyncReceipt(
 	ctx context.Context,
 	request *mcp.CallToolRequest,
 	run *executor.Run,
-	wait syncWait,
+	until time.Time,
 	tailBytes *int64,
 ) runReceipt {
 	stopProgress := s.progressReporter(ctx, request, run)
 	defer stopProgress()
-	var timeout <-chan time.Time
-	if !wait.untilCompletion {
-		timer := time.NewTimer(wait.duration)
-		defer timer.Stop()
-		timeout = timer.C
-	}
+	timer := time.NewTimer(time.Until(until))
+	defer timer.Stop()
 	select {
 	case <-run.Done():
 		if err := run.Err(); err != nil {
@@ -1898,7 +1911,7 @@ func (s *Server) waitForSyncReceipt(
 			"cause",
 			context.Cause(ctx),
 		)
-	case <-timeout:
+	case <-timer.C:
 	}
 	return s.receiptFor(run.Meta(), tailBytes)
 }
@@ -2255,9 +2268,20 @@ type getRunStatusInput struct {
 //nolint:govet // Field order follows the MCP request shape.
 type waitRunInput struct {
 	RunID     string `json:"run_id"`
-	MaxWaitMS *int64 `json:"max_wait_ms,omitempty" jsonschema:"ms; default 30000, max 600000"`
+	MaxWaitMS *int64 `json:"max_wait_ms,omitempty" jsonschema:"ms; default and max 110000"`
 	TimeoutMS *int64 `json:"timeout_ms,omitempty" jsonschema:"deprecated alias for max_wait_ms"`
 	TailBytes *int64 `json:"tail_bytes,omitempty" jsonschema:"default 4096 on failure; 0 off"`
+}
+
+// maxWait is the caller's max_wait_ms under either of its two names.
+func (input waitRunInput) maxWait() (*int64, error) {
+	if input.MaxWaitMS == nil {
+		return input.TimeoutMS, nil
+	}
+	if input.TimeoutMS != nil && *input.MaxWaitMS != *input.TimeoutMS {
+		return nil, fmt.Errorf("max_wait_ms and timeout_ms must not conflict")
+	}
+	return input.MaxWaitMS, nil
 }
 
 //nolint:govet // Field order follows the MCP request shape.
@@ -2289,11 +2313,15 @@ func (s *Server) waitRun(
 	if err := validateTailBytes(input.TailBytes); err != nil {
 		return toolErrorResult(err), rejectedReceipt(err), nil
 	}
-	wait, err := waitRunDuration(input)
+	maxWait, err := input.maxWait()
 	if err != nil {
 		return toolErrorResult(err), rejectedReceipt(err), nil
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, wait)
+	until, err := s.waitUntil(maxWait, s.maxCallWait)
+	if err != nil {
+		return toolErrorResult(err), rejectedReceipt(err), nil
+	}
+	waitCtx, cancel := context.WithDeadline(ctx, until)
 	defer cancel()
 	if run, live := s.manager.Get(input.RunID); live {
 		run.Wait(waitCtx)
@@ -2590,28 +2618,6 @@ func validateTailBytes(value *int64) error {
 		return fmt.Errorf("tail_bytes must be between 0 and 65536")
 	}
 	return nil
-}
-
-func waitDuration(value *int64) (time.Duration, error) {
-	if value == nil {
-		return 30 * time.Second, nil
-	}
-	if *value < 0 || *value > 600000 {
-		return 0, fmt.Errorf("max_wait_ms must be between 0 and 600000")
-	}
-	return time.Duration(*value) * time.Millisecond, nil
-}
-
-func waitRunDuration(input waitRunInput) (time.Duration, error) {
-	if input.MaxWaitMS != nil && input.TimeoutMS != nil &&
-		*input.MaxWaitMS != *input.TimeoutMS {
-		return 0, fmt.Errorf("max_wait_ms and timeout_ms must not conflict")
-	}
-	value := input.MaxWaitMS
-	if value == nil {
-		value = input.TimeoutMS
-	}
-	return waitDuration(value)
 }
 
 func listLimit(value *int, fallback int) (int, error) {

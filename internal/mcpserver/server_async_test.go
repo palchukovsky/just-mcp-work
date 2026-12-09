@@ -8,6 +8,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/palchukovsky/just-mcp-work/internal/policy"
@@ -381,7 +384,7 @@ func TestSyncShellStdoutJSONOnAlreadyCompletedImmediateReceipt(t *testing.T) {
 	}
 	<-run.Done()
 	receipt := server.shellCommandReceipt(
-		server.waitForSyncReceipt(context.Background(), nil, run, syncWait{}, nil),
+		server.waitForSyncReceipt(context.Background(), nil, run, time.Now(), nil),
 		runShellCommandInput{StdoutFormat: "json"},
 	)
 	encoded, err := json.Marshal(receipt.StdoutJSON)
@@ -519,70 +522,124 @@ func TestStreamTruncationFlagsReachTheRunRecord(t *testing.T) {
 	}
 }
 
-func TestSyncWaitBounds(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
-	immediate := int64(0)
-	_, started, err := server.runShellCommand(
-		context.Background(),
-		nil,
-		runShellCommandInput{Command: shellSleepCommand(), MaxWaitMS: &immediate},
-	)
-	if err != nil || started.Status != runstore.StatusRunning {
-		t.Fatalf("max_wait_ms=0 = %#v, %v, want an immediate running receipt", started, err)
+// The bubble stops the clock, so the deadlines compare exactly.
+func TestWaitUntilNeverPassesTheLongestCall(t *testing.T) {
+	testCases := []struct {
+		maxWaitMS *int64
+		name      string
+		wantErr   string
+		want      time.Duration
+	}{
+		{name: "omitted", want: time.Minute},
+		{name: "answer at once", maxWaitMS: new(int64(0)), want: 0},
+		{name: "exact", maxWaitMS: new(int64(1500)), want: 1500 * time.Millisecond},
+		{name: "longest", maxWaitMS: new(int64(110000)), want: 110 * time.Second},
+		{name: "longer than a call may last", maxWaitMS: new(int64(600000)), want: 110 * time.Second},
+		{name: "beyond a duration", maxWaitMS: new(int64(math.MaxInt64)), want: 110 * time.Second},
+		{name: "as long as possible", maxWaitMS: new(int64(-1)), want: 110 * time.Second},
+		{
+			name:      "negative",
+			maxWaitMS: new(int64(-2)),
+			wantErr:   "max_wait_ms must be -1 or greater, got -2",
+		},
 	}
-	stopRunOrFail(t, server, started.RunID)
-
-	untilTimeout := int64(-1)
-	_, waited, err := server.runShellCommand(
-		context.Background(),
-		nil,
-		runShellCommandInput{Command: shellOutputCommand(), MaxWaitMS: &untilTimeout},
-	)
-	if err != nil || waited.Status != runstore.StatusOK {
-		t.Fatalf("max_wait_ms=-1 = %#v, %v, want a completed run", waited, err)
-	}
-
-	// The caller's wait budget is independent from the task timeout.
-	beyondTimeout := int64(time.Hour / time.Millisecond)
-	wait, err := server.syncWaitDuration(&beyondTimeout)
-	if err != nil || wait.duration != time.Hour || wait.untilCompletion {
-		t.Fatalf("explicit wait = %#v, %v, want one hour", wait, err)
-	}
-	server.config.Timeout = 0
-	server.config.TimeoutUnlimited = true
-	server.config.SyncDeadline = 40 * time.Millisecond
-	defaultWait, err := server.syncWaitDuration(nil)
-	if err != nil || defaultWait.duration != server.config.SyncDeadline ||
-		defaultWait.untilCompletion {
-		t.Fatalf("default wait = %#v, %v", defaultWait, err)
-	}
-	_, unlimited, err := server.runShellCommand(
-		context.Background(),
-		nil,
-		runShellCommandInput{Command: shellBriefSleepCommand(), MaxWaitMS: &untilTimeout},
-	)
-	if err != nil || unlimited.Status != runstore.StatusOK {
-		t.Fatalf("unlimited max_wait_ms=-1 = %#v, %v", unlimited, err)
-	}
-	invalid := int64(-2)
-	if _, err := server.syncWaitDuration(&invalid); err == nil {
-		t.Fatal("max_wait_ms=-2 must be rejected")
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				server := &Server{maxCallWait: maxCallWait}
+				until, err := server.waitUntil(testCase.maxWaitMS, time.Minute)
+				if testCase.wantErr != "" {
+					if err == nil || err.Error() != testCase.wantErr {
+						t.Fatalf("error = %v, want %q", err, testCase.wantErr)
+					}
+					return
+				}
+				if err != nil || time.Until(until) != testCase.want {
+					t.Fatalf("wait = %v, %v, want %v", time.Until(until), err, testCase.want)
+				}
+			})
+		})
 	}
 }
 
-func TestWaitRunDurationAcceptsLegacyTimeoutMS(t *testing.T) {
+// An agent that asks for a longer wait than its client allows still gets an
+// answer in time, and gets the result by repeating wait_run.
+func TestLongWaitAnswersBeforeTheClientGivesUp(t *testing.T) {
+	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
+	server.maxCallWait = 20 * time.Millisecond
+	for _, maxWaitMS := range []int64{-1, 600000} {
+		_, started, err := server.runShellCommand(
+			context.Background(),
+			nil,
+			runShellCommandInput{Command: shellSleepCommand(), MaxWaitMS: &maxWaitMS},
+		)
+		if err != nil || started.Status != runstore.StatusRunning {
+			t.Fatalf("max_wait_ms=%d = %#v, %v, want a running receipt", maxWaitMS, started, err)
+		}
+		for _, input := range []waitRunInput{
+			{RunID: started.RunID},
+			{RunID: started.RunID, MaxWaitMS: &maxWaitMS},
+		} {
+			_, waited, waitErr := server.waitRun(context.Background(), nil, input)
+			if waitErr != nil || waited.Status != runstore.StatusRunning {
+				t.Fatalf("wait_run %#v = %#v, %v, want a running receipt", input, waited, waitErr)
+			}
+		}
+		stopRunOrFail(t, server, started.RunID)
+	}
+
+	_, started, err := server.startShellCommand(
+		context.Background(),
+		nil,
+		startShellCommandInput{Command: shellBriefSleepCommand()},
+	)
+	if err != nil || started.Status != runstore.StatusRunning {
+		t.Fatalf("start = %#v, %v", started, err)
+	}
+	finished := started
+	for finished.Status == runstore.StatusRunning {
+		if _, finished, err = server.waitRun(
+			context.Background(),
+			nil,
+			waitRunInput{RunID: started.RunID},
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if finished.Status != runstore.StatusOK {
+		t.Fatalf("repeated wait_run = %#v, want the result", finished)
+	}
+}
+
+func TestLongSyncDeadlineIsCutAndLogged(t *testing.T) {
+	source := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
+	var log strings.Builder
+	server, err := New(source.workspace, source.runners, source.store, Config{
+		Shell:        policy.ShellEnabled,
+		SyncDeadline: 5 * time.Minute,
+		Logger:       slog.New(slog.NewTextHandler(&log, nil)),
+	})
+	if err != nil || server.config.SyncDeadline != maxCallWait {
+		t.Fatalf("server = %#v, %v, want a sync deadline of %v", server, err, maxCallWait)
+	}
+	if !strings.Contains(log.String(), "sync_deadline=5m0s longest_call=1m50s") {
+		t.Fatalf("log = %q, want the cut deadline", log.String())
+	}
+}
+
+func TestWaitRunAcceptsLegacyTimeoutMS(t *testing.T) {
 	legacy := int64(25)
-	wait, err := waitRunDuration(waitRunInput{TimeoutMS: &legacy})
-	if err != nil || wait != 25*time.Millisecond {
+	wait, err := waitRunInput{TimeoutMS: &legacy}.maxWait()
+	if err != nil || wait == nil || *wait != 25 {
 		t.Fatalf("legacy timeout_ms wait = %v, %v", wait, err)
 	}
 	current := int64(25)
-	wait, err = waitRunDuration(waitRunInput{MaxWaitMS: &current, TimeoutMS: &legacy})
-	if err != nil || wait != 25*time.Millisecond {
+	wait, err = waitRunInput{MaxWaitMS: &current, TimeoutMS: &legacy}.maxWait()
+	if err != nil || wait == nil || *wait != 25 {
 		t.Fatalf("matching wait aliases = %v, %v", wait, err)
 	}
 	legacy++
-	if _, err = waitRunDuration(waitRunInput{MaxWaitMS: &current, TimeoutMS: &legacy}); err == nil {
+	if _, err = (waitRunInput{MaxWaitMS: &current, TimeoutMS: &legacy}).maxWait(); err == nil {
 		t.Fatal("conflicting wait aliases must be rejected")
 	}
 }
