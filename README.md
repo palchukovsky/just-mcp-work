@@ -18,9 +18,9 @@ instead of a wall of output.
   Git repositories for fixed CLI coding-agent tasks nested anywhere in the
   workspace are discovered on demand. The agent asks for one task and gets that
   one task.
-- **Output only when it is wanted.** A run answers with its status, exit code,
-  and short output tails. The full stdout and stderr stay one call away - for
-  the failures where they matter.
+- **Output only when it is wanted.** A run that passed answers with its status,
+  a failed one also with the end of its output. The full stdout and stderr stay
+  one call away - for the failures where they matter.
 - **Long runs stay out of the way.** Anything slow moves to the background with
   a run ID the agent can follow, wait on, or stop.
 - **Genuinely ad-hoc commands still run.** A plain shell command is only for

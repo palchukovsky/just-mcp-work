@@ -62,7 +62,7 @@ esac
 	_, result, err := server.runTask(ctx, nil, runTaskInput{
 		ProjectPath: ".", TaskID: "just:public", MaxWaitMS: &wait,
 	})
-	if err != nil || !result.OK || result.ExitCode == nil || *result.ExitCode != 0 {
+	if err != nil || result.Status != runstore.StatusOK {
 		t.Fatalf("public recipe = %#v, %v", result, err)
 	}
 	if _, markerErr := os.Stat(filepath.Join(root, "public-marker")); markerErr != nil {
@@ -164,7 +164,7 @@ func assertJustRunRejected(
 ) {
 	t.Helper()
 	_, rejected, err := server.runTask(context.Background(), nil, input)
-	if err != nil || rejected.OK || rejected.Status != runstore.StatusSpawnError ||
+	if err != nil || rejected.Status != runstore.StatusSpawnError ||
 		rejected.RunID == "" || !strings.Contains(rejected.Message, message) {
 		t.Fatalf("%s rejection = %#v, %v, want %q", input.TaskID, rejected, err, message)
 	}
@@ -239,7 +239,7 @@ confirm:
 			_, result, err := server.runTask(ctx, nil, runTaskInput{
 				ProjectPath: ".", TaskID: "just:public", MaxWaitMS: &wait,
 			})
-			if err != nil || !result.OK || result.ExitCode == nil || *result.ExitCode != 0 {
+			if err != nil || result.Status != runstore.StatusOK {
 				t.Fatalf("public recipe = %#v, %v", result, err)
 			}
 			if _, err := os.Stat(filepath.Join(root, "public-marker")); err != nil {
@@ -261,7 +261,7 @@ confirm:
 					_, rejected, err := server.runTask(ctx, nil, runTaskInput{
 						ProjectPath: ".", TaskID: test.id, Arguments: test.args, MaxWaitMS: &wait,
 					})
-					if err != nil || rejected.OK || rejected.Status != runstore.StatusSpawnError ||
+					if err != nil || rejected.Status != runstore.StatusSpawnError ||
 						!strings.Contains(rejected.Message, test.message) {
 						t.Fatalf("rejection = %#v, %v, want %q", rejected, err, test.message)
 					}
@@ -283,7 +283,7 @@ confirm:
 				_, requiredResult, err := server.runTask(ctx, nil, runTaskInput{
 					ProjectPath: ".", TaskID: "just:recipe", Arguments: []string{"value"}, MaxWaitMS: &wait,
 				})
-				if err != nil || !requiredResult.OK {
+				if err != nil || requiredResult.Status != runstore.StatusOK {
 					t.Fatalf("required parameter recipe = %#v, %v", requiredResult, err)
 				}
 				value, err := os.ReadFile(filepath.Join(root, "value-marker"))
@@ -297,7 +297,8 @@ confirm:
 					ProjectPath: ".", TaskID: "just:recipe",
 					Arguments: []string{"value", "_secret"}, MaxWaitMS: &wait,
 				})
-				if err != nil || refused.OK || refused.ExitCode == nil || *refused.ExitCode == 0 {
+				if err != nil || refused.Status == runstore.StatusOK || refused.ExitCode == nil ||
+					*refused.ExitCode == 0 {
 					t.Fatalf("secondary recipe was not refused: %#v, %v", refused, err)
 				}
 				if _, err := os.Stat(filepath.Join(root, "value-marker")); !errors.Is(err, os.ErrNotExist) {

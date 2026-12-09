@@ -40,7 +40,7 @@ func TestDefineShellBlockAndRunByID(t *testing.T) {
 		nil,
 		runShellCommandInput{BlockID: block.BlockID},
 	)
-	if err != nil || result != nil || !receipt.OK || receipt.Status != runstore.StatusOK {
+	if err != nil || result != nil || receipt.Status != runstore.StatusOK {
 		t.Fatalf("runShellCommand by block_id = %#v, %#v, %v", result, receipt, err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "nested", "recorded-block-marker")); err != nil {
@@ -68,7 +68,7 @@ func TestStartShellCommandByBlockID(t *testing.T) {
 		nil,
 		waitRunInput{RunID: receipt.RunID},
 	)
-	if err != nil || !status.OK || status.Status != runstore.StatusOK {
+	if err != nil || status.Status != runstore.StatusOK {
 		t.Fatalf("waitRun for shell block = %#v, %v", status, err)
 	}
 	assertShellBlockRunMeta(t, server, receipt.RunID, command, ".", root)
@@ -107,7 +107,7 @@ func TestArgvShellBlockPassesArgumentsVerbatim(t *testing.T) {
 		nil,
 		runShellCommandInput{BlockID: block.BlockID, Arguments: fullArgv},
 	)
-	if err != nil || result != nil || !receipt.OK || receipt.Status != runstore.StatusOK {
+	if err != nil || result != nil || receipt.Status != runstore.StatusOK {
 		t.Fatalf("argv run = %#v, %#v, %v", result, receipt, err)
 	}
 	_, stdout, err := server.getRunLogs(
@@ -158,7 +158,7 @@ func TestStartArgvShellBlockPassesArguments(t *testing.T) {
 		nil,
 		waitRunInput{RunID: receipt.RunID},
 	)
-	if err != nil || !status.OK || status.StdoutTail != "async-output" {
+	if err != nil || status.Status != runstore.StatusOK || status.StdoutTail != "async-output" {
 		t.Fatalf("waitRun for argv block = %#v, %v", status, err)
 	}
 	assertArgvShellRunMeta(
@@ -198,7 +198,7 @@ func TestShellBlockCanRunTwiceByID(t *testing.T) {
 			nil,
 			runShellCommandInput{BlockID: block.BlockID},
 		)
-		if err != nil || !receipt.OK {
+		if err != nil || receipt.Status != runstore.StatusOK {
 			t.Fatalf("reused shell block = %#v, %v", receipt, err)
 		}
 		runIDs = append(runIDs, receipt.RunID)
@@ -215,7 +215,6 @@ func TestShellBlockCanRunTwiceByID(t *testing.T) {
 	}
 }
 
-//nolint:gocyclo // The integration flow keeps scoped and unrestricted launches together.
 func TestShellBlockWriteScopeIsPerLaunch(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("write scope enforcement is available only on darwin")
@@ -241,12 +240,15 @@ func TestShellBlockWriteScopeIsPerLaunch(t *testing.T) {
 		nil,
 		startShellCommandInput{BlockID: block.BlockID, WriteScope: []string{"allowed"}},
 	)
-	if err != nil || result != nil || scoped.RunID == "" || len(scoped.WriteScope) == 0 {
+	if err != nil || result != nil || scoped.RunID == "" {
 		t.Fatalf("scoped block launch = %#v, %#v, %v", result, scoped, err)
 	}
 	_, waited, err := server.waitRun(context.Background(), nil, waitRunInput{RunID: scoped.RunID})
-	if err != nil || !waited.OK {
+	if err != nil || waited.Status != runstore.StatusOK {
 		t.Fatalf("wait scoped block = %#v, %v", waited, err)
+	}
+	if recorded := runRecordForTest(t, server, scoped.RunID); len(recorded.WriteScope) == 0 {
+		t.Fatalf("scoped block record = %#v, want its write scope", recorded)
 	}
 
 	_, unrestricted, err := server.runShellCommand(
@@ -254,7 +256,7 @@ func TestShellBlockWriteScopeIsPerLaunch(t *testing.T) {
 		nil,
 		runShellCommandInput{BlockID: block.BlockID},
 	)
-	if err != nil || !unrestricted.OK || unrestricted.WriteScope != nil {
+	if err != nil || unrestricted.Status != runstore.StatusOK {
 		t.Fatalf("unrestricted block relaunch = %#v, %v", unrestricted, err)
 	}
 	meta, err := server.store.Get(unrestricted.RunID)
@@ -334,10 +336,6 @@ func TestShellBlockSelectorsRejectBeforeRunStart(t *testing.T) {
 			if receipt.RunID != "" {
 				t.Fatalf("selector rejection created run %q", receipt.RunID)
 			}
-			if receipt.runDetails == nil ||
-				receipt.WorktreeRoot != server.store.WorktreeRoot() {
-				t.Fatalf("selector rejection details = %#v", receipt.runDetails)
-			}
 			assertNoShellBlockRuns(t, server)
 		})
 	}
@@ -410,7 +408,7 @@ func TestArgvBlockRunRejectsArgumentsThatDoNotRepeatTheBlockArgv(t *testing.T) {
 				receipt.Error == nil || receipt.Error.Message != testCase.message {
 				t.Fatalf("argv prefix rejection = %#v, %#v, %v", result, receipt, err)
 			}
-			if receipt.RunID != "" || receipt.runDetails == nil {
+			if receipt.RunID != "" {
 				t.Fatalf("argv prefix rejection details = %#v", receipt)
 			}
 		})
@@ -428,7 +426,7 @@ func TestShellCommandAcceptsAnEmptyArgumentsList(t *testing.T) {
 		nil,
 		runShellCommandInput{Command: shellOutputCommand(), Arguments: []string{}},
 	)
-	if err != nil || result != nil || receipt.Error != nil || !receipt.OK {
+	if err != nil || result != nil || receipt.Error != nil || receipt.Status != runstore.StatusOK {
 		t.Fatalf("empty arguments with command = %#v, %#v, %v", result, receipt, err)
 	}
 }
@@ -446,7 +444,7 @@ func TestArgvBlockRunWithoutArgumentsRunsTheDefinedArgv(t *testing.T) {
 			nil,
 			runShellCommandInput{BlockID: block.BlockID, Arguments: arguments},
 		)
-		if err != nil || result != nil || !receipt.OK || receipt.Status != runstore.StatusOK {
+		if err != nil || result != nil || receipt.Status != runstore.StatusOK {
 			t.Fatalf("argv run without arguments = %#v, %#v, %v", result, receipt, err)
 		}
 		_, stdout, logErr := server.getRunLogs(
@@ -502,7 +500,7 @@ func TestShellArgumentsRejectWithoutArgvBlockBeforeRunStart(t *testing.T) {
 			} {
 				t.Run(testCase.name, func(t *testing.T) {
 					var result *mcp.CallToolResult
-					var receipt runTaskOutput
+					var receipt runReceipt
 					var err error
 					if async {
 						result, receipt, err = server.startShellCommand(
@@ -525,14 +523,13 @@ func TestShellArgumentsRejectWithoutArgvBlockBeforeRunStart(t *testing.T) {
 								Arguments: testCase.arguments,
 							},
 						)
-						receipt = syncReceipt.runTaskOutput
+						receipt = syncReceipt.runReceipt
 					}
 					if err != nil || result == nil || !result.IsError ||
 						receipt.Error == nil || receipt.Error.Message != testCase.message {
 						t.Fatalf("arguments rejection = %#v, %#v, %v", result, receipt, err)
 					}
-					if receipt.RunID != "" || receipt.runDetails == nil ||
-						receipt.WorktreeRoot != server.store.WorktreeRoot() {
+					if receipt.RunID != "" {
 						t.Fatalf("arguments rejection details = %#v", receipt)
 					}
 				})

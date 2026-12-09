@@ -35,10 +35,11 @@ JMW removes both costs.
   Compose manifests, and `go.mod` files are parsed when asked. The agent
   requests one project or one task and gets that, not a catalog.
 - **A receipt instead of a log.** A finished run answers with status, exit
-  code, and duration; by default, tails appear only on failure. `tail_bytes`
-  can request them on success. A synchronous shell run can also parse bounded
-  stdout as structured JSON. The full `stdout` and `stderr` stay on disk.
-- **Background runs.** A slow run is promoted to the background with a `run_id`
+  code, and duration; a failed one adds the end of its output and the path of
+  the rest. `tail_bytes` asks for more or for less. A synchronous shell run can
+  also parse bounded stdout as structured JSON. The full `stdout` and `stderr`
+  stay on disk.
+- **Background runs.** A slow run goes on in the background with a `run_id`
   that can be polled, waited on, or stopped, so a check gate never blocks the
   turn.
 
@@ -542,28 +543,27 @@ runner modes.
 flowchart TD
     A["run_task"] --> B{"finished before<br/>max_wait_ms?"}
     B -->|yes| C["finished receipt<br/>ok / nonzero / timeout"]
-    B -->|no| D["running receipt<br/>promoted: true + run_id"]
+    B -->|no| D["running receipt<br/>run_id"]
     E["start_task"] --> I["running receipt<br/>run_id"]
     D --> F["wait_run / get_run_status"]
     I --> F
-    F --> G{"completed?"}
-    G -->|no| F
-    G -->|yes| C
+    F --> G{"still running?"}
+    G -->|yes| F
+    G -->|no| C
     D -.->|abandon it| H["stop_run"]
     I -.->|abandon it| H
 ```
 
 `run_task` waits up to `max_wait_ms`, which defaults to the server's
-`--sync-deadline` of one minute. When that wait expires the run is
-**promoted**: it keeps going in the background, and the receipt carries
-`promoted: true` with a `run_id`. That is a normal answer, not a failure -
-follow the `run_id`, and never launch the task again. `max_wait_ms: 0` promotes
-immediately; `-1` waits until the process ends, bounded only by the task
-timeout.
+`--sync-deadline` of one minute. When that wait expires the run keeps going in
+the background, and the receipt says `status: running` with a `run_id`. That is
+a normal answer, not a failure - follow the `run_id`, and never launch the task
+again. `max_wait_ms: 0` answers at once; `-1` waits until the process ends,
+bounded only by the task timeout.
 
 `start_task` skips the synchronous phase and returns a `run_id` at once. Prefer
-it for `check`, `verify`, and CI-style gates, and for any task whose `stats`
-report a long average duration.
+it for `check`, `verify`, and CI-style gates, and for any task whose `stats` in
+`list_tasks` report a long average duration.
 
 Nothing reports the completion of a background run: MCP gives a server no way
 to wake an agent whose turn is over. Call `wait_run` before you end the turn,
@@ -578,14 +578,14 @@ before the process starts leaves nothing running.
 
 ### Statuses
 
-| Status | Meaning | `ok` |
-| --- | --- | --- |
-| `running` | The process is alive. | - |
-| `ok` | Exited zero. | `true` |
-| `nonzero` | Exited non-zero. | `false` |
-| `timeout` | Killed at the task timeout. | `false` |
-| `cancelled` | Stopped by `stop_run` or shutdown. | `false` |
-| `spawn_error` | Never started at all. | `false` |
+| Status | Meaning |
+| --- | --- |
+| `running` | Not finished yet. |
+| `ok` | Exited zero. |
+| `nonzero` | Exited non-zero. |
+| `timeout` | Killed at the task timeout. |
+| `cancelled` | Stopped by `stop_run` or shutdown. |
+| `spawn_error` | Never started at all. |
 
 `spawn_error` covers an unknown task, arguments JMW or a runner rejected, an
 invalid working directory, and a process that failed to start. It arrives as a
@@ -593,20 +593,45 @@ normal receipt with an explanation in `message`, not as a tool error.
 
 ### What a receipt actually contains
 
-- **Success.** `ok: true`, `exit_code: 0`, `duration_ms`, `status: ok` - no
-  tails by default; `tail_bytes` can request them. Trust it; do not fetch logs.
-- **Failure.** The same fields plus `stdout_tail` and `stderr_tail`. On a run
-  that finished synchronously each tail holds up to the last 64 KiB of that
-  stream.
-- **Requested synchronous tails.** `run_task` and `run_shell_command` accept
-  `tail_bytes`. Omit it to leave the receipt above unchanged. `0` clears both
-  tails; `1..65536` replaces both with up to the last N bytes from the ledger,
-  and a read failure leaves that stream's tail empty. A value outside that
-  range fails before the run begins with
-  `tail_bytes must be between 0 and 65536`. Completed receipts also report
-  `stdout_bytes` and `stderr_bytes` for nonempty streams. Compare a returned
-  tail's length with its stream's size; if it is smaller, search with
-  `search_run_logs` before using `get_run_logs`.
+`run_task`, `start_task`, the shell tools, `wait_run`, `get_run_status`, and
+`stop_run` answer with the same receipt. It carries what you need to choose the
+next step; an absent field has nothing to say.
+
+| Run | Fields |
+| --- | --- |
+| just started | `run_id`, `status`, `message` |
+| running | `run_id`, `status`, `duration_ms`, `last_output_age_ms`, `message` |
+| succeeded | `run_id`, `status`, `exit_code`, `duration_ms`, `cwd` |
+| failed | the same as succeeded, `message`, both tails, log paths |
+
+- **Success.** Trust it; do not fetch logs. A task shows no output: `status` is
+  the whole answer. A shell command whose two streams together hold at most
+  512 bytes returns them whole, because a second call to read them would cost
+  more. Anything longer is withheld, and `stdout_bytes` and `stderr_bytes` say
+  how much there is.
+- **Failure.** Each tail holds up to the last 4096 bytes of its stream. A stream
+  that is longer than its tail also reports its size and the absolute path of
+  its complete log, `stdout_path` or `stderr_path`: read that file with your own
+  tools, or search it with `search_run_logs`. `message` gives the recorded
+  reason for a rejection, cancellation, or timeout - for example the operating
+  system's error for a process that failed to start, or `server shutdown` - and
+  is absent when it would only repeat the exit code.
+- **Running.** `last_output_age_ms` is how long the run has been silent.
+  `message` names the next step: usually `wait_run`; `stop_run` when a signal
+  such as `SIGSTOP` has suspended the process, which JMW sees on macOS and
+  Linux; and no wait at all when the server that started the run is gone, since
+  nobody will record how it ended.
+- **`tail_bytes`.** Every tool that answers with a receipt, except the two that
+  only start a run, accepts it, and it means the same everywhere. Omit it for
+  the rules above. `0` withholds both tails, on failure too; `1..65536` returns
+  up to that many last bytes of each stream, on success and while running too.
+  A value outside that range fails before anything runs with
+  `tail_bytes must be between 0 and 65536`. A size next to a tail means that
+  the tail is not all of the stream; no size means that it is.
+- **Where it ran.** `cwd` is the directory the run worked in: it says which
+  checkout a gate tested.
+- **Time.** `duration_ms` is this run's own. How long a task usually takes is in
+  `list_tasks` with `include_stats: true`.
 - **Structured synchronous stdout.** `run_shell_command` accepts
   `stdout_format: "json"`. A run that reached the end of its own output -
   status `ok` or `nonzero` - parses the whole stdout log when it is at most
@@ -615,59 +640,32 @@ normal receipt with an explanation in `message`, not as a tool error.
   error names the actual size, the limit, and `get_run_logs`. A run that ended
   `cancelled`, `timeout`, or `spawn_error` holds only what it managed to write
   before it stopped, so it is not parsed at all and `stdout_json_error` names
-  that status. A promoted receipt has neither field. `stdout_format` does not
-  change `tail_bytes`. The MCP output schema carries every number as a
-  `float64`, so a JSON integer outside ±2^53 would reach you with different
-  digits; JMW withholds `stdout_json` in that case and sets
+  that status. A receipt of a run that is still going has neither field.
+  `stdout_format` does not change `tail_bytes`. The MCP output schema carries
+  every number as a `float64`, so a JSON integer outside ±2^53 would reach you
+  with different digits; JMW withholds `stdout_json` in that case and sets
   `stdout_json_error` naming the path of the first such number. Read those
   digits with `get_run_logs`.
-- **Promotion.** `status: running`, `promoted: true`, `run_id`, and up to 4096
-  bytes of each tail so far.
-- **Status calls.** `get_run_status`, `wait_run`, and `stop_run` read tails
-  from disk: `tail_bytes` per stream, default 4096 unlike the run tools above,
-  maximum 65536, `0` disables them.
-- **Finished-run message.** Once a run has finished, its `message` is the same
-  in the run tools' receipts and in the status calls. It gives the recorded
-  reason for rejection, cancellation, or timeout - for example the operating
-  system's error for a process that failed to start, or `server shutdown` for a
-  run stopped by shutdown - appends a process error to the status text, or
-  gives the plain status text when no reason was recorded.
-- **Where it ran.** `cwd` is the directory the run worked in, on every tool that
-  launches or follows a run: it says which checkout a gate tested.
-  `worktree_root` is the root of the server that recorded the run, the same for
-  all its runs, and says nothing about the checkout.
-- **Write scope.** A scoped receipt carries the effective absolute paths as
-  `write_scope`. The same list is persisted in the run's `meta.json`. Unscoped
-  runs omit the field.
 
-Live receipts and status calls carry lifecycle detail worth reading before you
-act: `completed`, `process_alive`, `owned_by_this_server`,
-`last_output_age_ms`, `no_output_yet`, `stdout_bytes`, `stderr_bytes`,
-`task_timeout_ms`, and `time_to_task_timeout_ms` (present only while the run is
-still running). `exit_code` is the reverse: absent while the run is still
-running, present on every finished run, `0` included. Completed synchronous
-receipts and completed status views
-additionally carry `stdout_truncated` and `stderr_truncated` when the
-executor's corresponding fixed in-memory tail exceeded its limit. Those flags
-are independent of requested `tail_bytes` and appear only when true. When
-`serve` runs with `--ai`, receipts and status calls
-also carry `ai_profile` with `family`, `profile_id`, `profile_version`, and
-`transport`; without it the key is absent. `Store.Begin`
-records the profile in the run ledger, and `get_run` returns that persisted
-value. A completed synchronous receipt keeps a declared `ai_profile`, the
-nonempty stream byte counts, and true truncation flags, but carries no other
-lifecycle fields.
-A gate that has printed nothing for minutes and a gate about to hit its timeout
-look identical in `status` alone. `process_stopped: true` appears only when a
-signal such as `SIGSTOP` has suspended the run's own process, on macOS and
-Linux: it will not go on by itself, so stop the run.
+### The whole record of a run
 
-The `stats` block compares this invocation with its own history. `exact`
-aggregates runs of the same task with the same arguments, `task` aggregates the
-same task with any arguments. Both report `runs`, `measured_runs`, `last`,
-`avg`, `min`, and `max` duration, `last_status`, `last_run_at`, and
-`aborted_runs`. Read `avg_duration_ms` to choose between `run_task` and
-`start_task`.
+What you sent and what rarely matters stays out of the receipt and in `get_run`:
+
+- the command: `project_path`, `task_id`, `args`, `cwd`, the effective absolute
+  paths of a `write_scope`, and `worktree_root`, the root of the server that
+  recorded the run, the same for all its runs;
+- the verdict: `status`, `ok`, `completed`, `error`, `started_at`, `ended_at`,
+  `duration_ms`, and `exit_code`, which means nothing until `completed` is true;
+- the limit: `task_timeout_ms`, with `task_timeout_default: true` when the call
+  set none and the server's applied;
+- the logs: `stdout_path`, `stderr_path`, and the size of each stream;
+- the client: `ai_profile` with `family`, `profile_id`, `profile_version`, and
+  `transport`, when `serve` runs with `--ai`;
+- `live`, only while the run is not finished: `process_alive`,
+  `process_stopped`, `owned_by_this_server`, `last_output_age_ms`, and
+  `time_to_task_timeout_ms`.
+
+A program that has to prove that a gate passed reads this record, not a receipt.
 
 ### Shell, standard input, terminal
 
@@ -696,12 +694,11 @@ same task with any arguments. Both report `runs`, `measured_runs`, `last`,
   `9223372036854` ms (the largest representable duration) are rejected before
   creating a run. For example, `"task_timeout_ms": 3600000` allows one hour.
   This does not change other runs, and `max_wait_ms` only controls how long
-  the caller waits for a response: `-1` does not lift the limit either. Status
-  views, running receipts, and persisted metadata carry the selected limit;
-  `task_timeout_default: true` beside it says the call set none, so the server's
-  applies. Unlimited runs omit the timeout and countdown fields. The four tool
-  descriptions name the server's limit, and the message of a run stopped at a
-  limit says whether the call or the server set it.
+  the caller waits for a response: `-1` does not lift the limit either. The four
+  tool descriptions name the server's limit, and the message of a run stopped at
+  a limit says whether the call or the server set it. `get_run` returns the
+  limit of one run and, while it goes on, the time left; an unlimited run has
+  neither.
 - On timeout or cancellation the whole child process tree is terminated,
   best-effort. A task that deliberately daemonizes can survive.
 - Runner project detection and each runner subprocess call before a task starts
@@ -763,7 +760,7 @@ checkout. The base is the same for a task and for a shell command, and it does
 not depend on where the server was started. The scope applies to that launch
 only and may accompany `block_id`; `define_shell_block` does not retain it.
 Omitting the parameter or sending `null` leaves the run unrestricted and adds
-no receipt or metadata field.
+no field to its record.
 
 JMW rejects an empty list, a blank or absolute entry, parent traversal outside
 the root, an existing path prefix whose symlink resolves outside the root, and
@@ -779,8 +776,8 @@ when `XDG_CONFIG_HOME` is set and `CURSOR_CONFIG_DIR` is absent. A temporary or
 agent
 state path whose final component is a symbolic link is refused as `spawn_error`.
 The scope is also refused if either added path contains or equals a declared
-path. The receipt's effective `write_scope` has symlinks resolved and contained
-paths folded, and is exactly the list enforced by the OS.
+path. The effective `write_scope` that `get_run` returns has symlinks resolved
+and contained paths folded, and is exactly the list enforced by the OS.
 
 Scoped Grok runs set `--sandbox off` so its nested sandbox does not conflict
 with JMW's outer write boundary, just as scoped Codex runs disable its nested
@@ -865,9 +862,9 @@ Observation:
   maximum 600000), `tail_bytes`.
 - **`stop_run`** - terminate a run this server owns. Inputs: `run_id`,
   `tail_bytes`.
-- **`get_run`** - the full persisted metadata of one run, including
-  `runner_version`, PIDs, byte counts, and truncation flags, and the absolute
-  paths of its complete logs, `stdout_path` and `stderr_path`. Input: `run_id`.
+- **`get_run`** - [the whole record](#the-whole-record-of-a-run) of one run,
+  including the command, the write scope, the timeout, and the absolute paths of
+  its complete logs. Input: `run_id`.
 - **`get_run_logs`** - a byte range of one stream. Inputs: `run_id`, `stream`,
   `offset`, `limit`, `encoding`.
 - **`search_run_logs`** - bounded matches in persisted streams. Inputs: `run_id`,
@@ -889,9 +886,15 @@ project. Ask for what you need:
 - Those three answer different questions and **must not be combined**; use one
   per call. Every other selector composes freely.
 - `visibility: public` drops private helper tasks.
-- `detail: compact` keeps identity and parameters, trims the description to its
-  first line and 160 runes, and drops metadata and statistics. Restore either
-  one explicitly with `include_metadata` or `include_stats`.
+- `detail: compact`, the default, keeps identity and parameters, trims the
+  description to its first line and 160 runes, and drops metadata and
+  statistics. Restore either one with `include_metadata` or `include_stats`;
+  `detail: full` returns everything.
+
+`stats` is the history of the task with any arguments: `runs`, `measured_runs`,
+`aborted_runs`, the last, average, minimum, and maximum duration, `last_status`,
+and `last_run_at`. Task IDs stay valid between calls: list a task once, not
+before every run.
 
 `applied_filter` reports what the server applied, how many tasks each stage
 removed (`pruned.runner`, `pruned.visibility`, `pruned.name`), and
@@ -944,11 +947,12 @@ reads an entire log into memory.
 ### Listing history
 
 `list_runs` returns `run_id`, `status`, `project_path`, `task_id`, `args`,
-`started_at`, `duration_ms`, and `last_output_age_ms` for live runs. `limit`
-defaults to 20 and is capped at 200. One call scans at most 2000 ledger
-entries and returns `truncated` with `next_cursor` when more remain. Use it to
-recover a `run_id` you lost, or to check whether a gate is already running
-before starting a second copy of it.
+`started_at`, `duration_ms`, and `last_output_age_ms` for live runs. Each
+argument is cut at 160 runes; `get_run` returns it whole. `limit` defaults to 20
+and is capped at 200. One call scans at most 2000 ledger entries and returns
+`truncated` with `next_cursor` when more remain. Use it to recover a `run_id`
+you lost, or to check whether a gate is already running before starting a second
+copy of it.
 
 `skipped_metadata` counts ledger entries whose `meta.json` could not be read or
 decoded. `skipped_identity` counts entries excluded because their
@@ -966,19 +970,19 @@ started in another worktree. Only `stop_run` needs the server that owns the run.
 
 **Run a check gate.**
 
-1. `list_tasks` with `names: ["verify"]`, or `query: "check"`,
-   `detail: compact`, and `include_stats: true`.
-2. Read `stats.task.avg_duration_ms`. Long: `start_task`. Short: `run_task`.
+1. `list_tasks` with `names: ["verify"]`, or `query: "check"`, and
+   `include_stats: true`.
+2. Read `stats.avg_duration_ms`. Long: `start_task`. Short: `run_task`.
 3. `wait_run` with a `max_wait_ms` you are willing to spend, repeated while
-   `completed` is false.
+   `status` is `running`.
 4. Green: stop there. Report the status and exit code.
-5. Red: read `stderr_tail`, then `stdout_tail`, then `search_run_logs`, and
-   only then `get_run_logs`.
+5. Red: read `stderr_tail`, then `stdout_tail`, then search the logs with
+   `search_run_logs`, or with your own tools at `stderr_path` and `stdout_path`.
 
-**Diagnose a run that looks stuck.** Call `get_run_status` with
-`tail_bytes: 0`, then compare `last_output_age_ms` against
-`time_to_task_timeout_ms` and check `process_alive`. A silent live process is
-usually waiting on something, not hung.
+**Diagnose a run that looks stuck.** Call `get_run` and compare
+`live.last_output_age_ms` against `live.time_to_task_timeout_ms`, and check
+`live.process_alive`. A silent live process is usually waiting on something, not
+hung; `get_run_status` with `tail_bytes: 2000` shows what it printed last.
 
 **Run something that has no task.** When the workspace policy enables shell
 tools, use `run_shell_command` with a `working_directory` relative to the server

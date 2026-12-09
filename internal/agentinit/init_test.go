@@ -2072,16 +2072,14 @@ func TestPromptDescribesTheTokenSavingContract(t *testing.T) {
 		"start_task",
 		"wait_run",
 		"get_run_status",
-		"ok: true",
-		"exit code 0",
+		"status: ok is the answer",
 		"stdout_tail",
 		"stderr_tail",
-		"stdout_truncated",
-		"stderr_truncated",
-		"search_run_logs",
-		"get_run_logs",
-		"tail_bytes: 0",
-		"Omitted tail_bytes means 4096 bytes on status tools",
+		"search the complete log with your own tools: stdout_path and stderr_path name it",
+		"use search_run_logs before paging get_run_logs",
+		"Leave tail_bytes out",
+		"it sends 4096 for a failed run and nothing for a successful or a running one",
+		"List a project's tasks once",
 		"first 160 runes",
 		"first description line",
 		"names, name_prefix, and query are mutually exclusive",
@@ -2103,13 +2101,14 @@ func TestPromptDescribesTheTokenSavingContract(t *testing.T) {
 			"into stdout_json after a run that reached the end of its output",
 			"stdout_json_error",
 			"integer outside 2^53 would reach you with different digits",
-			"leaves run_task and run_shell_command receipts unchanged",
+			"a successful shell command shows its whole output when both streams together hold at " +
+				"most 512 bytes",
 			"only for long or noisy ad-hoc commands",
 			"with the environment the server was started with",
 			"That is not your interactive shell",
 		},
 		policy.ShellDisabled: {
-			"leaves run_task receipts unchanged",
+			"nothing for a successful or a running one.",
 			"set tail_bytes (1..65536) on run_task; search_run_logs",
 		},
 	}
@@ -2140,12 +2139,10 @@ func TestPromptDescribesTheTokenSavingContract(t *testing.T) {
 func TestManagedBlockCarriesTheSameContract(t *testing.T) {
 	byMode := map[policy.Shell][]string{
 		policy.ShellEnabled: {
-			"tail_bytes on run_task or run_shell_command;",
 			"through run_shell_command, start_shell_command, or another shell path.",
 			"The shell tools are for long or noisy ad-hoc commands",
 		},
 		policy.ShellDisabled: {
-			"tail_bytes on run_task;",
 			"recreate or run such a task through a shell path.",
 		},
 	}
@@ -2155,7 +2152,8 @@ func TestManagedBlockCarriesTheSameContract(t *testing.T) {
 			"list_tasks -> run_task/start_task",
 			"where you will likely not read the output",
 			"Run everything else directly.",
-			"search_run_logs",
+			"set tail_bytes in the same call only when you need its output",
+			"search the complete log at the path the receipt names, or with search_run_logs",
 			"sub-agents",
 			"withheld it through a runner mode",
 		}, byMode[shell]...) {
@@ -2173,14 +2171,14 @@ tokens, so use it where you will likely not read the output: build, test, lint,
 format, and check/verify gates, other long or noisy runs, and the logs of a
 failed run. Run everything else directly. Run a task with list_tasks ->
 run_task/start_task and trust its receipt instead of re-reading the log of a
-successful run. Request a short output slice in the same call with
-tail_bytes on run_task or run_shell_command; when the tail does not explain a
-failure, search with search_run_logs before paging get_run_logs. Pass the same
-rule on to sub-agents and other executors. A task may be absent because the
-operator withheld it through a runner mode; never recreate or run such a task
-through run_shell_command, start_shell_command, or another shell path. The shell
-tools are for long or noisy ad-hoc commands outside the discovered or withheld
-task surfaces.`
+successful run; set tail_bytes in the same call only when you need its output.
+When the tail of a failed run does not explain the failure, search the complete
+log at the path the receipt names, or with search_run_logs. Pass the same rule
+on to sub-agents and other executors. A task may be absent because the operator
+withheld it through a runner mode; never recreate or run such a task through
+run_shell_command, start_shell_command, or another shell path. The shell tools
+are for long or noisy ad-hoc commands outside the discovered or withheld task
+surfaces.`
 	if got := mustShellModeText(t, managedBlockText, policy.ShellEnabled); got != want {
 		t.Fatalf("enabled managedBlockText changed bytes:\ngot:  %q\nwant: %q", got, want)
 	}
@@ -2520,15 +2518,15 @@ func TestEnabledTextsKeepTheirBytes(t *testing.T) {
 	}{
 		"promptText": {
 			text: promptText,
-			want: "49440284118ecabc7db8a3cceb524e0fdf4a47644b7074722349594e3c60e0dc",
+			want: "beac7f1b880b867f8fe2dbd7c9ef234bdb4839e657ab803d5bec45fad24c3865",
 		},
 		"shortPromptText": {
 			text: shortPromptText,
-			want: "3f1299dd3143bb6c6ceabd73c3ae4a40851d52697da1d56c5b10ff12b88db316",
+			want: "a33b2e85888e89a6f11d6b4e1456c63a34b68976d06d9b8400f361400e32ed7a",
 		},
 		"managedBlockText": {
 			text: managedBlockText,
-			want: "9c967164db3d3856688d0562fc16954fd808c3c183b2afc60278cd4b39d16876",
+			want: "5b4631be902158d2ed02019a77217f24f5263677a86bb8d1ca09a49c304ee280",
 		},
 		"pointerBlockText": {
 			text: pointerBlockText,
@@ -2691,7 +2689,7 @@ func TestShortPromptCarriesTheAlwaysOnContract(t *testing.T) {
 			"saves context budget",
 			"list_tasks with a project_path from list_projects, then run_task or start_task.",
 			"Trust a green receipt; do not fetch logs of a successful run.",
-			"read stdout_tail/stderr_tail first, then a byte range if needed.",
+			"read stdout_tail/stderr_tail, then the logs at the receipt's paths.",
 			"Use it where you will likely not read the output",
 			"Run everything else directly.",
 			"nothing reports completion: call wait_run; never launch the task twice.",
@@ -2766,26 +2764,28 @@ func TestPromptReferenceCarriesMovedToolDetails(t *testing.T) {
 	}
 	shared := []string{
 		"omitted leaves it unrestricted, empty errors; JMW adds the temp directory and, " +
-			"for agent tasks, the agent state directory,",
-		"returns effective list as write_scope in receipt; " +
-			"macOS only, elsewhere scoped runs are refused.",
+			"for agent tasks, the agent state directory; get_run returns the effective list as " +
+			"write_scope; macOS only, elsewhere scoped runs are refused.",
 		"returned rel_path, or an absolute path, as project_path for task tools",
 		"pass its value as path to list the other projects and worktrees",
-		"cwd is the directory the run worked in",
+		"cwd, the directory the run worked in",
 		"first 160 runes of the first description line",
-		"drops runner metadata and run statistics",
+		"detail: full adds the whole description, runner metadata, and run statistics",
 		"limit defaults to 50 and has a maximum of 200",
 		"exclusive server-emitted next_cursor",
 		"truncated and next_cursor explicitly report continuation",
 		"names, name_prefix, and query are mutually exclusive",
 		"visibility is public, private, or all",
-		"tail_bytes is bytes from each stream's end",
+		"tail_bytes is how much of each stream's end a receipt carries, the same on every tool",
+		"stdout_bytes or stderr_bytes is present exactly when that stream has output the receipt " +
+			"does not show",
 		"do not edit build files unless asked",
 		"default limit of 65536 bytes and a maximum of 1048576 bytes",
 		"search_run_logs returns bounded matches whose offsets go straight to get_run_logs.",
-		"Receipt fields include status, exit_code (absent until the run has finished), " +
-			"message, run_id, duration_ms, promoted",
-		"completed status views set stdout_truncated or stderr_truncated",
+		"Finished: run_id, status, exit_code, duration_ms, and cwd,",
+		"Running: run_id, status, and, except from a start tool, duration_ms and last_output_age_ms",
+		"Everything else recorded about the run - arguments, times, limits, the effective " +
+			"write_scope, process state - is in get_run.",
 	}
 	for _, shell := range testShellModes() {
 		flat := strings.Join(strings.Fields(mustShellModeText(t, promptText, shell)), " ")

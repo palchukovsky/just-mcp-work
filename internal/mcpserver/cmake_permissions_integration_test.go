@@ -51,7 +51,7 @@ install(FILES CMakeLists.txt DESTINATION .)
 	_, result, err := server.runTask(t.Context(), nil, runTaskInput{
 		ProjectPath: ".", TaskID: "cmake:configure:safe", MaxWaitMS: &wait,
 	})
-	if err != nil || !result.OK || result.ExitCode == nil || *result.ExitCode != 0 {
+	if err != nil || result.Status != runstore.StatusOK {
 		t.Fatalf("safe preset = %#v, %v", result, err)
 	}
 	marker := filepath.Join(root, "preset-marker")
@@ -108,7 +108,7 @@ func assertCMakeAllModeRunsWithArgument(t *testing.T, root string) {
 		Arguments:   []string{"-DJMW_ARGUMENT=1"},
 		MaxWaitMS:   &wait,
 	})
-	if err != nil || !result.OK || result.ExitCode == nil || *result.ExitCode != 0 {
+	if err != nil || result.Status != runstore.StatusOK {
 		t.Fatalf("all-mode preset with an argument = %#v, %v", result, err)
 	}
 	argumentMarker := filepath.Join(root, "argument-marker")
@@ -145,7 +145,7 @@ func assertCMakePermissionRejections(t *testing.T, server *Server, store *runsto
 		_, rejected, err := server.runTask(t.Context(), nil, runTaskInput{
 			ProjectPath: ".", TaskID: test.id, Arguments: test.args, MaxWaitMS: &wait,
 		})
-		if err != nil || rejected.OK || rejected.Status != runstore.StatusSpawnError ||
+		if err != nil || rejected.Status != runstore.StatusSpawnError ||
 			!strings.Contains(rejected.Message, test.message) {
 			t.Fatalf("CMake rejection = %#v, %v, want %q", rejected, err, test.message)
 		}

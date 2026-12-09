@@ -439,8 +439,8 @@ an optional `write_scope`: paths relative to the root of the Git checkout that
 holds the run's directory, a linked worktree included, or to the server root
 when no checkout holds it. The scope belongs to that launch. It may accompany a
 `block_id`; `define_shell_block` does not store one. Omitting it or sending
-`null` preserves the unrestricted behavior and adds no receipt or metadata
-field.
+`null` preserves the unrestricted behavior and adds no field to the run's
+record.
 
 JMW rejects an empty list, an absolute or blank entry, an entry that escapes
 that checkout through `..`, one whose existing prefix resolves through a symlink
@@ -457,8 +457,8 @@ directory (`TMPDIR` when set, otherwise `/tmp`) to accepted scopes. For
 state path whose final component is a symbolic link is refused as
 `spawn_error`. The scope is also refused if either added path contains or
 equals a declared path. The effective list has symlinks resolved and contained
-paths folded. It is returned as `write_scope` in the receipt, persisted in
-`meta.json`, and is exactly what the OS enforces.
+paths folded. It is persisted in `meta.json`, returned as `write_scope` by
+`get_run`, and is exactly what the OS enforces.
 
 On macOS, JMW starts the run under `/usr/bin/sandbox-exec` with a profile that
 denies every file write outside the effective paths, with two exceptions:

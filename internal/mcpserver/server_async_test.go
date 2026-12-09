@@ -17,48 +17,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/palchukovsky/just-mcp-work/internal/executor"
 	"github.com/palchukovsky/just-mcp-work/internal/policy"
 	"github.com/palchukovsky/just-mcp-work/internal/runmanager"
 	"github.com/palchukovsky/just-mcp-work/internal/runstore"
 )
-
-func TestSyncReceiptCarriesStatisticsWithoutRunningFields(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
-	for range 2 {
-		_, receipt, err := server.runShellCommand(
-			context.Background(),
-			nil,
-			runShellCommandInput{Command: shellOutputCommand()},
-		)
-		if err != nil || !receipt.OK {
-			t.Fatalf("run = %#v, %v", receipt, err)
-		}
-	}
-	_, receipt, err := server.runShellCommand(
-		context.Background(),
-		nil,
-		runShellCommandInput{Command: shellOutputCommand()},
-	)
-	if err != nil || !receipt.OK {
-		t.Fatalf("third run = %#v, %v", receipt, err)
-	}
-	if receipt.runDetails == nil || receipt.Stats == nil || receipt.Stats.Exact == nil {
-		t.Fatalf("completed receipt = %#v, want the pre-run statistics", receipt)
-	}
-	if receipt.Stats.Exact.Runs != 2 {
-		t.Fatalf("exact runs = %d, want the two finished runs", receipt.Stats.Exact.Runs)
-	}
-	encoded, err := json.Marshal(receipt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, unwanted := range []string{"completed", "promoted", "\"pid\"", "owned_by_this_server"} {
-		if strings.Contains(string(encoded), unwanted) {
-			t.Fatalf("completed receipt %s must not contain %q", encoded, unwanted)
-		}
-	}
-}
 
 func TestSyncShellReceiptTails(t *testing.T) {
 	requested := int64(4096)
@@ -69,7 +31,6 @@ func TestSyncShellReceiptTails(t *testing.T) {
 	successTails := receiptTails{stdout: "shell-output"}
 	failingTails := receiptTails{stdout: "stdout", stderr: "stderr"}
 	smallTails := receiptTails{stdout: "789", stderr: "nop"}
-	successStdoutBytes := int64(12)
 	smallStdoutBytes := int64(10)
 	smallStderrBytes := int64(16)
 	if runtime.GOOS == "windows" {
@@ -78,7 +39,6 @@ func TestSyncShellReceiptTails(t *testing.T) {
 		successTails = receiptTails{stdout: "shell-output\r\n"}
 		failingTails = receiptTails{stdout: "stdout\r\n", stderr: "stderr\r\n"}
 		smallTails = receiptTails{stdout: "9\r\n", stderr: "p\r\n"}
-		successStdoutBytes += 2
 		smallStdoutBytes += 2
 		smallStderrBytes += 2
 	}
@@ -93,27 +53,23 @@ func TestSyncShellReceiptTails(t *testing.T) {
 		wantStderrBytes int64
 	}{
 		{
-			name:            "requested success",
-			command:         shellOutputCommand(),
-			tailBytes:       &requested,
-			status:          runstore.StatusOK,
-			wantTails:       successTails,
-			wantStdoutBytes: successStdoutBytes,
+			name:      "requested success",
+			command:   shellOutputCommand(),
+			tailBytes: &requested,
+			status:    runstore.StatusOK,
+			wantTails: successTails,
 		},
 		{
-			name:            "omitted success",
-			command:         shellOutputCommand(),
-			status:          runstore.StatusOK,
-			wantTails:       receiptTails{},
-			wantStdoutBytes: successStdoutBytes,
+			name:      "omitted small success",
+			command:   shellOutputCommand(),
+			status:    runstore.StatusOK,
+			wantTails: successTails,
 		},
 		{
-			name:            "omitted failing preserves compact tails",
-			command:         failingCommand,
-			status:          runstore.StatusNonzero,
-			wantTails:       failingTails,
-			wantStdoutBytes: int64(len(failingTails.stdout)),
-			wantStderrBytes: int64(len(failingTails.stderr)),
+			name:      "omitted failing",
+			command:   failingCommand,
+			status:    runstore.StatusNonzero,
+			wantTails: failingTails,
 		},
 		{
 			name:            "zero failing",
@@ -250,9 +206,10 @@ func TestSyncShellStdoutJSON(t *testing.T) {
 			wantJSONSet: true,
 		},
 		{
-			name:   "integer beyond the exact float64 range",
-			mode:   "stdout",
-			stdout: `{"id":9007199254740993}`,
+			name:           "integer beyond the exact float64 range",
+			mode:           "stdout",
+			stdout:         `{"id":9007199254740993}`,
+			wantStdoutTail: `{"id":9007199254740993}`,
 			wantErrorParts: []string{
 				"stdout JSON number at $.id",
 				"float64 round trip",
@@ -260,18 +217,20 @@ func TestSyncShellStdoutJSON(t *testing.T) {
 			},
 		},
 		{
-			name:   "integer beyond int64",
-			mode:   "stdout",
-			stdout: `{"id":99999999999999999999}`,
+			name:           "integer beyond int64",
+			mode:           "stdout",
+			stdout:         `{"id":99999999999999999999}`,
+			wantStdoutTail: `{"id":99999999999999999999}`,
 			wantErrorParts: []string{
 				"stdout JSON number at $.id",
 				"get_run_logs",
 			},
 		},
 		{
-			name:   "nested inexact integer names its path",
-			mode:   "stdout",
-			stdout: `{"rows":[{"ok":1},{"id":9007199254740993}]}`,
+			name:           "nested inexact integer names its path",
+			mode:           "stdout",
+			stdout:         `{"rows":[{"ok":1},{"id":9007199254740993}]}`,
+			wantStdoutTail: `{"rows":[{"ok":1},{"id":9007199254740993}]}`,
 			wantErrorParts: []string{
 				"stdout JSON number at $.rows[1].id",
 			},
@@ -287,17 +246,20 @@ func TestSyncShellStdoutJSON(t *testing.T) {
 			name:           "invalid",
 			mode:           "stdout",
 			stdout:         "not JSON",
+			wantStdoutTail: "not JSON",
 			wantErrorParts: []string{"parse stdout as JSON:", "invalid character"},
 		},
 		{
 			name:           "trailing value",
 			mode:           "stdout",
 			stdout:         `{"answer":42} false`,
+			wantStdoutTail: `{"answer":42} false`,
 			wantErrorParts: []string{"parse stdout as JSON:", "multiple JSON values"},
 		},
 		{
 			name:           "invalid UTF-8",
 			mode:           "invalid-utf8",
+			wantStdoutTail: "{\"v\":\"\xff\"}",
 			wantErrorParts: []string{"parse stdout as JSON:", "not valid UTF-8"},
 		},
 		{
@@ -327,7 +289,7 @@ func TestSyncShellStdoutJSON(t *testing.T) {
 					StdoutFormat: "json",
 				},
 			)
-			if err != nil || !receipt.OK {
+			if err != nil || receipt.Status != runstore.StatusOK {
 				t.Fatalf("stdout JSON run = %#v, %v", receipt, err)
 			}
 			if receipt.StdoutTail != testCase.wantStdoutTail {
@@ -369,8 +331,8 @@ func TestSyncShellStdoutJSONAcceptsSizeLimit(t *testing.T) {
 	if receipt.StdoutJSON != nil {
 		value, ok = (*receipt.StdoutJSON).(string)
 	}
-	if err != nil || !receipt.OK || receipt.StdoutJSONError != "" || !ok ||
-		len(value) != int(stdoutJSONLimit-2) || receipt.StdoutBytes != stdoutJSONLimit {
+	if err != nil || receipt.Status != runstore.StatusOK || receipt.StdoutJSONError != "" || !ok ||
+		len(value) != int(stdoutJSONLimit-2) || receipt.StdoutBytes != 0 {
 		t.Fatalf(
 			"size-limit structured stdout = %T/%d, %#v, %v",
 			receipt.StdoutJSON,
@@ -381,7 +343,7 @@ func TestSyncShellStdoutJSONAcceptsSizeLimit(t *testing.T) {
 	}
 }
 
-func TestSyncShellStdoutJSONIsAbsentFromPromotedReceipt(t *testing.T) {
+func TestSyncShellStdoutJSONIsAbsentFromRunningReceipt(t *testing.T) {
 	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	immediate := int64(0)
 	_, receipt, err := server.runShellCommand(
@@ -393,22 +355,22 @@ func TestSyncShellStdoutJSONIsAbsentFromPromotedReceipt(t *testing.T) {
 			StdoutFormat: "json",
 		},
 	)
-	if err != nil || receipt.Status != runstore.StatusRunning || !receipt.Promoted {
-		t.Fatalf("promoted JSON run = %#v, %v", receipt, err)
+	if err != nil || receipt.Status != runstore.StatusRunning {
+		t.Fatalf("running JSON run = %#v, %v", receipt, err)
 	}
 	encoded, err := json.Marshal(receipt)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(encoded), "stdout_json") {
-		t.Fatalf("promoted receipt has structured stdout fields: %s", encoded)
+		t.Fatalf("running receipt has structured stdout fields: %s", encoded)
 	}
 	stopRunOrFail(t, server, receipt.RunID)
 }
 
 func TestSyncShellStdoutJSONOnAlreadyCompletedImmediateReceipt(t *testing.T) {
 	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
-	run, stats, output := server.startShellRun(
+	run, output := server.startShellRun(
 		context.Background(),
 		runShellCommandInput{
 			Arguments: append(shellArgvHelperBase("stdout"), `{"done":true}`),
@@ -419,12 +381,11 @@ func TestSyncShellStdoutJSONOnAlreadyCompletedImmediateReceipt(t *testing.T) {
 	}
 	<-run.Done()
 	receipt := server.shellCommandReceipt(
-		server.waitForSyncReceipt(context.Background(), nil, run, stats, syncWait{}, nil),
-		run.Meta(),
-		"json",
+		server.waitForSyncReceipt(context.Background(), nil, run, syncWait{}, nil),
+		runShellCommandInput{StdoutFormat: "json"},
 	)
 	encoded, err := json.Marshal(receipt.StdoutJSON)
-	if err != nil || receipt.Status != runstore.StatusOK || receipt.Promoted ||
+	if err != nil || receipt.Status != runstore.StatusOK ||
 		receipt.StdoutJSON == nil || receipt.StdoutJSONError != "" ||
 		string(encoded) != `{"done":true}` {
 		t.Fatalf("already-completed immediate receipt = %s, %#v, %v", encoded, receipt, err)
@@ -446,9 +407,6 @@ func TestSyncShellStdoutFormatRejectsBeforeRunStart(t *testing.T) {
 	if err != nil || result == nil || !result.IsError || receipt.Error == nil ||
 		receipt.Error.Message != `stdout_format must be omitted or "json"` {
 		t.Fatalf("invalid stdout_format result = %#v, %#v, %v", result, receipt, err)
-	}
-	if receipt.runDetails == nil || receipt.WorktreeRoot != server.store.WorktreeRoot() {
-		t.Fatalf("invalid stdout_format details = %#v", receipt.runDetails)
 	}
 	page, listErr := server.store.ListRecent(1)
 	if listErr != nil || len(page.Runs) != 0 {
@@ -486,11 +444,8 @@ func TestSyncShellStdoutJSONFollowsTheTerminalStatus(t *testing.T) {
 				t.Fatal(err)
 			}
 			receipt := server.shellCommandReceipt(
-				runTaskOutput{
-					Result: executor.Result{RunID: handle.Meta.RunID, Status: testCase.status},
-				},
-				handle.Meta,
-				"json",
+				runReceipt{RunID: handle.Meta.RunID, Status: testCase.status},
+				runShellCommandInput{StdoutFormat: "json"},
 			)
 			if testCase.wantJSON {
 				encoded, marshalErr := json.Marshal(receipt.StdoutJSON)
@@ -529,69 +484,37 @@ func TestSyncShellStdoutJSONReportsStoreReadFailure(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	output := runShellCommandOutput{}
-	server.attachStdoutJSON(&output, handle.Meta)
+	output := runShellCommandOutput{runReceipt: runReceipt{RunID: handle.Meta.RunID}}
+	server.attachStdoutJSON(&output)
 	if output.StdoutJSON != nil ||
 		!strings.Contains(output.StdoutJSONError, "read stdout for JSON:") {
 		t.Fatalf("store read failure = %#v", output)
 	}
 }
 
-//nolint:gocyclo // Both receipt surfaces and false-value omission form one response contract.
-func TestStreamTruncationFlagsReachSyncReceiptAndStatus(t *testing.T) {
+func TestStreamTruncationFlagsReachTheRunRecord(t *testing.T) {
 	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	block := defineArgvShellBlockForTest(t, server, shellArgvHelperBase("truncate"), "")
-	_, receipt, err := server.runShellCommand(
-		context.Background(),
-		nil,
-		runShellCommandInput{BlockID: block.BlockID},
-	)
-	if err != nil || !receipt.OK || !receipt.StdoutTruncated || !receipt.StderrTruncated {
-		t.Fatalf("truncated synchronous receipt = %#v, %v", receipt, err)
-	}
-	_, status, err := server.getRunStatus(
-		context.Background(),
-		nil,
-		getRunStatusInput{RunID: receipt.RunID},
-	)
-	if err != nil || !status.StdoutTruncated || !status.StderrTruncated {
-		t.Fatalf("truncated status details = %#v, %v", status.runDetails, err)
-	}
-	for name, value := range map[string]any{"receipt": receipt, "status": status} {
-		encoded, marshalErr := json.Marshal(value)
-		if marshalErr != nil {
-			t.Fatal(marshalErr)
+	for _, testCase := range []struct {
+		input runShellCommandInput
+		want  bool
+	}{
+		{input: runShellCommandInput{BlockID: block.BlockID}, want: true},
+		{input: runShellCommandInput{Command: shellOutputCommand()}},
+	} {
+		_, receipt, err := server.runShellCommand(context.Background(), nil, testCase.input)
+		if err != nil || receipt.Status != runstore.StatusOK {
+			t.Fatalf("run %#v = %#v, %v", testCase.input, receipt, err)
 		}
-		if !strings.Contains(string(encoded), `"stdout_truncated":true`) ||
-			!strings.Contains(string(encoded), `"stderr_truncated":true`) {
-			t.Fatalf("%s JSON omits truncation flags: %s", name, encoded)
-		}
-	}
-
-	_, shortReceipt, err := server.runShellCommand(
-		context.Background(),
-		nil,
-		runShellCommandInput{Command: shellOutputCommand()},
-	)
-	if err != nil || !shortReceipt.OK {
-		t.Fatalf("short run = %#v, %v", shortReceipt, err)
-	}
-	_, shortStatus, err := server.getRunStatus(
-		context.Background(),
-		nil,
-		getRunStatusInput{RunID: shortReceipt.RunID},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, value := range map[string]any{"receipt": shortReceipt, "status": shortStatus} {
-		encoded, marshalErr := json.Marshal(value)
-		if marshalErr != nil {
-			t.Fatal(marshalErr)
-		}
-		if strings.Contains(string(encoded), "stdout_truncated") ||
-			strings.Contains(string(encoded), "stderr_truncated") {
-			t.Fatalf("%s JSON has false truncation flags: %s", name, encoded)
+		recorded := runRecordForTest(t, server, receipt.RunID)
+		if recorded.StdoutTruncated != testCase.want || recorded.StderrTruncated != testCase.want {
+			t.Errorf(
+				"run %#v truncation = %t/%t, want %t",
+				testCase.input,
+				recorded.StdoutTruncated,
+				recorded.StderrTruncated,
+				testCase.want,
+			)
 		}
 	}
 }
@@ -604,7 +527,7 @@ func TestSyncWaitBounds(t *testing.T) {
 		nil,
 		runShellCommandInput{Command: shellSleepCommand(), MaxWaitMS: &immediate},
 	)
-	if err != nil || started.Status != runstore.StatusRunning || !started.Promoted {
+	if err != nil || started.Status != runstore.StatusRunning {
 		t.Fatalf("max_wait_ms=0 = %#v, %v, want an immediate running receipt", started, err)
 	}
 	stopRunOrFail(t, server, started.RunID)
@@ -677,16 +600,12 @@ func TestStartedRunIgnoresRequestCancellation(t *testing.T) {
 	}
 	cancel()
 	time.Sleep(50 * time.Millisecond)
-	_, status, err := server.getRunStatus(
-		context.Background(),
-		nil,
-		getRunStatusInput{RunID: started.RunID},
-	)
-	if err != nil || status.Status != runstore.StatusRunning {
-		t.Fatalf("status after request cancellation = %#v, %v, want still running", status, err)
+	recorded := runRecordForTest(t, server, started.RunID)
+	if recorded.Status != runstore.StatusRunning {
+		t.Fatalf("run after request cancellation = %#v, want still running", recorded)
 	}
-	if status.ProcessAlive == nil || !*status.ProcessAlive {
-		t.Fatalf("process must stay alive after request cancellation: %#v", status.runDetails)
+	if recorded.Live == nil || !recorded.Live.ProcessAlive {
+		t.Fatalf("process must stay alive after request cancellation: %#v", recorded.Live)
 	}
 	stopRunOrFail(t, server, started.RunID)
 }
@@ -701,7 +620,7 @@ func TestShellReadFromStdinSeesEndOfInput(t *testing.T) {
 		nil,
 		runShellCommandInput{Command: "read -r x; echo status=$?", TailBytes: new(int64(64))},
 	)
-	if err != nil || !receipt.OK || receipt.StdoutTail != "status=1\n" {
+	if err != nil || receipt.Status != runstore.StatusOK || receipt.StdoutTail != "status=1\n" {
 		t.Fatalf("read from stdin = %#v, %v, want an immediate end of input", receipt, err)
 	}
 }
@@ -721,15 +640,19 @@ func TestStoppedProcessIsReported(t *testing.T) {
 	}
 	defer stopRunOrFail(t, server, started.RunID)
 	for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); {
-		_, status, statusErr := server.getRunStatus(
-			context.Background(),
-			nil,
-			getRunStatusInput{RunID: started.RunID},
-		)
-		if statusErr != nil || status.Status != runstore.StatusRunning {
-			t.Fatalf("status of a stopped process = %#v, %v, want running", status, statusErr)
+		recorded := runRecordForTest(t, server, started.RunID)
+		if recorded.Live == nil {
+			t.Fatalf("record of a stopped process = %#v, want running", recorded)
 		}
-		if status.ProcessStopped {
+		if recorded.Live.ProcessStopped {
+			_, status, statusErr := server.getRunStatus(
+				context.Background(),
+				nil,
+				getRunStatusInput{RunID: started.RunID},
+			)
+			if statusErr != nil || status.Message != stoppedMessage {
+				t.Fatalf("receipt of a stopped process = %#v, %v", status, statusErr)
+			}
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -739,13 +662,7 @@ func TestStoppedProcessIsReported(t *testing.T) {
 
 func TestForeignRunIsObservableWithABoundedWait(t *testing.T) {
 	server, runID := newForeignRun(t)
-	_, status, err := server.getRunStatus(context.Background(), nil, getRunStatusInput{RunID: runID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if status.OwnedByThis == nil || *status.OwnedByThis {
-		t.Fatalf("foreign run must not be reported as owned: %#v", status.runDetails)
-	}
+	assertNotOwned(t, server, runID)
 	timeout := int64(100)
 	begin := time.Now()
 	_, waited, err := server.waitRun(
@@ -753,8 +670,11 @@ func TestForeignRunIsObservableWithABoundedWait(t *testing.T) {
 		nil,
 		waitRunInput{RunID: runID, MaxWaitMS: &timeout},
 	)
-	if err != nil || waited.Completed == nil || *waited.Completed {
+	if err != nil || waited.Status != runstore.StatusRunning {
 		t.Fatalf("wait on a foreign run = %#v, %v, want an unfinished snapshot", waited, err)
+	}
+	if waited.Message != orphanedMessage {
+		t.Fatalf("message = %q, want it to say that the owner is gone", waited.Message)
 	}
 	if elapsed := time.Since(begin); elapsed > 5*time.Second {
 		t.Fatalf("wait took %v, want the requested bound", elapsed)
@@ -804,13 +724,14 @@ func TestStatusDoesNotTreatLiveForeignOwnerAsThisServer(t *testing.T) {
 	if persistErr := handle.PersistRunning(); persistErr != nil {
 		t.Fatal(persistErr)
 	}
-	_, status, err := server.getRunStatus(
-		context.Background(),
-		nil,
-		getRunStatusInput{RunID: handle.Meta.RunID},
-	)
-	if err != nil || status.OwnedByThis == nil || *status.OwnedByThis {
-		t.Fatalf("live foreign owner = %#v, %v", status.runDetails, err)
+	assertNotOwned(t, server, handle.Meta.RunID)
+}
+
+func assertNotOwned(t *testing.T, server *Server, runID string) {
+	t.Helper()
+	if recorded := runRecordForTest(t, server, runID); recorded.Live == nil ||
+		recorded.Live.OwnedByThis {
+		t.Fatalf("a run of another server is reported as owned: %#v", recorded.Live)
 	}
 }
 
@@ -830,17 +751,10 @@ func TestStatusDoesNotTreatReusedOwnerPIDAsThisServer(t *testing.T) {
 	if persistErr := handle.PersistRunning(); persistErr != nil {
 		t.Fatal(persistErr)
 	}
-	_, status, err := server.getRunStatus(
-		context.Background(),
-		nil,
-		getRunStatusInput{RunID: handle.Meta.RunID},
-	)
-	if err != nil || status.OwnedByThis == nil || *status.OwnedByThis {
-		t.Fatalf("reused owner identity = %#v, %v", status.runDetails, err)
-	}
+	assertNotOwned(t, server, handle.Meta.RunID)
 }
 
-func TestRunStatusUsesPersistedTaskTimeout(t *testing.T) {
+func TestRunRecordUsesPersistedTaskTimeout(t *testing.T) {
 	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	timeout := int64((10 * time.Second) / time.Millisecond)
 	handle, err := server.store.Begin(
@@ -852,26 +766,18 @@ func TestRunStatusUsesPersistedTaskTimeout(t *testing.T) {
 	finishRunningRunAtCleanup(t, handle)
 	server.config.Timeout = 0
 	server.config.TimeoutUnlimited = true
-	_, status, err := server.getRunStatus(
-		context.Background(),
-		nil,
-		getRunStatusInput{RunID: handle.Meta.RunID},
-	)
-	if err != nil ||
-		status.TaskTimeoutMS == nil ||
-		*status.TaskTimeoutMS != timeout ||
-		status.TimeToTaskTimeoutMS == nil ||
-		status.TimeoutMS != timeout ||
-		status.TimeToTimeoutMS == nil {
-		t.Fatalf("persisted task timeout = %#v, %v", status.runDetails, err)
+	recorded := runRecordForTest(t, server, handle.Meta.RunID)
+	if recorded.TaskTimeoutMS == nil || *recorded.TaskTimeoutMS != timeout ||
+		recorded.Live == nil || recorded.Live.TimeToTaskTimeoutMS == nil ||
+		*recorded.Live.TimeToTaskTimeoutMS > timeout {
+		t.Fatalf("persisted task timeout = %#v, %#v", recorded, recorded.Live)
 	}
 }
 
-// TestRunStatusCompletedRunOmitsTimeoutCountdowns pins what the guide promises
-// about a finished run: the task timeout itself stays, both countdowns to it go.
-// An agent told to expect them on a completed status call finds nothing and can
-// read the receipt as incomplete.
-func TestRunStatusCompletedRunOmitsTimeoutCountdowns(t *testing.T) {
+// TestRunRecordOfFinishedRunOmitsLiveState pins what the guide promises about a
+// finished run: the task timeout itself stays, the countdown to it goes together
+// with everything else that only a live process has.
+func TestRunRecordOfFinishedRunOmitsLiveState(t *testing.T) {
 	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	timeout := int64((10 * time.Second) / time.Millisecond)
 	handle, err := server.store.Begin(
@@ -883,16 +789,10 @@ func TestRunStatusCompletedRunOmitsTimeoutCountdowns(t *testing.T) {
 	if finishErr := handle.Finish(runstore.StatusOK, 0, "", false, false); finishErr != nil {
 		t.Fatal(finishErr)
 	}
-	_, status, err := server.getRunStatus(
-		context.Background(),
-		nil,
-		getRunStatusInput{RunID: handle.Meta.RunID},
-	)
-	if err != nil ||
-		status.Completed == nil || !*status.Completed ||
-		status.TaskTimeoutMS == nil ||
-		status.TimeToTaskTimeoutMS != nil || status.TimeToTimeoutMS != nil {
-		t.Fatalf("completed run countdowns = %#v, %v", status.runDetails, err)
+	recorded := runRecordForTest(t, server, handle.Meta.RunID)
+	if !recorded.Completed || !recorded.OK || recorded.TaskTimeoutMS == nil ||
+		recorded.Live != nil {
+		t.Fatalf("finished run record = %#v", recorded)
 	}
 }
 
@@ -967,8 +867,7 @@ func TestStatusRepairsFailedFinalMetadata(t *testing.T) {
 		nil,
 		getRunStatusInput{RunID: runID},
 	)
-	if err != nil || status.Status != runstore.StatusCancelled ||
-		status.Completed == nil || !*status.Completed {
+	if err != nil || status.Status != runstore.StatusCancelled {
 		t.Fatalf("repaired terminal status = %#v, %v", status, err)
 	}
 	_, stored, err := server.getRun(context.Background(), nil, getRunInput{RunID: runID})
@@ -1004,15 +903,18 @@ func TestStatisticsRepairFailedFinalMetadata(t *testing.T) {
 		nil,
 		runShellCommandInput{Command: command, MaxWaitMS: &immediate},
 	)
-	if err != nil || started.Status != runstore.StatusRunning ||
-		started.Stats == nil || started.Stats.Exact == nil ||
-		started.Stats.Exact.Runs != 1 || started.Stats.Exact.AbortedRuns != 1 {
-		t.Fatalf("statistics after terminal repair = %#v, %v", started, err)
+	if err != nil || started.Status != runstore.StatusRunning {
+		t.Fatalf("run after terminal repair = %#v, %v", started, err)
 	}
 	stopRunOrFail(t, server, started.RunID)
 	meta, err := server.store.Get(runID)
 	if err != nil || meta.Status != runstore.StatusCancelled {
 		t.Fatalf("stored repaired terminal run = %#v, %v", meta, err)
+	}
+	stats, err := server.stats.For(meta.ProjectPath, meta.TaskID, meta.Args)
+	if err != nil || stats.Exact == nil || stats.Exact.Runs != 2 ||
+		stats.Exact.AbortedRuns != 2 {
+		t.Fatalf("statistics after terminal repair = %#v, %v", stats, err)
 	}
 }
 
@@ -1067,36 +969,66 @@ func failedTerminalRun(t *testing.T) (*Server, string, string) {
 	return server, started.RunID, command
 }
 
-func TestStatusUsesPersistedDiagnostic(t *testing.T) {
+// TestFinishedMessageSaysOnlyWhatTheStatusDoesNot keeps a receipt from spelling
+// out its own status and exit code, and from hiding a diagnostic beside them.
+func TestFinishedMessageSaysOnlyWhatTheStatusDoesNot(t *testing.T) {
 	const timeout = "Task exceeded configured timeout of 15m0s; adjust --timeout or JMW_TIMEOUT."
 	const stopped = "rediscovery of task \"fake:echo\": launch stopped by stop_run"
 	const rejected = "unknown task_id \"fake:missing\" for project \".\""
 	for _, tc := range []struct {
-		status       runstore.Status
-		diagnostic   string
-		plainMessage string
-		errorMessage string
+		name       string
+		status     runstore.Status
+		diagnostic string
+		want       string
+		exitCode   int
 	}{
-		{runstore.StatusRunning, "metadata write failed", "Task is running", "Task is running"},
-		{runstore.StatusOK, "capture failed", "OK", "OK: capture failed"},
+		{name: "success", status: runstore.StatusOK},
 		{
-			runstore.StatusNonzero,
-			"exit status 2",
-			"Task exited with a non-zero status",
-			"Task exited with a non-zero status: exit status 2",
+			name:       "success with a lost log",
+			status:     runstore.StatusOK,
+			diagnostic: "capture failed",
+			want:       "capture failed",
 		},
-		{runstore.StatusTimeout, timeout, "Task timed out", timeout},
-		{runstore.StatusCancelled, stopped, "Task cancelled", stopped},
-		{runstore.StatusSpawnError, rejected, "Failed to start task", rejected},
+		{
+			name:       "exit code",
+			status:     runstore.StatusNonzero,
+			exitCode:   2,
+			diagnostic: "exit status 2",
+		},
+		{
+			name:       "exit code with a cause",
+			status:     runstore.StatusNonzero,
+			exitCode:   2,
+			diagnostic: "exit status 2; capture failed",
+			want:       "exit status 2; capture failed",
+		},
+		{
+			name:       "timeout",
+			status:     runstore.StatusTimeout,
+			diagnostic: timeout,
+			want:       timeout,
+		},
+		{
+			name:       "cancelled",
+			status:     runstore.StatusCancelled,
+			diagnostic: stopped,
+			want:       stopped,
+		},
+		{
+			name:       "rejected",
+			status:     runstore.StatusSpawnError,
+			diagnostic: rejected,
+			want:       rejected,
+		},
 	} {
-		t.Run(string(tc.status), func(t *testing.T) {
-			meta := runstore.Meta{Status: tc.status}
-			if got := resultForMeta(meta).Message; got != tc.plainMessage {
-				t.Errorf("message without diagnostic = %q, want %q", got, tc.plainMessage)
-			}
-			meta.Error = tc.diagnostic
-			if got := resultForMeta(meta).Message; got != tc.errorMessage {
-				t.Errorf("message with diagnostic = %q, want %q", got, tc.errorMessage)
+		t.Run(tc.name, func(t *testing.T) {
+			got := finishedMessage(runstore.Meta{
+				Status:   tc.status,
+				ExitCode: tc.exitCode,
+				Error:    tc.diagnostic,
+			})
+			if got != tc.want {
+				t.Errorf("message = %q, want %q", got, tc.want)
 			}
 		})
 	}

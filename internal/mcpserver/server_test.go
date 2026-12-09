@@ -30,7 +30,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/palchukovsky/just-mcp-work/internal/agentinit"
 	"github.com/palchukovsky/just-mcp-work/internal/aiprofile"
-	"github.com/palchukovsky/just-mcp-work/internal/executor"
 	"github.com/palchukovsky/just-mcp-work/internal/mcptest"
 	"github.com/palchukovsky/just-mcp-work/internal/policy"
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
@@ -139,7 +138,7 @@ func TestRunShellCommandDescriptionNamesItsAlternatives(t *testing.T) {
 	for _, expected := range []string{
 		"run_task",
 		"start_task",
-		"promoted: true",
+		"running receipt",
 		"do not retry",
 		"stdout_format=json",
 		"stdout_json",
@@ -183,7 +182,7 @@ func TestStructuredStdoutFieldsReachOnlyRunShellCommand(t *testing.T) {
 			}
 		}
 		// The shared receipt must still inline through the embedded type.
-		for _, field := range []string{`"run_id"`, `"status"`, `"stdout_truncated"`} {
+		for _, field := range []string{`"run_id"`, `"status"`, `"stdout_tail"`} {
 			if !strings.Contains(schema, field) {
 				t.Errorf("%s output schema lost %s: %s", tool.Name, field, schema)
 			}
@@ -541,9 +540,9 @@ func TestTaskDescriptionsRetainTheirSafetyContract(t *testing.T) {
 	descriptions := registeredToolDescriptions(t)
 	for name, expectedTerms := range map[string][]string{
 		"list_tasks": {
-			"tasks you need", "not the catalog", "names", "name_prefix", "query", "detail: compact",
+			"tasks you need", "not the catalog", "names", "name_prefix", "query", "do not list them again",
 		},
-		"run_task": {"positional", "name=value", "running receipt", "run_id", "promoted: true"},
+		"run_task": {"positional", "name=value", "running receipt", "run_id"},
 		"start_task": {
 			"positional",
 			"name=value",
@@ -560,9 +559,6 @@ func TestTaskDescriptionsRetainTheirSafetyContract(t *testing.T) {
 				t.Errorf("%s description does not mention %q", name, expected)
 			}
 		}
-	}
-	if strings.Contains(descriptions["start_task"], "promoted: true") {
-		t.Error("start_task description promises promoted: true")
 	}
 	if !strings.Contains(descriptions["start_task"], "check/verify") {
 		t.Error("start_task description does not prefer check/verify gates")
@@ -584,17 +580,13 @@ func TestRegisteredToolContextBudget(t *testing.T) {
 		}
 		schemaBytes += len(encoded)
 	}
-	// Set both budgets from the measured total by rounding up to the next multiple
-	// of 250, taking one more step when that leaves less than 100 bytes of
-	// headroom. Moving either decides what every agent pays in every session:
-	// measure the new total and argue the budget; do not round up to whatever just failed.
-	// Tool descriptions measure 2480 bytes; rounding up to 2500 leaves 20 bytes,
-	// so the required extra step sets the budget at 2750.
+	t.Logf("descriptions: %d bytes, input schemas: %d bytes", descriptionBytes, schemaBytes)
+	// Every agent pays for both totals in every session, so the headroom is small
+	// on purpose: a longer text first displaces another one. Raising a budget
+	// needs a reason, such as a new input on several tools, not a failed test.
 	if descriptionBytes > 2750 {
 		t.Errorf("tool descriptions = %d bytes, want at most 2750", descriptionBytes)
 	}
-	// The four optional per-run timeout inputs bring encoded schemas to 6311
-	// bytes. Rounding up to 6500 leaves 189 bytes, so no extra step is required.
 	if schemaBytes > 6500 {
 		t.Errorf("tool input schemas = %d bytes, want at most 6500", schemaBytes)
 	}
@@ -983,7 +975,7 @@ func TestDirectHandlerFlow(t *testing.T) {
 		Arguments:   []string{"one", "two"},
 		TailBytes:   &tailBytes,
 	})
-	if err != nil || !receipt.OK || receipt.RunID == "" || receipt.Status != runstore.StatusOK {
+	if err != nil || receipt.RunID == "" || receipt.Status != runstore.StatusOK {
 		t.Fatalf("runTask = %#v, %v", receipt, err)
 	}
 	if receipt.StdoutTail != "helper stdout" || receipt.StderrTail != "helper stderr" {
@@ -1028,7 +1020,6 @@ func TestDirectHandlerFlow(t *testing.T) {
 		runTaskInput{ProjectPath: projectPath, TaskID: "fake:missing"},
 	)
 	if err != nil ||
-		rejected.OK ||
 		rejected.RunID == "" ||
 		rejected.Status != runstore.StatusSpawnError {
 		t.Fatalf("rejected runTask = %#v, %v", rejected, err)
@@ -1123,7 +1114,7 @@ func TestListProjectsFilterDefaultsDoNotLimitTaskLookup(t *testing.T) {
 		nil,
 		runTaskInput{ProjectPath: "top/deeper", TaskID: "fake:echo"},
 	)
-	if err != nil || !receipt.OK {
+	if err != nil || receipt.Status != runstore.StatusOK {
 		t.Fatalf("runTask below default depth = %#v, %v", receipt, err)
 	}
 }
@@ -1410,13 +1401,8 @@ func TestRunShellCommandFromNonProjectDirectory(t *testing.T) {
 		nil,
 		runShellCommandInput{Command: command, WorkingDirectory: "nested"},
 	)
-	if err != nil || !receipt.OK || receipt.Status != runstore.StatusOK {
+	if err != nil || receipt.Status != runstore.StatusOK {
 		t.Fatalf("runShellCommand = %#v, %v", receipt, err)
-	}
-	encoded, err := json.Marshal(receipt)
-	if err != nil || strings.Contains(string(encoded), "completed") ||
-		strings.Contains(string(encoded), "promoted") {
-		t.Fatalf("fast receipt changed = %s, %v", encoded, err)
 	}
 	assertShellRun(t, server, receipt.RunID, root)
 	_, rejected, err := server.runShellCommand(
@@ -1424,7 +1410,7 @@ func TestRunShellCommandFromNonProjectDirectory(t *testing.T) {
 		nil,
 		runShellCommandInput{Command: command, WorkingDirectory: "../outside"},
 	)
-	if err != nil || rejected.OK || rejected.Status != runstore.StatusSpawnError {
+	if err != nil || rejected.Status != runstore.StatusSpawnError {
 		t.Fatalf("rejected shell command = %#v, %v", rejected, err)
 	}
 }
@@ -1458,7 +1444,7 @@ func TestRunShellCommandWriteScopeEnforcesBoundaryAndPublishesRoots(t *testing.T
 		nil,
 		runShellCommandInput{Command: command, WriteScope: []string{"allowed"}},
 	)
-	if err != nil || result != nil || receipt.OK || receipt.Status != runstore.StatusNonzero {
+	if err != nil || result != nil || receipt.Status != runstore.StatusNonzero {
 		t.Fatalf("scoped shell command = %#v, %#v, %v; want nonzero receipt", result, receipt, err)
 	}
 	if content, readErr := os.ReadFile(inside); readErr != nil || string(content) != "inside" {
@@ -1472,8 +1458,9 @@ func TestRunShellCommandWriteScopeEnforcesBoundaryAndPublishesRoots(t *testing.T
 		t.Fatal(err)
 	}
 	want := scope.Roots()
-	if !slices.Equal(receipt.WriteScope, want) {
-		t.Fatalf("receipt write_scope = %q, want enforced roots %q", receipt.WriteScope, want)
+	recorded := runRecordForTest(t, server, receipt.RunID)
+	if !slices.Equal(recorded.WriteScope, want) {
+		t.Fatalf("get_run write_scope = %q, want enforced roots %q", recorded.WriteScope, want)
 	}
 	metaPath := filepath.Join(server.store.LogRoot(), receipt.RunID, "meta.json")
 	encodedMeta, err := os.ReadFile(metaPath)
@@ -1514,7 +1501,7 @@ func TestScopedShellCommandWritesHereDocumentInsideTempRoot(t *testing.T) {
 					WriteScope: []string{"allowed"},
 				},
 			)
-			if err != nil || !receipt.OK {
+			if err != nil || receipt.Status != runstore.StatusOK {
 				t.Fatalf("scoped here-document = %#v, %v, want ok", receipt, err)
 			}
 			content, err := os.ReadFile(filepath.Join(root, "allowed", "out"))
@@ -1525,22 +1512,22 @@ func TestScopedShellCommandWritesHereDocumentInsideTempRoot(t *testing.T) {
 	}
 }
 
-func TestRunWithoutWriteScopeKeepsReceiptAndMetadataSilent(t *testing.T) {
+func TestRunWithoutWriteScopeKeepsRecordSilent(t *testing.T) {
 	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	_, receipt, err := server.runShellCommand(
 		context.Background(),
 		nil,
 		runShellCommandInput{Command: shellOutputCommand()},
 	)
-	if err != nil || !receipt.OK {
+	if err != nil || receipt.Status != runstore.StatusOK {
 		t.Fatalf("unrestricted shell command = %#v, %v", receipt, err)
 	}
-	encodedReceipt, err := json.Marshal(receipt)
+	encodedRecord, err := json.Marshal(runRecordForTest(t, server, receipt.RunID))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if receipt.WriteScope != nil || strings.Contains(string(encodedReceipt), `"write_scope"`) {
-		t.Fatalf("unrestricted receipt publishes write_scope: %s", encodedReceipt)
+	if strings.Contains(string(encodedRecord), `"write_scope"`) {
+		t.Fatalf("unrestricted run publishes write_scope: %s", encodedRecord)
 	}
 	encodedMeta, err := os.ReadFile(
 		filepath.Join(server.store.LogRoot(), receipt.RunID, "meta.json"),
@@ -1560,20 +1547,20 @@ func TestRunWithoutWriteScopeKeepsReceiptAndMetadataSilent(t *testing.T) {
 //nolint:gocyclo // One table proves the same JSON distinction across all four run tools.
 func TestExplicitEmptyWriteScopeRejectsBeforeRunStart(t *testing.T) {
 	tests := []struct {
-		call    func(*Server, string) (*mcp.CallToolResult, runTaskOutput, error)
+		call    func(*Server, string) (*mcp.CallToolResult, runReceipt, error)
 		name    string
 		payload string
 	}{
 		{
 			name:    "run task",
 			payload: `{"project_path":".","task_id":"missing:task","write_scope":[]}`,
-			call: func(server *Server, payload string) (*mcp.CallToolResult, runTaskOutput, error) {
+			call: func(server *Server, payload string) (*mcp.CallToolResult, runReceipt, error) {
 				var input runTaskInput
 				if err := json.Unmarshal([]byte(payload), &input); err != nil {
-					return nil, runTaskOutput{}, fmt.Errorf("decode run_task input: %w", err)
+					return nil, runReceipt{}, fmt.Errorf("decode run_task input: %w", err)
 				}
 				if input.WriteScope == nil {
-					return nil, runTaskOutput{}, errors.New("decoded explicit empty write_scope is nil")
+					return nil, runReceipt{}, errors.New("decoded explicit empty write_scope is nil")
 				}
 				return server.runTask(context.Background(), nil, input)
 			},
@@ -1581,13 +1568,13 @@ func TestExplicitEmptyWriteScopeRejectsBeforeRunStart(t *testing.T) {
 		{
 			name:    "start task",
 			payload: `{"project_path":".","task_id":"missing:task","write_scope":[]}`,
-			call: func(server *Server, payload string) (*mcp.CallToolResult, runTaskOutput, error) {
+			call: func(server *Server, payload string) (*mcp.CallToolResult, runReceipt, error) {
 				var input startTaskInput
 				if err := json.Unmarshal([]byte(payload), &input); err != nil {
-					return nil, runTaskOutput{}, fmt.Errorf("decode start_task input: %w", err)
+					return nil, runReceipt{}, fmt.Errorf("decode start_task input: %w", err)
 				}
 				if input.WriteScope == nil {
-					return nil, runTaskOutput{}, errors.New("decoded explicit empty write_scope is nil")
+					return nil, runReceipt{}, errors.New("decoded explicit empty write_scope is nil")
 				}
 				return server.startTask(context.Background(), nil, input)
 			},
@@ -1595,28 +1582,28 @@ func TestExplicitEmptyWriteScopeRejectsBeforeRunStart(t *testing.T) {
 		{
 			name:    "run shell command",
 			payload: `{"command":"touch started","write_scope":[]}`,
-			call: func(server *Server, payload string) (*mcp.CallToolResult, runTaskOutput, error) {
+			call: func(server *Server, payload string) (*mcp.CallToolResult, runReceipt, error) {
 				var input runShellCommandInput
 				if err := json.Unmarshal([]byte(payload), &input); err != nil {
-					return nil, runTaskOutput{}, fmt.Errorf("decode run_shell_command input: %w", err)
+					return nil, runReceipt{}, fmt.Errorf("decode run_shell_command input: %w", err)
 				}
 				if input.WriteScope == nil {
-					return nil, runTaskOutput{}, errors.New("decoded explicit empty write_scope is nil")
+					return nil, runReceipt{}, errors.New("decoded explicit empty write_scope is nil")
 				}
 				result, output, err := server.runShellCommand(context.Background(), nil, input)
-				return result, output.runTaskOutput, err
+				return result, output.runReceipt, err
 			},
 		},
 		{
 			name:    "start shell command",
 			payload: `{"command":"touch started","write_scope":[]}`,
-			call: func(server *Server, payload string) (*mcp.CallToolResult, runTaskOutput, error) {
+			call: func(server *Server, payload string) (*mcp.CallToolResult, runReceipt, error) {
 				var input startShellCommandInput
 				if err := json.Unmarshal([]byte(payload), &input); err != nil {
-					return nil, runTaskOutput{}, fmt.Errorf("decode start_shell_command input: %w", err)
+					return nil, runReceipt{}, fmt.Errorf("decode start_shell_command input: %w", err)
 				}
 				if input.WriteScope == nil {
-					return nil, runTaskOutput{}, errors.New("decoded explicit empty write_scope is nil")
+					return nil, runReceipt{}, errors.New("decoded explicit empty write_scope is nil")
 				}
 				return server.startShellCommand(context.Background(), nil, input)
 			},
@@ -1652,12 +1639,12 @@ func TestExplicitEmptyWriteScopeRejectsBeforeRunStart(t *testing.T) {
 
 func TestEscapingWriteScopeRejectsBeforeRunStart(t *testing.T) {
 	tests := []struct {
-		call func(*Server, string) (*mcp.CallToolResult, runTaskOutput, error)
+		call func(*Server, string) (*mcp.CallToolResult, runReceipt, error)
 		name string
 	}{
 		{
 			name: "run task",
-			call: func(server *Server, _ string) (*mcp.CallToolResult, runTaskOutput, error) {
+			call: func(server *Server, _ string) (*mcp.CallToolResult, runReceipt, error) {
 				return server.runTask(context.Background(), nil, runTaskInput{
 					ProjectPath: ".",
 					TaskID:      "missing:task",
@@ -1667,7 +1654,7 @@ func TestEscapingWriteScopeRejectsBeforeRunStart(t *testing.T) {
 		},
 		{
 			name: "start task",
-			call: func(server *Server, _ string) (*mcp.CallToolResult, runTaskOutput, error) {
+			call: func(server *Server, _ string) (*mcp.CallToolResult, runReceipt, error) {
 				return server.startTask(context.Background(), nil, startTaskInput{
 					ProjectPath: ".",
 					TaskID:      "missing:task",
@@ -1677,17 +1664,17 @@ func TestEscapingWriteScopeRejectsBeforeRunStart(t *testing.T) {
 		},
 		{
 			name: "run shell command",
-			call: func(server *Server, marker string) (*mcp.CallToolResult, runTaskOutput, error) {
+			call: func(server *Server, marker string) (*mcp.CallToolResult, runReceipt, error) {
 				result, output, err := server.runShellCommand(context.Background(), nil, runShellCommandInput{
 					Command:    shellBlockMarkerCommand(marker),
 					WriteScope: []string{"../outside"},
 				})
-				return result, output.runTaskOutput, err
+				return result, output.runReceipt, err
 			},
 		},
 		{
 			name: "start shell command",
-			call: func(server *Server, marker string) (*mcp.CallToolResult, runTaskOutput, error) {
+			call: func(server *Server, marker string) (*mcp.CallToolResult, runReceipt, error) {
 				return server.startShellCommand(context.Background(), nil, startShellCommandInput{
 					Command:    shellBlockMarkerCommand(marker),
 					WriteScope: []string{"../outside"},
@@ -1892,10 +1879,11 @@ func TestAgentWriteScopeComesFromRunner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := scope.Roots(); !slices.Equal(receipt.WriteScope, want) {
+	recorded := runRecordForTest(t, server, receipt.RunID)
+	if want := scope.Roots(); !slices.Equal(recorded.WriteScope, want) {
 		t.Fatalf(
-			"agent receipt write_scope = %q, want runner-provided roots %q",
-			receipt.WriteScope,
+			"agent run write_scope = %q, want runner-provided roots %q",
+			recorded.WriteScope,
 			want,
 		)
 	}
@@ -1930,7 +1918,7 @@ func TestTaskRunBuildsScopedCommandOnlyForWriteScope(t *testing.T) {
 		ProjectPath: ".",
 		TaskID:      "fake:echo",
 	})
-	if err != nil || !receipt.OK {
+	if err != nil || receipt.Status != runstore.StatusOK {
 		t.Fatalf("unscoped runTask = %#v, %v", receipt, err)
 	}
 	if candidate.scopedBuildCalls != 1 || candidate.buildCalls != 1 {
@@ -1967,7 +1955,7 @@ func TestScopedTaskRunRejectsCommandThatCannotBeWrapped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result != nil || receipt.OK || receipt.Status != runstore.StatusSpawnError ||
+	if result != nil || receipt.Status != runstore.StatusSpawnError ||
 		!strings.Contains(receipt.Message, "already wrapped") {
 		t.Errorf("unwrappable scoped command receipt = %#v, %#v; want spawn_error", result, receipt)
 	}
@@ -1984,7 +1972,7 @@ func TestRunShellCommandDefaultsToWorkspaceRoot(t *testing.T) {
 		nil,
 		runShellCommandInput{Command: shellOutputCommand()},
 	)
-	if err != nil || !receipt.OK || receipt.Status != runstore.StatusOK {
+	if err != nil || receipt.Status != runstore.StatusOK {
 		t.Fatalf("runShellCommand = %#v, %v", receipt, err)
 	}
 	_, run, err := server.getRun(context.Background(), nil, getRunInput{RunID: receipt.RunID})
@@ -1993,7 +1981,7 @@ func TestRunShellCommandDefaultsToWorkspaceRoot(t *testing.T) {
 	}
 }
 
-//nolint:gocyclo // This test keeps receipt, ledger, get, and list identity assertions together.
+//nolint:gocyclo // This test keeps ledger, get, and list identity assertions together.
 func TestRunPersistsCanonicalLinkedWorktreeIdentity(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -2019,11 +2007,11 @@ func TestRunPersistsCanonicalLinkedWorktreeIdentity(t *testing.T) {
 		nil,
 		runShellCommandInput{Command: shellOutputCommand()},
 	)
-	if err != nil || !receipt.OK {
+	if err != nil || receipt.Status != runstore.StatusOK {
 		t.Fatalf("worktree run receipt = %#v, %v", receipt, err)
 	}
-	if receipt.WorktreeRoot != worktreeDir {
-		t.Fatalf("completed receipt worktree root = %q, want %q", receipt.WorktreeRoot, worktreeDir)
+	if receipt.CWD != worktreeDir {
+		t.Fatalf("completed receipt cwd = %q, want %q", receipt.CWD, worktreeDir)
 	}
 	meta, err := server.store.Get(receipt.RunID)
 	if err != nil || meta.WorktreeRoot != worktreeDir || meta.CWD != worktreeDir {
@@ -2038,7 +2026,7 @@ func TestRunPersistsCanonicalLinkedWorktreeIdentity(t *testing.T) {
 		t.Fatalf("fetched worktree metadata = %#v, %v", fetched.Run, err)
 	}
 	_, listed, err := server.listRuns(context.Background(), nil, listRunsInput{})
-	if err != nil || len(listed.Runs) != 1 || listed.Runs[0].WorktreeRoot != worktreeDir {
+	if err != nil || len(listed.Runs) != 1 || listed.Runs[0].RunID != receipt.RunID {
 		t.Fatalf("listed worktree runs = %#v, %v", listed.Runs, err)
 	}
 }
@@ -2172,8 +2160,7 @@ func TestPersistedRunAPIsRequireMatchingWorktreeIdentity(t *testing.T) {
 				getOutput.Run.WorktreeRoot != server.workspace.WorktreeRoot() ||
 				logsOutput.Data != "identity-log" ||
 				len(listOutput.Runs) != 1 ||
-				listOutput.Runs[0].WorktreeRoot != server.workspace.WorktreeRoot() ||
-				statusOutput.WorktreeRoot != server.workspace.WorktreeRoot() {
+				statusOutput.RunID != handle.Meta.RunID {
 				t.Fatalf(
 					"matching outputs = %#v, %#v, %#v, %#v",
 					getOutput,
@@ -2344,7 +2331,7 @@ func TestListRunsReportsTrailingSkipsWhenLimitIsFilled(t *testing.T) {
 	}
 }
 
-func TestReceiptForHandleUsesImmutableWorktreeIdentity(t *testing.T) {
+func TestHandleRefusesAMutatedWorktreeIdentity(t *testing.T) {
 	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	handle, err := server.store.Begin(runstore.Meta{TaskID: "just:receipt-identity"})
 	if err != nil {
@@ -2352,10 +2339,6 @@ func TestReceiptForHandleUsesImmutableWorktreeIdentity(t *testing.T) {
 	}
 	wantRoot := handle.WorktreeRoot()
 	handle.Meta.WorktreeRoot = filepath.Join(server.workspace.Root(), "spoofed")
-	receipt := receiptForHandle(handle, executor.Result{RunID: handle.Meta.RunID})
-	if receipt.WorktreeRoot != wantRoot {
-		t.Fatalf("receipt worktree root = %q, want %q", receipt.WorktreeRoot, wantRoot)
-	}
 	if persistErr := handle.PersistRunning(); persistErr == nil {
 		t.Fatal("mutated handle identity was persisted")
 	}
@@ -2365,42 +2348,7 @@ func TestReceiptForHandleUsesImmutableWorktreeIdentity(t *testing.T) {
 	}
 }
 
-func TestRejectedReceiptForHandleUsesMutableAIProfile(t *testing.T) {
-	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
-	originalProfile := aiprofile.Profile{}
-	handle, err := server.store.Begin(runstore.Meta{
-		TaskID:    "just:receipt-profile",
-		AIProfile: originalProfile,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	result := server.reject(handle, errors.New("profile rejection"))
-	wantReceiptProfile := mustTestAIProfile(t, "codex")
-	handle.Meta.AIProfile = wantReceiptProfile
-	receipt := receiptForHandle(handle, result)
-	if receipt.Status != runstore.StatusSpawnError || receipt.ExitCode == nil ||
-		*receipt.ExitCode != -1 || receipt.AIProfile != wantReceiptProfile {
-		t.Fatalf(
-			"rejected receipt = %#v, want mutable handle profile %#v",
-			receipt,
-			wantReceiptProfile,
-		)
-	}
-	persisted, err := server.store.Get(handle.Meta.RunID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if persisted.AIProfile != originalProfile {
-		t.Fatalf(
-			"persisted AI profile = %#v, want original profile %#v",
-			persisted.AIProfile,
-			originalProfile,
-		)
-	}
-}
-
-func TestAIProfileJSONShapeInReceiptAndPersistedMetadata(t *testing.T) {
+func TestAIProfileJSONShapeInRunRecordAndPersistedMetadata(t *testing.T) {
 	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	profile := mustTestAIProfile(t, "codex")
 	handle, err := server.store.Begin(runstore.Meta{
@@ -2422,9 +2370,7 @@ func TestAIProfileJSONShapeInReceiptAndPersistedMetadata(t *testing.T) {
 		}
 	}()
 
-	receiptJSON, err := json.Marshal(
-		receiptForHandle(handle, executor.Result{RunID: handle.Meta.RunID}),
-	)
+	recordJSON, err := json.Marshal(runRecordForTest(t, server, handle.Meta.RunID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2444,7 +2390,7 @@ func TestAIProfileJSONShapeInReceiptAndPersistedMetadata(t *testing.T) {
 		name    string
 		encoded []byte
 	}{
-		{name: "MCP receipt", encoded: receiptJSON},
+		{name: "get_run record", encoded: recordJSON},
 		{name: "persisted meta.json", encoded: metadataJSON},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -2467,10 +2413,10 @@ func TestAIProfileJSONShapeInReceiptAndPersistedMetadata(t *testing.T) {
 	}
 }
 
-// TestUndeclaredAIProfileIsAbsentFromReceiptAndPersistedMetadata pins that a
-// server started without --ai presents no profile at all: neither the MCP
-// receipt nor meta.json carries an ai_profile key.
-func TestUndeclaredAIProfileIsAbsentFromReceiptAndPersistedMetadata(t *testing.T) {
+// TestUndeclaredAIProfileIsAbsentFromRunRecordAndPersistedMetadata pins that a
+// server started without --ai presents no profile at all: neither get_run nor
+// meta.json carries an ai_profile key.
+func TestUndeclaredAIProfileIsAbsentFromRunRecordAndPersistedMetadata(t *testing.T) {
 	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	handle, err := server.store.Begin(runstore.Meta{TaskID: "just:undeclared-profile-json"})
 	if err != nil {
@@ -2488,9 +2434,7 @@ func TestUndeclaredAIProfileIsAbsentFromReceiptAndPersistedMetadata(t *testing.T
 		}
 	}()
 
-	receiptJSON, err := json.Marshal(
-		receiptForHandle(handle, executor.Result{RunID: handle.Meta.RunID}),
-	)
+	recordJSON, err := json.Marshal(runRecordForTest(t, server, handle.Meta.RunID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2504,7 +2448,7 @@ func TestUndeclaredAIProfileIsAbsentFromReceiptAndPersistedMetadata(t *testing.T
 		name    string
 		encoded []byte
 	}{
-		{name: "MCP receipt", encoded: receiptJSON},
+		{name: "get_run record", encoded: recordJSON},
 		{name: "persisted meta.json", encoded: metadataJSON},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -2517,6 +2461,16 @@ func TestUndeclaredAIProfileIsAbsentFromReceiptAndPersistedMetadata(t *testing.T
 			}
 		})
 	}
+}
+
+// runRecordForTest is the record get_run returns for a run.
+func runRecordForTest(t *testing.T, server *Server, runID string) *runRecord {
+	t.Helper()
+	result, output, err := server.getRun(t.Context(), nil, getRunInput{RunID: runID})
+	if err != nil || result != nil || output.Run == nil {
+		t.Fatalf("getRun %q = %#v, %#v, %v", runID, result, output.Error, err)
+	}
+	return output.Run
 }
 
 func mustTestAIProfile(t *testing.T, family string) aiprofile.Profile {
@@ -2539,7 +2493,7 @@ func TestRunShellCommandCanonicalizesWorkingDirectoryBeforeRecordingHistory(t *t
 		nil,
 		runShellCommandInput{Command: shellOutputCommand(), WorkingDirectory: "nested/.."},
 	)
-	if err != nil || !receipt.OK {
+	if err != nil || receipt.Status != runstore.StatusOK {
 		t.Fatalf("runShellCommand = %#v, %v", receipt, err)
 	}
 	_, stored, err := server.getRun(context.Background(), nil, getRunInput{RunID: receipt.RunID})
@@ -2593,7 +2547,8 @@ func TestSynchronousRunSurvivesAnAbandonedCall(t *testing.T) {
 				status := callToolOutput(t, session, "wait_run", map[string]any{
 					"run_id": runID, "max_wait_ms": 0,
 				})
-				if status["status"] != string(runstore.StatusRunning) || status["process_alive"] != true {
+				if status["status"] != string(runstore.StatusRunning) ||
+					!hasLiveProcess(runRecordOverMCP(t, session, runID)) {
 					t.Fatalf("run after its call was abandoned = %#v, want it running", status)
 				}
 				stopped := callToolOutput(t, session, "stop_run", map[string]any{"run_id": runID})
@@ -2612,8 +2567,7 @@ func startedRunID(t *testing.T, session *mcp.ClientSession) string {
 		listed := callToolOutput(t, session, "list_runs", nil)
 		if runs, ok := listed["runs"].([]any); ok && len(runs) == 1 {
 			runID := listedLaunchingRunID(t, listed)
-			status := callToolOutput(t, session, "get_run_status", map[string]any{"run_id": runID})
-			if status["process_alive"] == true {
+			if hasLiveProcess(runRecordOverMCP(t, session, runID)) {
 				return runID
 			}
 		}
@@ -2621,6 +2575,11 @@ func startedRunID(t *testing.T, session *mcp.ClientSession) string {
 	}
 	t.Fatal("no run with a process appeared in the ledger")
 	return ""
+}
+
+func hasLiveProcess(record map[string]any) bool {
+	live, ok := record["live"].(map[string]any)
+	return ok && live["process_alive"] == true
 }
 
 func TestShellCommandRunsWithTheServersPath(t *testing.T) {
@@ -2636,13 +2595,13 @@ func TestShellCommandRunsWithTheServersPath(t *testing.T) {
 		nil,
 		runShellCommandInput{Command: `printf %s "$PATH"`, TailBytes: new(int64(65536))},
 	)
-	if err != nil || !receipt.OK || receipt.StdoutTail != want {
+	if err != nil || receipt.Status != runstore.StatusOK || receipt.StdoutTail != want {
 		t.Fatalf("PATH of a shell command = %#v, %v, want %q", receipt, err, want)
 	}
 }
 
 //nolint:gocyclo // This test deliberately verifies the whole recovery sequence.
-func TestRunShellCommandPromotionCanBeRecoveredAndStopped(t *testing.T) {
+func TestRunShellCommandOutlivingItsWaitCanBeRecoveredAndStopped(t *testing.T) {
 	root := t.TempDir()
 	server := newShellTestServer(t, root, policy.ShellEnabled)
 	maxWait := int64(10)
@@ -2653,13 +2612,9 @@ func TestRunShellCommandPromotionCanBeRecoveredAndStopped(t *testing.T) {
 	)
 	if err != nil ||
 		receipt.RunID == "" ||
-		receipt.Status != runstore.StatusRunning ||
-		!receipt.Promoted ||
-		receipt.Completed == nil ||
-		*receipt.Completed {
-		t.Fatalf("promoted shell command = %#v, %v", receipt, err)
+		receipt.Status != runstore.StatusRunning {
+		t.Fatalf("shell command past its wait = %#v, %v", receipt, err)
 	}
-	requireExitCodeAbsent(t, "promoted receipt", receipt)
 	_, persisted, err := server.getRun(context.Background(), nil, getRunInput{RunID: receipt.RunID})
 	if err != nil ||
 		persisted.Run.ProjectPath != "." ||
@@ -2682,62 +2637,18 @@ func TestRunShellCommandPromotionCanBeRecoveredAndStopped(t *testing.T) {
 		nil,
 		waitRunInput{RunID: receipt.RunID, MaxWaitMS: &wait},
 	)
-	if err != nil ||
-		waiting.Completed == nil ||
-		*waiting.Completed ||
-		waiting.Status != runstore.StatusRunning {
+	if err != nil || waiting.Status != runstore.StatusRunning {
 		t.Fatalf("wait timeout = %#v, %v", waiting, err)
 	}
-	requireExitCodeAbsent(t, "wait_run timeout receipt", waiting)
 	_, stopped, err := server.stopRun(
 		context.Background(),
 		nil,
 		stopRunInput{RunID: receipt.RunID},
 	)
 	if err != nil ||
-		stopped.Completed == nil ||
-		!*stopped.Completed ||
 		stopped.Status != runstore.StatusCancelled ||
 		stopped.ExitCode == nil {
 		t.Fatalf("stopped run = %#v, %v", stopped, err)
-	}
-}
-
-// TestResultForMetaCarriesExitCodeOnlyOnceFinished covers the receipt built from
-// persisted metadata: a run another server owns, or one read back from the ledger.
-func TestResultForMetaCarriesExitCodeOnlyOnceFinished(t *testing.T) {
-	requireExitCodeAbsent(
-		t,
-		"running receipt from metadata",
-		resultForMeta(runstore.Meta{RunID: "running", Status: runstore.StatusRunning}),
-	)
-	for _, meta := range []runstore.Meta{
-		{RunID: "ok", Status: runstore.StatusOK, ExitCode: 0},
-		{RunID: "nonzero", Status: runstore.StatusNonzero, ExitCode: 7},
-	} {
-		encoded, err := json.Marshal(resultForMeta(meta))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := fmt.Sprintf(`"exit_code":%d`, meta.ExitCode); !strings.Contains(
-			string(encoded),
-			want,
-		) {
-			t.Fatalf("%s receipt from metadata = %s, want %s", meta.Status, encoded, want)
-		}
-	}
-}
-
-// requireExitCodeAbsent fails when the receipt of an unfinished run serializes an
-// exit_code, which a reader would take for the status of a process that has exited.
-func requireExitCodeAbsent(t *testing.T, name string, receipt any) {
-	t.Helper()
-	encoded, err := json.Marshal(receipt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(encoded), `"exit_code"`) {
-		t.Fatalf("%s = %s, want no exit_code before the run finishes", name, encoded)
 	}
 }
 
@@ -2793,45 +2704,15 @@ func TestRunShellCommandPreCancelledDoesNotStartProcess(t *testing.T) {
 	if err != nil || receipt.Status != runstore.StatusCancelled {
 		t.Fatalf("pre-cancelled shell command = %#v, %v", receipt, err)
 	}
-	if receipt.WorktreeRoot != server.workspace.WorktreeRoot() {
-		t.Fatalf(
-			"cancelled receipt worktree root = %q, want %q",
-			receipt.WorktreeRoot,
-			server.workspace.WorktreeRoot(),
-		)
-	}
 	if _, statErr := os.Stat(filepath.Join(root, "marker")); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("marker stat error = %v, want not exist", statErr)
 	}
 }
 
-func TestRunShellCommandRejectionReportsWorktreeRoot(t *testing.T) {
-	root := t.TempDir()
-	server := newShellTestServer(t, root, policy.ShellEnabled)
-	_, receipt, err := server.runShellCommand(
-		context.Background(),
-		nil,
-		runShellCommandInput{
-			Command:          shellOutputCommand(),
-			WorkingDirectory: "../outside",
-		},
-	)
-	if err != nil || receipt.Status != runstore.StatusSpawnError {
-		t.Fatalf("rejected shell command = %#v, %v", receipt, err)
-	}
-	if receipt.WorktreeRoot != server.workspace.WorktreeRoot() {
-		t.Fatalf(
-			"rejected receipt worktree root = %q, want %q",
-			receipt.WorktreeRoot,
-			server.workspace.WorktreeRoot(),
-		)
-	}
-}
-
 // The SDK validates the structured output of an error result against the
-// published schema, which requires worktree_root; in-process handler calls skip
-// that check, so only a client session proves the rejection reaches the caller.
-func TestEarlyRejectionsReachMCPClientWithWorktreeRoot(t *testing.T) {
+// published schema; in-process handler calls skip that check, so only a client
+// session proves the rejection reaches the caller.
+func TestEarlyRejectionsReachMCPClient(t *testing.T) {
 	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
 	cases := []struct {
 		tool    string
@@ -2878,10 +2759,6 @@ func TestEarlyRejectionsReachMCPClientWithWorktreeRoot(t *testing.T) {
 				continue
 			}
 			output := decodeToolOutput(t, tc.tool, result)
-			if output["worktree_root"] != server.workspace.WorktreeRoot() {
-				t.Errorf("%s %v structured content = %#v", tc.tool, tc.args, result.StructuredContent)
-				continue
-			}
 			toolErr, ok := output["error"].(map[string]any)
 			if !ok {
 				t.Errorf("%s %v structured content has no error: %#v", tc.tool, tc.args, output)

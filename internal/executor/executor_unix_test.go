@@ -148,14 +148,19 @@ func stopHelperProcess(t *testing.T, mode string, grace time.Duration) time.Dura
 	if stopErr != nil {
 		t.Fatal(stopErr)
 	}
-	if status := run.Snapshot().Status; status != runstore.StatusCancelled {
+	if status := run.Meta().Status; status != runstore.StatusCancelled {
 		t.Fatalf("final status = %s, want %s", status, runstore.StatusCancelled)
 	}
 	requireChildGone(t, pidFile)
 	return elapsed
 }
 
-func executeTree(ctx context.Context, t *testing.T, pidFile string, timeout time.Duration) Result {
+func executeTree(
+	ctx context.Context,
+	t *testing.T,
+	pidFile string,
+	timeout time.Duration,
+) runstore.Meta {
 	t.Helper()
 	root := t.TempDir()
 	store, err := runstore.NewForWorktree(t.TempDir(), root, root)

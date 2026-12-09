@@ -306,7 +306,7 @@ func TestTaskArgumentsRejectAssignmentFormsBeforeRunnerValidation(t *testing.T) 
 				TaskID:      testCase.taskID,
 				Arguments:   testCase.arguments,
 			}
-			var receipt runTaskOutput
+			var receipt runReceipt
 			var err error
 			if testCase.startAsync {
 				_, receipt, err = server.startTask(context.Background(), nil, startTaskInput{
@@ -392,7 +392,7 @@ func TestAgentModelRefusalBeforeProcessStart(t *testing.T) {
 				if scoped {
 					input.WriteScope = []string{"."}
 				}
-				var receipt runTaskOutput
+				var receipt runReceipt
 				var runErr error
 				if async {
 					_, receipt, runErr = server.startTask(context.Background(), nil, startTaskInput{
@@ -413,7 +413,7 @@ func TestAgentModelRefusalBeforeProcessStart(t *testing.T) {
 func assertAgentModelRefusal(
 	t *testing.T,
 	server *Server,
-	receipt runTaskOutput,
+	receipt runReceipt,
 	runErr error,
 	marker string,
 ) {
@@ -503,7 +503,7 @@ func TestTaskArgumentsPreserveAllowedPositionalValues(t *testing.T) {
 				TaskID:      testCase.taskID,
 				Arguments:   testCase.arguments,
 			})
-			if err != nil || !receipt.OK {
+			if err != nil || receipt.Status != runstore.StatusOK {
 				t.Fatalf("allowed task = %#v, %v", receipt, err)
 			}
 			if recorder.validationCalls != 1 || recorder.buildCalls != 1 {
@@ -1005,12 +1005,10 @@ func TestListTasksAppliedFilterReportsTheDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := appliedTaskFilterOutput{
-		ProjectPath:     ".",
-		Names:           []string{},
-		Visibility:      taskVisibilityAll,
-		Detail:          taskDetailFull,
-		IncludeStats:    true,
-		IncludeMetadata: true,
+		ProjectPath: ".",
+		Names:       []string{},
+		Visibility:  taskVisibilityAll,
+		Detail:      taskDetailCompact,
 		DefaultsApplied: []string{
 			"runner",
 			"names",
@@ -1037,19 +1035,20 @@ func seedTaskRun(t *testing.T, server *Server, taskID string) {
 		ProjectPath: ".",
 		TaskID:      taskID,
 	})
-	if err != nil || !receipt.OK {
+	if err != nil || receipt.Status != runstore.StatusOK {
 		t.Fatalf("seed run = %#v, %v", receipt, err)
 	}
 }
 
-// TestListTasksFullDetailKeepsItsShape holds the default listing on the answer
-// it gave before server-side filtering existed.
+// TestListTasksFullDetailKeepsItsShape holds the full listing on the answer it
+// gave while it was the default.
 func TestListTasksFullDetailKeepsItsShape(t *testing.T) {
 	server := newCatalogTestServer(t)
 	seedTaskRun(t, server, "catalog:check-debug-dev")
 	_, full, err := server.listTasks(context.Background(), nil, listTasksInput{
 		ProjectPath: ".",
 		Names:       []string{"check-debug-dev"},
+		Detail:      taskDetailFull,
 	})
 	if err != nil || len(full.Tasks) != 1 {
 		t.Fatalf("full list_tasks = %#v, %v", full, err)
@@ -1062,15 +1061,15 @@ func TestListTasksFullDetailKeepsItsShape(t *testing.T) {
 	}
 }
 
-// TestListTasksCompactDetailStaysRunnable keeps the compact listing on the
-// fields an agent needs to pick a task and to invoke it with its parameters.
+// TestListTasksCompactDetailStaysRunnable keeps the compact listing, which is
+// the default, on the fields an agent needs to pick a task and to invoke it
+// with its parameters.
 func TestListTasksCompactDetailStaysRunnable(t *testing.T) {
 	server := newCatalogTestServer(t)
 	seedTaskRun(t, server, "catalog:check-debug-dev")
 	_, compact, err := server.listTasks(context.Background(), nil, listTasksInput{
 		ProjectPath: ".",
 		Names:       []string{"check-debug-dev"},
-		Detail:      taskDetailCompact,
 	})
 	if err != nil || len(compact.Tasks) != 1 {
 		t.Fatalf("compact list_tasks = %#v, %v", compact, err)
@@ -1093,7 +1092,7 @@ func TestListTasksCompactDetailStaysRunnable(t *testing.T) {
 		TaskID:      task.ID,
 		Arguments:   []string{"dev"},
 	})
-	if err != nil || !receipt.OK {
+	if err != nil || receipt.Status != runstore.StatusOK {
 		t.Fatalf("run the compactly listed task = %#v, %v", receipt, err)
 	}
 }
@@ -1126,6 +1125,7 @@ func TestListTasksCompactExtrasAreOptIn(t *testing.T) {
 	_, plain, err := server.listTasks(context.Background(), nil, listTasksInput{
 		ProjectPath:     ".",
 		Names:           []string{"check-debug"},
+		Detail:          taskDetailFull,
 		IncludeMetadata: &disabled,
 		IncludeStats:    &disabled,
 	})
@@ -1154,7 +1154,7 @@ func TestListTasksCompactShortensADescription(t *testing.T) {
 		t.Fatalf("compact description keeps more than its first line: %q", description)
 	}
 	if !strings.HasSuffix(description, "...") ||
-		len([]rune(description)) > compactDescriptionRunes+len("...") {
+		len([]rune(description)) > listedTextRunes+len("...") {
 		t.Fatalf("compact description = %q", description)
 	}
 }
@@ -1170,12 +1170,12 @@ func TestShortTaskDescription(t *testing.T) {
 		"carriage return":    {description: "Build the module.\r\nAnd more.", want: "Build the module."},
 		"multi-byte is kept": {description: strings.Repeat("ä", 10), want: strings.Repeat("ä", 10)},
 		"truncated": {
-			description: strings.Repeat("a", compactDescriptionRunes+10),
-			want:        strings.Repeat("a", compactDescriptionRunes) + "...",
+			description: strings.Repeat("a", listedTextRunes+10),
+			want:        strings.Repeat("a", listedTextRunes) + "...",
 		},
 		"trailing whitespace is trimmed before the ellipsis": {
-			description: strings.Repeat("a", compactDescriptionRunes-1) + "\t" + strings.Repeat("b", 10),
-			want:        strings.Repeat("a", compactDescriptionRunes-1) + "...",
+			description: strings.Repeat("a", listedTextRunes-1) + "\t" + strings.Repeat("b", 10),
+			want:        strings.Repeat("a", listedTextRunes-1) + "...",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1261,7 +1261,7 @@ func TestListTasksRejectsContradictorySelectors(t *testing.T) {
 			}
 			if output.AppliedFilter.ProjectPath != testCase.input.ProjectPath ||
 				output.AppliedFilter.Visibility != taskVisibilityAll ||
-				output.AppliedFilter.Detail != taskDetailFull {
+				output.AppliedFilter.Detail != taskDetailCompact {
 				t.Fatalf("invalid request lost its applied filter: %#v", output.AppliedFilter)
 			}
 		})

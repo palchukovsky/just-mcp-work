@@ -26,23 +26,6 @@ type Config struct {
 	Grace            time.Duration
 }
 
-// Result is the compact receipt returned to callers. ExitCode is nil until the
-// run has finished, so a running receipt carries no exit_code instead of a zero
-// that reads as success.
-//
-//nolint:govet // Field order follows the stable MCP receipt response shape.
-type Result struct {
-	RunID      string          `json:"run_id"`
-	OK         bool            `json:"ok"`
-	ExitCode   *int            `json:"exit_code,omitempty"`
-	DurationMS int64           `json:"duration_ms"`
-	Message    string          `json:"message"`
-	Status     runstore.Status `json:"status"`
-	StderrTail string          `json:"stderr_tail,omitempty"`
-	StdoutTail string          `json:"stdout_tail,omitempty"`
-	LogsReady  bool            `json:"logs_available"`
-}
-
 // Run is one started process that can be observed or stopped independently of a request.
 //
 //nolint:govet // Fields stay grouped by process lifecycle ownership.
@@ -60,7 +43,6 @@ type Run struct {
 
 	mu                   sync.RWMutex
 	meta                 runstore.Meta
-	result               Result
 	finalErr             error
 	metadataRepairNeeded bool
 }
@@ -92,24 +74,13 @@ func Start(cmd *exec.Cmd, handle *runstore.Handle, config Config) (*Run, error) 
 	cmd.WaitDelay = config.Grace
 	prepare(cmd)
 	if err := cmd.Start(); err != nil {
-		finalErr := handle.Finish(
+		run.complete(handle.Finish(
 			runstore.StatusSpawnError,
 			-1,
 			err.Error(),
 			run.stdoutTail.Truncated(),
 			run.stderrTail.Truncated(),
-		)
-		run.complete(
-			compact(
-				handle.Meta,
-				false,
-				-1,
-				runstore.StatusSpawnError,
-				run.stderrTail.String(),
-				run.stdoutTail.String(),
-			),
-			finalErr,
-		)
+		))
 		return run, fmt.Errorf("start task process: %w", err)
 	}
 	cleanup, killTree, attachErr := attach(cmd)
@@ -170,17 +141,7 @@ func (r *Run) failSetup(err error) {
 		r.stdoutTail.Truncated(),
 		r.stderrTail.Truncated(),
 	)
-	r.complete(
-		compact(
-			r.handle.Meta,
-			false,
-			-1,
-			runstore.StatusSpawnError,
-			r.stderrTail.String(),
-			r.stdoutTail.String(),
-		),
-		errors.Join(err, terminationErr, waitErr, cleanupErr, finalErr),
-	)
+	r.complete(errors.Join(err, terminationErr, waitErr, cleanupErr, finalErr))
 }
 
 // timeoutText names the limit that stopped a run and who set it, because the
@@ -270,23 +231,12 @@ func (r *Run) await() {
 		r.stdoutTail.Truncated(),
 		r.stderrTail.Truncated(),
 	)
-	r.complete(
-		compact(
-			r.handle.Meta,
-			status == runstore.StatusOK,
-			exitCode,
-			status,
-			r.stderrTail.String(),
-			r.stdoutTail.String(),
-		),
-		errors.Join(finalErr, terminationErr, cleanupErr),
-	)
+	r.complete(errors.Join(finalErr, terminationErr, cleanupErr))
 }
 
-func (r *Run) complete(result Result, finalErr error) {
+func (r *Run) complete(finalErr error) {
 	r.mu.Lock()
 	r.meta = cloneMeta(r.handle.Meta)
-	r.result = result
 	r.finalErr = finalErr
 	r.metadataRepairNeeded = errors.Is(finalErr, runstore.ErrFinalMetadataPersistence)
 	r.mu.Unlock()
@@ -296,41 +246,20 @@ func (r *Run) complete(result Result, finalErr error) {
 // Done closes when the process and its ledger entry are terminal.
 func (r *Run) Done() <-chan struct{} { return r.done }
 
-// Snapshot returns the latest non-blocking receipt.
-func (r *Run) Snapshot() Result {
-	r.mu.RLock()
-	if r.result.RunID != "" {
-		result := r.result
-		r.mu.RUnlock()
-		return result
-	}
-	meta := r.meta
-	r.mu.RUnlock()
-	return compact(
-		meta,
-		false,
-		0,
-		runstore.StatusRunning,
-		r.stderrTail.String(),
-		r.stdoutTail.String(),
-	)
-}
-
 // Wait returns when the run finishes or ctx expires without stopping the process.
-func (r *Run) Wait(ctx context.Context) Result {
+func (r *Run) Wait(ctx context.Context) runstore.Meta {
 	select {
 	case <-r.done:
 	case <-ctx.Done():
 	}
-	return r.Snapshot()
+	return r.Meta()
 }
 
 // Stop terminates a running process and records it as cancelled.
 func (r *Run) Stop() error { return r.StopWithReason("Task cancelled") }
 
 // StopWithReason terminates a running process, records it as cancelled and returns
-// once it has finished. Reason becomes the ledger error text and, through
-// StatusMessage, the receipt message.
+// once it has finished. Reason becomes the ledger error text.
 func (r *Run) StopWithReason(reason string) error {
 	select {
 	case <-r.done:
@@ -381,7 +310,7 @@ func (r *Run) RepairFinalMetadata() error {
 	select {
 	case <-r.done:
 	default:
-		return fmt.Errorf("run %q is not terminal", r.Snapshot().RunID)
+		return fmt.Errorf("run %q is not terminal", r.Meta().RunID)
 	}
 	if err := r.handle.PersistFinal(); err != nil {
 		return fmt.Errorf("persist final run metadata: %w", err)
@@ -398,98 +327,35 @@ func Execute(
 	cmd *exec.Cmd,
 	handle *runstore.Handle,
 	config Config,
-) (Result, error) {
+) (runstore.Meta, error) {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		if cmd == nil || handle == nil {
-			return Result{}, fmt.Errorf("command and run handle are required")
+			return runstore.Meta{}, fmt.Errorf("command and run handle are required")
 		}
-		finalErr := handle.Finish(runstore.StatusCancelled, -1, ctxErr.Error(), false, false)
-		return compact(
-			handle.Meta,
-			false,
-			-1,
+		if err := handle.Finish(
 			runstore.StatusCancelled,
-			"",
-			"",
-		), finalErr
+			-1,
+			ctxErr.Error(),
+			false,
+			false,
+		); err != nil {
+			return handle.Meta, fmt.Errorf("finish cancelled run: %w", err)
+		}
+		return handle.Meta, nil
 	}
 	run, startErr := Start(cmd, handle, config)
 	if run == nil {
-		return Result{}, startErr
+		return runstore.Meta{}, startErr
 	}
 	if startErr != nil {
-		return run.Snapshot(), errors.Join(startErr, run.Err())
+		return run.Meta(), errors.Join(startErr, run.Err())
 	}
 	select {
 	case <-run.Done():
-		return run.Snapshot(), run.Err()
+		return run.Meta(), run.Err()
 	case <-ctx.Done():
 		stopErr := run.Stop()
-		return run.Snapshot(), errors.Join(stopErr, run.Err())
-	}
-}
-
-func compact(
-	meta runstore.Meta,
-	ok bool,
-	exitCode int,
-	status runstore.Status,
-	stderr string,
-	stdout string,
-) Result {
-	duration := meta.DurationMS
-	if duration == 0 && status == runstore.StatusRunning {
-		duration = time.Since(meta.StartedAt).Milliseconds()
-	}
-	result := Result{
-		RunID:      meta.RunID,
-		OK:         ok,
-		DurationMS: duration,
-		Message:    StatusMessage(meta),
-		Status:     status,
-		LogsReady:  true,
-	}
-	if status != runstore.StatusRunning {
-		result.ExitCode = &exitCode
-	}
-	if !ok {
-		result.StderrTail = stderr
-		result.StdoutTail = stdout
-	}
-	return result
-}
-
-// StatusMessage is the message a terminal or recorded run reports.
-func StatusMessage(meta runstore.Meta) string {
-	if meta.Error != "" {
-		switch meta.Status {
-		case runstore.StatusTimeout, runstore.StatusCancelled, runstore.StatusSpawnError:
-			return meta.Error
-		case runstore.StatusOK, runstore.StatusNonzero:
-			return statusMessage(meta.Status) + ": " + meta.Error
-		case runstore.StatusRunning:
-			// The ledger can hold a metadata-write warning while the task runs.
-		}
-	}
-	return statusMessage(meta.Status)
-}
-
-func statusMessage(status runstore.Status) string {
-	switch status {
-	case runstore.StatusOK:
-		return "OK"
-	case runstore.StatusRunning:
-		return "Task is running"
-	case runstore.StatusNonzero:
-		return "Task exited with a non-zero status"
-	case runstore.StatusTimeout:
-		return "Task timed out"
-	case runstore.StatusCancelled:
-		return "Task cancelled"
-	case runstore.StatusSpawnError:
-		return "Failed to start task"
-	default:
-		return "Unknown task status"
+		return run.Meta(), errors.Join(stopErr, run.Err())
 	}
 }
 

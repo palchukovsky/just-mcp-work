@@ -295,13 +295,13 @@ func TestLaunchDetectionDeadlineReleasesSlot(t *testing.T) {
 		input := runTaskInput{ProjectPath: ".", TaskID: "blocked:echo", TaskTimeoutMS: &timeout}
 		want := "blocked project detection for . exceeded its task timeout of 50ms"
 		for range 2 {
-			_, _, receipt := server.startTaskRun(t.Context(), input)
+			_, receipt := server.startTaskRun(t.Context(), input)
 			if receipt.Status != runstore.StatusSpawnError || !strings.Contains(receipt.Message, want) {
 				t.Fatalf("blocked detection receipt = %+v", receipt)
 			}
 		}
 		input.TaskID = "fake:echo"
-		run, _, receipt := server.startTaskRun(t.Context(), input)
+		run, receipt := server.startTaskRun(t.Context(), input)
 		if run == nil {
 			t.Fatalf("healthy runner could not use released slot: %+v", receipt)
 		}
@@ -449,7 +449,7 @@ func TestLaunchHealthyScanExceedsCallDeadline(t *testing.T) {
 		defer cancel()
 		timeout := int64(1000)
 		started := time.Now()
-		run, _, receipt := server.startTaskRun(ctx, runTaskInput{
+		run, receipt := server.startTaskRun(ctx, runTaskInput{
 			ProjectPath: ".", TaskID: "fake:echo", TaskTimeoutMS: &timeout,
 		})
 		if run == nil {
@@ -641,7 +641,7 @@ func TestTaskLaunchAfterShutdownIsRejected(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	server.manager.Shutdown(ctx)
-	run, _, receipt := server.startTaskRun(ctx, runTaskInput{
+	run, receipt := server.startTaskRun(ctx, runTaskInput{
 		ProjectPath: ".",
 		TaskID:      "fake:echo",
 	})
@@ -689,12 +689,11 @@ func TestStartProcessAfterShutdownIsCancelled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, _, receipt := server.startRun(
+	run, receipt := server.startRun(
 		context.Background(),
 		handle,
 		cmd,
 		executor.Config{},
-		nil,
 		nil,
 		nil,
 	)
@@ -780,7 +779,7 @@ func TestStartManagedRunDuringShutdownIsCancelled(t *testing.T) {
 					t.Errorf("stop refused run: %v", stopErr)
 				}
 			}()
-			receipt := receiptForHandle(handle, run.Snapshot())
+			receipt := server.receiptFor(run.Meta(), nil)
 			const message = "start process: server shutdown"
 			if receipt.Status != runstore.StatusCancelled || receipt.Message != message {
 				t.Fatalf("shutdown receipt = %s / %q, want cancelled / %q",
@@ -817,7 +816,7 @@ func TestStartManagedRunDuringShutdownIsCancelled(t *testing.T) {
 	}
 }
 
-func assertCancelledLaunchLedger(t *testing.T, server *Server, receipt runTaskOutput) {
+func assertCancelledLaunchLedger(t *testing.T, server *Server, receipt runReceipt) {
 	t.Helper()
 	meta, err := server.store.Get(receipt.RunID)
 	if err != nil || meta.Status != runstore.StatusCancelled || meta.Error != receipt.Message {
@@ -830,7 +829,7 @@ func TestLaunchCancelledAfterCommandConstruction(t *testing.T) {
 	defer cancel(nil)
 	r := &launchBlockingRunner{cancelOnBuild: cancel}
 	server := newRunnerTestServer(t, t.TempDir(), r)
-	run, _, receipt := server.startTaskRun(ctx, runTaskInput{ProjectPath: ".", TaskID: "fake:echo"})
+	run, receipt := server.startTaskRun(ctx, runTaskInput{ProjectPath: ".", TaskID: "fake:echo"})
 	if run != nil || receipt.Status != runstore.StatusCancelled ||
 		!strings.Contains(receipt.Message, "cancelled after command construction") {
 		if run != nil {
@@ -972,7 +971,7 @@ func TestListDiscoveryKeepsHealthyProject(t *testing.T) {
 			}
 		}
 		timeout := int64(20)
-		run, _, receipt := server.startTaskRun(ctx, runTaskInput{
+		run, receipt := server.startTaskRun(ctx, runTaskInput{
 			ProjectPath: "hung", TaskID: "fake:echo", TaskTimeoutMS: &timeout,
 		})
 		want := `unknown task_id "fake:echo" for project "hung"; fake discovery error: ` +
@@ -1072,7 +1071,7 @@ func checkLaunchDiscoveryDeadline(
 	server := newRunnerTestServer(t, root, r)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	run, _, receipt := server.startTaskRun(ctx, runTaskInput{
+	run, receipt := server.startTaskRun(ctx, runTaskInput{
 		ProjectPath:   ".",
 		TaskID:        "fake:echo",
 		TaskTimeoutMS: &tc.timeoutMS,
@@ -1114,7 +1113,7 @@ func assertLaunchWithoutRunnerVersion(
 	t *testing.T,
 	server *Server,
 	run *executor.Run,
-	receipt runTaskOutput,
+	receipt runReceipt,
 ) {
 	t.Helper()
 	if run == nil || receipt.Status == runstore.StatusSpawnError {
@@ -1188,7 +1187,7 @@ func TestLaunchSuccessfulDiscoveryAfterDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	timeout := int64(50)
-	run, _, receipt := server.startTaskRun(ctx, runTaskInput{
+	run, receipt := server.startTaskRun(ctx, runTaskInput{
 		ProjectPath:   "app",
 		TaskID:        "fake:echo",
 		TaskTimeoutMS: &timeout,
@@ -1223,7 +1222,7 @@ func TestLaunchRejectsSuccessfulVersionAfterDeadline(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		timeout := int64(50)
-		run, _, receipt := server.startTaskRun(ctx, runTaskInput{
+		run, receipt := server.startTaskRun(ctx, runTaskInput{
 			ProjectPath:   ".",
 			TaskID:        "fake:echo",
 			TaskTimeoutMS: &timeout,
@@ -1258,16 +1257,16 @@ func TestLaunchRediscoveryDeadline(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
 				timeout := int64(50)
-				receipts := make(chan runTaskOutput, 1)
+				receipts := make(chan runReceipt, 1)
 				go func() {
-					_, _, receipt := server.startTaskRun(ctx, runTaskInput{
+					_, receipt := server.startTaskRun(ctx, runTaskInput{
 						ProjectPath:   ".",
 						TaskID:        "fake:echo",
 						TaskTimeoutMS: &timeout,
 					})
 					receipts <- receipt
 				}()
-				var receipt runTaskOutput
+				var receipt runReceipt
 				select {
 				case receipt = <-receipts:
 				case <-ctx.Done():
@@ -1303,7 +1302,7 @@ func TestLaunchRejectsSuccessfulBuildAfterRediscoveryDeadline(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		timeout := int64(50)
-		run, _, receipt := server.startTaskRun(ctx, runTaskInput{
+		run, receipt := server.startTaskRun(ctx, runTaskInput{
 			ProjectPath:   ".",
 			TaskID:        "fake:echo",
 			TaskTimeoutMS: &timeout,
@@ -1340,9 +1339,9 @@ func TestLaunchCancellation(t *testing.T) {
 				defer cancel()
 				launchCtx, cancelLaunch := context.WithCancelCause(ctx)
 				defer cancelLaunch(nil)
-				receipts := make(chan runTaskOutput, 1)
+				receipts := make(chan runReceipt, 1)
 				go func() {
-					_, _, receipt := server.startTaskRun(launchCtx, runTaskInput{
+					_, receipt := server.startTaskRun(launchCtx, runTaskInput{
 						ProjectPath: ".",
 						TaskID:      "fake:echo",
 					})
@@ -1407,14 +1406,14 @@ func TestStartedTaskSurvivesLaunchCancellation(t *testing.T) {
 	server := newTaskTimeoutTestServer(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	run, _, receipt := server.startTaskRun(ctx, runTaskInput{ProjectPath: ".", TaskID: "fake:echo"})
+	run, receipt := server.startTaskRun(ctx, runTaskInput{ProjectPath: ".", TaskID: "fake:echo"})
 	if run == nil {
 		t.Fatalf("start task = %#v", receipt)
 	}
 	cancel()
 	select {
 	case <-run.Done():
-		t.Fatalf("started task ended with launch context: %#v", run.Snapshot())
+		t.Fatalf("started task ended with launch context: %#v", run.Meta())
 	case <-time.After(100 * time.Millisecond):
 	}
 	if err := run.Stop(); err != nil {
@@ -1438,15 +1437,15 @@ func TestLaunchingTaskHoldsConcurrencySlot(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("launch did not enter rediscovery")
 	}
-	receipts := make(chan runTaskOutput, 1)
+	receipts := make(chan runReceipt, 1)
 	go func() {
-		_, _, receipt := server.startTaskRun(ctx, runTaskInput{
+		_, receipt := server.startTaskRun(ctx, runTaskInput{
 			ProjectPath: ".",
 			TaskID:      "fake:echo",
 		})
 		receipts <- receipt
 	}()
-	var receipt runTaskOutput
+	var receipt runReceipt
 	select {
 	case receipt = <-receipts:
 	case <-ctx.Done():
@@ -1484,7 +1483,7 @@ func TestStopLaunchRefusesPromotion(t *testing.T) {
 	defer server.manager.Release(handle.Meta.RunID)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	stopped := make(chan runStatusOutput, 1)
+	stopped := make(chan runReceipt, 1)
 	go func() {
 		_, receipt, stopErr := server.stopRun(ctx, nil, stopRunInput{RunID: handle.Meta.RunID})
 		if stopErr != nil {
@@ -1533,10 +1532,10 @@ func assertCancelledPromotion(
 	t *testing.T,
 	server *Server,
 	run *executor.Run,
-	stopped <-chan runStatusOutput,
+	stopped <-chan runReceipt,
 ) {
 	t.Helper()
-	runID := run.Snapshot().RunID
+	runID := run.Meta().RunID
 	if err := server.manager.Start(run); err == nil ||
 		!strings.Contains(err.Error(), "launch stopped by stop_run") {
 		t.Errorf("cancelled promotion = %v, want stop_run cause", err)
@@ -1571,9 +1570,9 @@ func TestStopLaunchCacheWait(t *testing.T) {
 	server := newRunnerTestServer(t, t.TempDir(), r)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	receipts := make(chan runTaskOutput, 1)
+	receipts := make(chan runReceipt, 1)
 	go func() {
-		_, _, receipt := server.startTaskRun(ctx, runTaskInput{
+		_, receipt := server.startTaskRun(ctx, runTaskInput{
 			ProjectPath: ".",
 			TaskID:      "fake:echo",
 		})
@@ -1589,7 +1588,7 @@ func TestStopLaunchCacheWait(t *testing.T) {
 		t.Fatalf("launching runs = %#v, %v", listed, err)
 	}
 	runID := listed.Runs[0].RunID
-	stopped := make(chan runStatusOutput, 1)
+	stopped := make(chan runReceipt, 1)
 	go func() {
 		_, output, stopErr := server.stopRun(ctx, nil, stopRunInput{RunID: runID})
 		if stopErr != nil {
@@ -1724,11 +1723,11 @@ func TestStartRunRequestCancelledBeforeAdmissionDoesNotSpawn(t *testing.T) {
 	}
 	type launchResult struct {
 		run     *executor.Run
-		receipt runTaskOutput
+		receipt runReceipt
 	}
 	started := make(chan launchResult, 1)
 	go func() {
-		run, _, receipt := server.startRun(
+		run, receipt := server.startRun(
 			gateCtx,
 			handle,
 			cmd,
@@ -1736,7 +1735,6 @@ func TestStartRunRequestCancelledBeforeAdmissionDoesNotSpawn(t *testing.T) {
 				TimeoutUnlimited: true,
 				Grace:            time.Millisecond,
 			},
-			nil,
 			nil,
 			nil,
 		)
@@ -1881,16 +1879,16 @@ func TestLaunchCancelledDuringSpawn(t *testing.T) {
 				want = runstore.StatusSpawnError
 			} else {
 				wantMessage := "start process: " + cause.Error()
-				if !errors.Is(manageErr, cause) || run.Snapshot().Message != wantMessage {
+				if !errors.Is(manageErr, cause) || run.Meta().Error != wantMessage {
 					t.Errorf(
 						"spawn cancellation = %v, %q, want %s",
 						manageErr,
-						run.Snapshot().Message,
+						run.Meta().Error,
 						wantMessage,
 					)
 				}
 			}
-			if got := run.Snapshot(); got.Status != want {
+			if got := run.Meta(); got.Status != want {
 				t.Errorf("cancel during spawn = %#v, want %s", got, want)
 			}
 			if _, live := server.manager.Get(handle.Meta.RunID); live {
@@ -1926,22 +1924,22 @@ func TestStopLaunchDuringPreparation(t *testing.T) {
 				defer cancel()
 				type launchResult struct {
 					run     *executor.Run
-					receipt runTaskOutput
+					receipt runReceipt
 				}
 				started := make(chan launchResult, 1)
 				go func() {
 					var run *executor.Run
-					var receipt runTaskOutput
+					var receipt runReceipt
 					unlimited := int64(0)
 					if path == "task" {
-						run, _, receipt = server.startTaskRun(ctx, runTaskInput{
+						run, receipt = server.startTaskRun(ctx, runTaskInput{
 							ProjectPath:   ".",
 							TaskID:        "fake:echo",
 							WriteScope:    []string{"."},
 							TaskTimeoutMS: &unlimited,
 						})
 					} else {
-						run, _, receipt = server.startShellRun(ctx, runShellCommandInput{
+						run, receipt = server.startShellRun(ctx, runShellCommandInput{
 							WorkingDirectory: ".",
 							Command:          "sleep 60",
 							WriteScope:       []string{"."},
@@ -2000,7 +1998,7 @@ func assertCancelledPreparation(
 	server *Server,
 	runID string,
 	run *executor.Run,
-	receipt runTaskOutput,
+	receipt runReceipt,
 ) {
 	t.Helper()
 	if run != nil {
@@ -2033,9 +2031,9 @@ func TestStopLaunchResolutionBound(t *testing.T) {
 	budget := shutdownBudget(server.config.Grace)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	receipts := make(chan runTaskOutput, 1)
+	receipts := make(chan runReceipt, 1)
 	go func() {
-		_, _, receipt := server.startTaskRun(ctx, runTaskInput{
+		_, receipt := server.startTaskRun(ctx, runTaskInput{
 			ProjectPath: ".",
 			TaskID:      "fake:echo",
 		})
@@ -2064,7 +2062,7 @@ func TestStopLaunchResolutionBound(t *testing.T) {
 		runID,
 		budget,
 	)
-	stopped := make(chan runStatusOutput, 1)
+	stopped := make(chan runReceipt, 1)
 	started := time.Now()
 	go func() {
 		result, output, stopErr := server.stopRun(ctx, nil, stopRunInput{RunID: runID})

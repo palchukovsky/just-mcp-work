@@ -43,17 +43,13 @@ func TestAwaitKeepsZeroExitWhenDrainingOutputFails(t *testing.T) {
 	}
 
 	result := run.Wait(context.Background())
-	if result.Status != runstore.StatusOK || result.ExitCode == nil || *result.ExitCode != 0 ||
-		!result.OK {
+	if result.Status != runstore.StatusOK || result.ExitCode != 0 {
 		t.Fatalf("result = %#v, want a zero exit reported as ok", result)
 	}
-	if !strings.Contains(result.Message, "OK: capturing task output failed:") {
-		t.Fatalf("message = %q, want the capture failure named", result.Message)
-	}
-	if got := run.Meta().Error; !strings.Contains(got, "WaitDelay") {
+	if got := result.Error; !strings.Contains(got, "WaitDelay") {
 		t.Fatalf("recorded error = %q, want the wait error kept", got)
 	}
-	if got := run.Meta().Error; !strings.Contains(got, "capturing task output failed:") {
+	if got := result.Error; !strings.Contains(got, "capturing task output failed:") {
 		t.Fatalf("recorded error = %q, want the capture failure named", got)
 	}
 }

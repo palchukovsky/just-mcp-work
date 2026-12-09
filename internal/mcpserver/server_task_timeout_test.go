@@ -56,9 +56,9 @@ func TestRunToolsTaskTimeoutOverrides(t *testing.T) {
 					if tc.present {
 						args["task_timeout_ms"] = tc.value
 					}
-					receipt := callToolOutput(t, session, tool, args)
-					runID := taskTimeoutRunID(t, receipt)
-					assertTaskTimeout(t, receipt, tc.wantMS)
+					runID := taskTimeoutRunID(t, callToolOutput(t, session, tool, args))
+					record := runRecordOverMCP(t, session, runID)
+					assertTaskTimeout(t, record, tc.wantMS)
 					meta, err := server.store.Get(runID)
 					if err != nil {
 						t.Fatal(err)
@@ -70,7 +70,7 @@ func TestRunToolsTaskTimeoutOverrides(t *testing.T) {
 					} else if meta.TaskTimeoutMS == nil || *meta.TaskTimeoutMS != tc.wantMS {
 						t.Fatalf("persisted timeout = %v, want %d", meta.TaskTimeoutMS, tc.wantMS)
 					}
-					assertDefaultTimeout(t, receipt, meta, tc.value == nil && tc.wantMS != 0)
+					assertDefaultTimeout(t, record, meta, tc.value == nil && tc.wantMS != 0)
 				})
 				wantTimeout := 5 * time.Second
 				if tc.unlimited {
@@ -299,9 +299,6 @@ func TestRunToolsTaskTimeoutRejectsBeforeRunStart(t *testing.T) {
 						t.Fatalf("invalid timeout = %#v, %v", result, err)
 					}
 					output := decodeToolOutput(t, tool, result)
-					if output["worktree_root"] != server.workspace.WorktreeRoot() {
-						t.Fatalf("invalid timeout structured content = %#v", result.StructuredContent)
-					}
 					toolErr, ok := output["error"].(map[string]any)
 					if !ok {
 						t.Fatalf("invalid timeout error = %#v", output["error"])
@@ -335,9 +332,7 @@ func TestTaskTimeoutOverrideIsIsolatedFromConcurrentRuns(t *testing.T) {
 		if finished["status"] != string(runstore.StatusTimeout) {
 			t.Fatalf("inherited timeout = %#v", finished)
 		}
-		stillRunning := callToolOutput(t, session, "get_run_status", map[string]any{
-			"run_id": unlimited["run_id"],
-		})
+		stillRunning := runRecordOverMCP(t, session, taskTimeoutRunID(t, unlimited))
 		if stillRunning["status"] != string(runstore.StatusRunning) {
 			t.Fatalf("concurrent unlimited run = %#v", stillRunning)
 		}
@@ -393,15 +388,30 @@ func taskTimeoutArguments(tool string) map[string]any {
 	return args
 }
 
-func assertTaskTimeout(t *testing.T, receipt map[string]any, wantMS int64) {
+// runRecordOverMCP is the run get_run returns to a client.
+func runRecordOverMCP(
+	t *testing.T,
+	session *mcp.ClientSession,
+	runID string,
+) map[string]any {
 	t.Helper()
-	value, present := receipt["task_timeout_ms"]
+	output := callToolOutput(t, session, "get_run", map[string]any{"run_id": runID})
+	record, ok := output["run"].(map[string]any)
+	if !ok {
+		t.Fatalf("get_run %q has no run: %#v", runID, output)
+	}
+	return record
+}
+
+func assertTaskTimeout(t *testing.T, record map[string]any, wantMS int64) {
+	t.Helper()
+	value, present := record["task_timeout_ms"]
 	if wantMS == 0 {
 		if present {
-			t.Fatalf("unlimited receipt has task_timeout_ms: %#v", receipt)
+			t.Fatalf("unlimited run has task_timeout_ms: %#v", record)
 		}
 	} else if !present || value != float64(wantMS) {
-		t.Fatalf("receipt timeout = %#v, want %d", value, wantMS)
+		t.Fatalf("run timeout = %#v, want %d", value, wantMS)
 	}
 }
 
@@ -409,17 +419,17 @@ func assertTaskTimeout(t *testing.T, receipt map[string]any, wantMS int64) {
 // the call set none.
 func assertDefaultTimeout(
 	t *testing.T,
-	receipt map[string]any,
+	record map[string]any,
 	meta runstore.Meta,
 	want bool,
 ) {
 	t.Helper()
-	inReceipt := receipt["task_timeout_default"] == true
-	if meta.TaskTimeoutDefault != want || inReceipt != want {
+	inRecord := record["task_timeout_default"] == true
+	if meta.TaskTimeoutDefault != want || inRecord != want {
 		t.Fatalf(
-			"task_timeout_default: persisted %t, in the receipt %t, want %t",
+			"task_timeout_default: persisted %t, in get_run %t, want %t",
 			meta.TaskTimeoutDefault,
-			inReceipt,
+			inRecord,
 			want,
 		)
 	}

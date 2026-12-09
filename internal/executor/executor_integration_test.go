@@ -6,7 +6,6 @@ package executor
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -21,13 +20,13 @@ import (
 
 func TestExecuteCapturesSuccessAndNonzero(t *testing.T) {
 	for _, test := range []struct {
-		name string
-		mode string
-		ok   bool
-		code int
+		name   string
+		mode   string
+		status runstore.Status
+		code   int
 	}{
-		{name: "success", mode: "success", ok: true, code: 0},
-		{name: "nonzero", mode: "nonzero", ok: false, code: 7},
+		{name: "success", mode: "success", status: runstore.StatusOK, code: 0},
+		{name: "nonzero", mode: "nonzero", status: runstore.StatusNonzero, code: 7},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -50,18 +49,8 @@ func TestExecuteCapturesSuccessAndNonzero(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if result.OK != test.ok || result.ExitCode == nil || *result.ExitCode != test.code {
+			if result.Status != test.status || result.ExitCode != test.code {
 				t.Fatalf("result = %#v", result)
-			}
-			encoded, err := json.Marshal(result)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if want := fmt.Sprintf(`"exit_code":%d`, test.code); !strings.Contains(
-				string(encoded),
-				want,
-			) {
-				t.Fatalf("finished receipt = %s, want %s", encoded, want)
 			}
 			stdout, err := store.ReadLog(result.RunID, "stdout", 0, 1024)
 			if err != nil || !strings.Contains(string(stdout), "stdout\n") {
@@ -130,8 +119,8 @@ func TestExecutePreCancelledDoesNotStartProcess(t *testing.T) {
 	if cmd.Process != nil {
 		t.Fatalf("process started with PID %d", cmd.Process.Pid)
 	}
-	if result.Message != ctx.Err().Error() || result.Message != StatusMessage(handle.Meta) {
-		t.Fatalf("message = %q, want %q", result.Message, ctx.Err().Error())
+	if result.Error != ctx.Err().Error() {
+		t.Fatalf("recorded error = %q, want %q", result.Error, ctx.Err().Error())
 	}
 	if _, statErr := os.Stat(markerPath); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("marker stat error = %v, want not exist", statErr)

@@ -96,11 +96,11 @@ func TestRunsUseTheVenvOfTheirCheckout(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for tool, receipt := range map[string]runTaskOutput{
-				"run_task": task, "run_shell_command": command.runTaskOutput,
+			for tool, receipt := range map[string]runReceipt{
+				"run_task": task, "run_shell_command": command.runReceipt,
 			} {
 				used, path, _ := strings.Cut(receipt.StdoutTail, "\n")
-				if !receipt.OK || used != testCase.want {
+				if receipt.Status != runstore.StatusOK || used != testCase.want {
 					t.Errorf("%s used the venv of %q, want %q: %#v", tool, used, testCase.want, receipt)
 				}
 				onPath := strings.Contains(path, activeBin)

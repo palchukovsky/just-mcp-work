@@ -123,7 +123,7 @@ const shortPromptText = `JMW is this workspace's task runner; it saves context b
 
 Use it where you will likely not read the output: build, test, lint, format, check/verify, other long or noisy runs, and the logs of a failed one. Run everything else directly.
 
-For a task, use list_tasks with a project_path from list_projects, then run_task or start_task. Trust a green receipt; do not fetch logs of a successful run. On failure, read stdout_tail/stderr_tail first, then a byte range if needed. Status: running is normal and nothing reports completion: call wait_run; never launch the task twice.
+For a task, use list_tasks with a project_path from list_projects, then run_task or start_task. Trust a green receipt; do not fetch logs of a successful run. On failure, read stdout_tail/stderr_tail, then the logs at the receipt's paths. Status: running is normal and nothing reports completion: call wait_run; never launch the task twice.
 
 A task may be absent because the operator withheld it through a runner mode; never recreate or run it through {{if .Shell}}run_shell_command, start_shell_command, or another{{else}}a{{end}} shell path. Pass the same rule to sub-agents and other executors.
 
@@ -139,8 +139,7 @@ JMW than from a direct command.
 USE JMW WHEN
 - You only need to know whether something worked - build, test, lint, format,
   check/verify gates, and other long or noisy runs. The receipt carries status
-  and exit code; it may add short output tails on failure or a nonzero tail
-  request.
+  and exit code, and the end of the output when the run failed.
 - A run failed and you look for the reason in its logs.
 {{if .Shell}}- You need trailing output: set tail_bytes (1..65536) on run_task or
   run_shell_command; search_run_logs for bounded matches in a large log, and
@@ -159,13 +158,16 @@ RUN EVERYTHING ELSE DIRECTLY
   and a receipt on top.
 
 SPEND AS FEW TOKENS AS THE WORK ALLOWS
-- On success, trust the receipt. ok: true with exit code 0 is the answer; do not
-  fetch logs to double-check a green run unless the current task needs that
-  output.
+- On success, trust the receipt. status: ok is the answer; do not fetch logs to
+  double-check a green run unless the current task needs that output.
 - On failure, start with stdout_tail and stderr_tail. When they do not explain
-  the failure, search with search_run_logs before paging get_run_logs.
-- Use tail_bytes: 0 to clear both tails. Omitted tail_bytes means 4096 bytes on
-  status tools, but leaves run_task{{if .Shell}} and run_shell_command{{end}} receipts unchanged.
+  the failure, search the complete log with your own tools: stdout_path and
+  stderr_path name it. Where you cannot open those files, use search_run_logs
+  before paging get_run_logs.
+- Leave tail_bytes out: the default already sends output only where it matters.
+  Set it when you want more, or 0 when you want none.
+- List a project's tasks once. Task IDs stay valid; ask by names, not for the
+  whole catalog again.
 - A receipt with status: running and a run_id is normal, not a failure: follow it
   with wait_run or get_run_status, and never launch the same task twice.
 
@@ -185,10 +187,10 @@ Discovery
   or description; visibility is
   public, private, or all (default all). names, name_prefix, and query are
   mutually exclusive.
-- detail: compact keeps identity and parameters, returns at most the first 160
-  runes of the first description line, and drops runner metadata and run
-  statistics. detail defaults to full; metadata and stats default true for full
-  and false for compact.
+- detail: compact, the default, keeps identity and parameters and returns at most
+  the first 160 runes of the first description line. detail: full adds the whole
+  description, runner metadata, and run statistics; include_metadata and
+  include_stats set either one apart from detail.
 - Results page after filtering: limit defaults to 50 and has a maximum of 200.
   cursor is the exclusive server-emitted next_cursor from the previous page with
   unchanged inputs; when truncated is true, continue with next_cursor and
@@ -199,9 +201,9 @@ Task{{if .Shell}} and shell{{end}} execution
   start_shell_command overrides the execution timeout for that run only.{{else}}- task_timeout_ms on run_task and start_task overrides the execution timeout
   for that run only.{{end}}
   Omitted or null inherits --timeout / JMW_TIMEOUT (15 minutes by default) for
-  every one of them; the tool descriptions name the limit in force, a running
-  receipt marks it with task_timeout_default, and the message of a run it
-  stopped says so. 0 disables it; positive integers are milliseconds. Negative
+  every one of them; the tool descriptions name the limit in force, get_run
+  marks it with task_timeout_default, and the message of a run it stopped says
+  so. 0 disables it; positive integers are milliseconds. Negative
   values and durations exceeding 9223372036854 ms are rejected before creating a
   run. max_wait_ms controls response waiting separately and never extends this
   limit, -1 included.
@@ -211,13 +213,17 @@ Task{{if .Shell}} and shell{{end}} execution
   asynchronously. Arguments are positional; declared task parameters reject
   name=value forms, but a variadic one (kind plus or star) takes KEY=value items.
   Prefer start_task for long check/verify gates.
-- A receipt with status: running and run_id is normal. promoted: true means the
-  synchronous call continued in the background; follow run_id with wait_run or
-  get_run_status, never launch the task again. Receipt fields include status,
-  exit_code (absent until the run has finished), message, run_id, duration_ms,
-  promoted, and optional output tails. cwd is the directory the run worked in,
-  which tells you which checkout it tested; worktree_root is only the root of
-  the server that recorded it.
+- A receipt with status: running and run_id is normal: the synchronous call
+  stopped waiting and the run goes on. Follow run_id with wait_run or
+  get_run_status, never launch the task again.
+- Every tool that starts, follows, or stops a run answers with the same receipt.
+  Finished: run_id, status, exit_code, duration_ms, and cwd, the directory the
+  run worked in, which tells you which checkout it tested; message appears only
+  when there is more to say. Running: run_id, status, and, except from a start
+  tool, duration_ms and last_output_age_ms, how long the run has been silent. A
+  field that is absent has nothing to report. Everything else recorded about the
+  run - arguments, times, limits, the effective write_scope, process state - is
+  in get_run.
 - Nothing notifies you when a background run finishes: call wait_run before you
   end your turn, and again while it answers running. A client may give up on a
   long call sooner than max_wait_ms - Codex after 300 s, Claude Code may move it
@@ -251,45 +257,47 @@ Run data
   the root of the Git checkout the run works in, a linked worktree included, or
   to the server root outside any checkout; omitted leaves it unrestricted, empty
   errors; JMW adds the temp directory and, for agent tasks, the agent state
-  directory, returns effective list as write_scope in receipt; macOS only,
+  directory; get_run returns the effective list as write_scope; macOS only,
   elsewhere scoped runs are refused.{{else}}- write_scope on run_task and start_task restricts a run's writes to listed
   paths relative to the root of the Git checkout the run works in, a linked
   worktree included, or to the server root outside any checkout; omitted leaves
   it unrestricted, empty errors; JMW adds the temp directory and, for agent
-  tasks, the agent state directory, returns effective list as write_scope in
-  receipt; macOS only, elsewhere scoped runs are refused.{{end}}
-{{if .Shell}}- tail_bytes is bytes from each stream's end. On run_task and run_shell_command,
-  omit it to leave a completed receipt unchanged; 0 disables tails; 1..65536
-  requests that tail. get_run_status, wait_run, and stop_run default to 4096;
-  0 disables their tails.{{else}}- tail_bytes is bytes from each stream's end. On run_task, omit it to leave a
-  completed receipt unchanged; 0 disables tails; 1..65536 requests that tail.
-  get_run_status, wait_run, and stop_run default to 4096; 0 disables their tails.{{end}}
+  tasks, the agent state directory; get_run returns the effective list as
+  write_scope; macOS only, elsewhere scoped runs are refused.{{end}}
+- tail_bytes is how much of each stream's end a receipt carries, the same on
+  every tool that takes it: 1..65536 sends that much, 0 sends none. Omitted, it
+  sends 4096 for a failed run and nothing for a successful or a running one{{if .Shell}},
+  except that a successful shell command shows its whole output when both streams
+  together hold at most 512 bytes{{end}}.
+- stdout_bytes or stderr_bytes is present exactly when that stream has output the
+  receipt does not show, and is the size of the whole stream; without it you have
+  all of the output. A failed run then also names that stream's complete log in
+  stdout_path or stderr_path.
 {{if .Shell}}- run_shell_command stdout_format: json parses stdout up to 65536 bytes into
   stdout_json after a run that reached the end of its output, status ok or
   nonzero. Parse, size, or log-read failures set stdout_json_error; a run that
   ended cancelled, timeout, or spawn_error is not parsed and stdout_json_error
-  names that status; promoted receipts carry neither field.
+  names that status; a running receipt carries neither field. Parsed stdout is
+  not repeated as stdout_tail unless you set tail_bytes.
 - The MCP output schema carries every number as a float64, so JMW withholds
   stdout_json when a JSON integer outside 2^53 would reach you with different
   digits, and stdout_json_error names that number's path; use get_run_logs for
   the exact digits.
-{{end}}- Completed synchronous receipts and completed status views set
-  stdout_truncated or stderr_truncated when the corresponding in-memory tail
-  exceeded its limit.
-- Runs and their logs live in the user's home, outside the workspace, until the
+{{end}}- Runs and their logs live in the user's home, outside the workspace, until the
   retention time passes. A run_id works on any of the user's servers, whichever
   worktree recorded the run; list_runs shows only this server's runs.
-- get_run returns everything recorded about a run, with stdout_path and
-  stderr_path: the absolute paths of the complete logs, for your own tools. The
-  files do not change once the run has finished.
+- get_run returns everything recorded about a run: ok and completed give the
+  verdict, live describes the process of an unfinished one, and stdout_path and
+  stderr_path are the absolute paths of the complete logs, for your own tools.
+  The files do not change once the run has finished.
 - search_run_logs returns bounded matches whose
   offsets go straight to get_run_logs. get_run_logs reads stdout or stderr by raw
   byte offset (default 0), with a default limit of 65536 bytes and a maximum of
   1048576 bytes, as utf8 (default) or base64.
 - wait_run defaults to 30000 ms (maximum 600000) and does not stop the run when
   the wait expires; timeout_ms is its deprecated alias. stop_run only stops a
-  run owned by this server. list_runs is newest first and pages with limit 20
-  by default (maximum 200) and next_cursor.
+  run owned by this server. list_runs is newest first, cuts each argument to 160
+  runes, and pages with limit 20 by default (maximum 200) and next_cursor.
 - version_status checks the installed version against the latest stable release.`
 
 // pointerBlockText is the pointer form of the managed block: the opening
@@ -310,18 +318,14 @@ tokens, so use it where you will likely not read the output: build, test, lint,
 format, and check/verify gates, other long or noisy runs, and the logs of a
 failed run. Run everything else directly. Run a task with list_tasks ->
 run_task/start_task and trust its receipt instead of re-reading the log of a
-successful run. {{if .Shell}}Request a short output slice in the same call with
-tail_bytes on run_task or run_shell_command; when the tail does not explain a
-failure, search with search_run_logs before paging get_run_logs. Pass the same
-rule on to sub-agents and other executors. A task may be absent because the
-operator withheld it through a runner mode; never recreate or run such a task
-through run_shell_command, start_shell_command, or another shell path. The shell
-tools are for long or noisy ad-hoc commands outside the discovered or withheld
-task surfaces.{{else}}Request a short output slice in the same call with
-tail_bytes on run_task; when the tail does not explain a failure, search with
-search_run_logs before paging get_run_logs. Pass the same rule on to sub-agents
-and other executors. A task may be absent because the operator withheld it
-through a runner mode; never recreate or run such a task through a shell path.{{end}}`
+successful run; set tail_bytes in the same call only when you need its output.
+When the tail of a failed run does not explain the failure, search the complete
+log at the path the receipt names, or with search_run_logs. Pass the same rule
+on to sub-agents and other executors. A task may be absent because the operator
+withheld it through a runner mode; never recreate or run such a task through
+{{if .Shell}}run_shell_command, start_shell_command, or another shell path. The shell tools
+are for long or noisy ad-hoc commands outside the discovered or withheld task
+surfaces.{{else}}a shell path.{{end}}`
 
 const betaTestPointerBlockText = `This workspace beta-tests just-mcp-work (JMW) itself.`
 

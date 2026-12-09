@@ -57,7 +57,7 @@ func TestMakePermissionModesAtMCPBoundary(t *testing.T) {
 			_, result, err := server.runTask(ctx, nil, runTaskInput{
 				ProjectPath: ".", TaskID: "make:hello", MaxWaitMS: &wait,
 			})
-			if err != nil || !result.OK || result.ExitCode == nil || *result.ExitCode != 0 {
+			if err != nil || result.Status != runstore.StatusOK {
 				t.Fatalf("literal target = %#v, %v", result, err)
 			}
 			if _, err := os.Stat(filepath.Join(root, "hello-marker")); err != nil {
@@ -100,7 +100,8 @@ func TestMakePermissionModesAtMCPBoundary(t *testing.T) {
 					ProjectPath: ".", TaskID: "make:hello",
 					Arguments: []string{"value", "VAR=value", "extra"}, MaxWaitMS: &wait,
 				})
-				if err != nil || !forwarded.OK || forwarded.ExitCode == nil || *forwarded.ExitCode != 0 {
+				if err != nil || forwarded.Status != runstore.StatusOK || forwarded.ExitCode == nil ||
+					*forwarded.ExitCode != 0 {
 					t.Fatalf("forwarded arguments = %#v, %v", forwarded, err)
 				}
 				for _, marker := range []string{"hello-marker", "extra-marker"} {
@@ -182,7 +183,7 @@ func assertMakePermissionRejected(
 	t *testing.T,
 	store *runstore.Store,
 	root string,
-	rejected runTaskOutput,
+	rejected runReceipt,
 	callErr error,
 	message string,
 ) {
@@ -200,12 +201,12 @@ func assertMakePermissionRejected(
 func assertTaskLaunchRejected(
 	t *testing.T,
 	store *runstore.Store,
-	rejected runTaskOutput,
+	rejected runReceipt,
 	callErr error,
 	message string,
 ) {
 	t.Helper()
-	if callErr != nil || rejected.OK || rejected.Status != runstore.StatusSpawnError ||
+	if callErr != nil || rejected.Status != runstore.StatusSpawnError ||
 		rejected.RunID == "" || !strings.Contains(rejected.Message, message) {
 		t.Fatalf("rejection = %#v, %v, want %q", rejected, callErr, message)
 	}

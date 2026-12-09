@@ -555,6 +555,7 @@ def smoke(_: argparse.Namespace) -> None:
     with (
         tempfile.TemporaryDirectory(prefix="just-mcp-work-smoke-") as temporary,
         tempfile.TemporaryDirectory(prefix="just-mcp-work-smoke-bin-") as binary_home,
+        tempfile.TemporaryDirectory(prefix="just-mcp-work-smoke-home-") as user_home,
     ):
         root = Path(temporary)
         (root / "justfile").write_text(
@@ -595,9 +596,17 @@ def smoke(_: argparse.Namespace) -> None:
             text=True,
             input="\n" * 8,
         )
+        # serve keeps its run logs in the user's home, so the smoke gets one of its
+        # own. Go keeps its caches there too, and those have to stay reachable.
+        environment = os.environ | {"HOME": user_home, "LOCALAPPDATA": user_home}
+        for name in ("GOPATH", "GOMODCACHE", "GOCACHE"):
+            environment[name] = subprocess.run(
+                ["go", "env", name], check=True, text=True, capture_output=True
+            ).stdout.strip()
         process = subprocess.Popen(
             [str(binary), "serve", "--root", str(root)],
             cwd=ROOT,
+            env=environment,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -757,8 +766,10 @@ def smoke(_: argparse.Namespace) -> None:
                 "run_task",
                 {"project_path": project_path, "task_id": task_id, "arguments": []},
             )
-            if not receipt["ok"] or "hello" in json.dumps(receipt):
-                raise RuntimeError("task receipt was not compact and successful")
+            if receipt["status"] != "ok" or "hello" in json.dumps(receipt):
+                raise RuntimeError(
+                    f"task receipt was not compact and successful: {receipt!r}"
+                )
             task_logs = call_tool(
                 process,
                 responses,
@@ -818,8 +829,13 @@ def smoke(_: argparse.Namespace) -> None:
                 "run_shell_command",
                 {"command": "echo " + shell_marker, "working_directory": "."},
             )
-            if not shell_receipt["ok"] or shell_marker in json.dumps(shell_receipt):
-                raise RuntimeError("shell receipt was not compact and successful")
+            if (
+                shell_receipt["status"] != "ok"
+                or shell_receipt.get("stdout_tail", "").strip() != shell_marker
+            ):
+                raise RuntimeError(
+                    f"shell receipt does not carry its short output: {shell_receipt!r}"
+                )
             shell_logs = call_tool(
                 process,
                 responses,
@@ -855,8 +871,13 @@ def smoke(_: argparse.Namespace) -> None:
                 "run_shell_command",
                 {"block_id": block_id},
             )
-            if not block_receipt["ok"] or block_marker in json.dumps(block_receipt):
-                raise RuntimeError("shell block receipt was not compact and successful")
+            if (
+                block_receipt["status"] != "ok"
+                or block_receipt.get("stdout_tail", "").strip() != block_marker
+            ):
+                raise RuntimeError(
+                    f"shell block receipt does not carry its short output: {block_receipt!r}"
+                )
             block_logs = call_tool(
                 process,
                 responses,
@@ -970,7 +991,7 @@ def smoke(_: argparse.Namespace) -> None:
                 "stop_run",
                 {"run_id": run_id, "tail_bytes": 0},
             )
-            if stopped["status"] != "cancelled" or not stopped.get("completed"):
+            if stopped["status"] != "cancelled":
                 raise RuntimeError(f"stop_run did not finish the task: {stopped!r}")
 
             shell_started = call_tool(

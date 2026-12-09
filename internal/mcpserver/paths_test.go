@@ -77,11 +77,11 @@ func newCheckoutTestServerWith(t *testing.T, candidate runner.Runner) *Server {
 }
 
 // launchAt runs one launch tool at path and returns the finished receipt.
-type launchAt func(t *testing.T, server *Server, path string, scope []string) runTaskOutput
+type launchAt func(t *testing.T, server *Server, path string, scope []string) runReceipt
 
 func checkoutLaunches() map[string]launchAt {
 	command := shellBlockMarkerCommand(filepath.Join("allowed", "task"))
-	finished := func(t *testing.T, server *Server, started runTaskOutput) runTaskOutput {
+	finished := func(t *testing.T, server *Server, started runReceipt) runReceipt {
 		t.Helper()
 		if started.RunID == "" {
 			return started
@@ -90,10 +90,10 @@ func checkoutLaunches() map[string]launchAt {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return runTaskOutput(output)
+		return output
 	}
 	return map[string]launchAt{
-		"run_task": func(t *testing.T, server *Server, path string, scope []string) runTaskOutput {
+		"run_task": func(t *testing.T, server *Server, path string, scope []string) runReceipt {
 			t.Helper()
 			_, output, err := server.runTask(context.Background(), nil, runTaskInput{
 				ProjectPath: path, TaskID: "fake:echo", WriteScope: scope,
@@ -103,7 +103,7 @@ func checkoutLaunches() map[string]launchAt {
 			}
 			return output
 		},
-		"start_task": func(t *testing.T, server *Server, path string, scope []string) runTaskOutput {
+		"start_task": func(t *testing.T, server *Server, path string, scope []string) runReceipt {
 			t.Helper()
 			_, output, err := server.startTask(context.Background(), nil, startTaskInput{
 				ProjectPath: path, TaskID: "fake:echo", WriteScope: scope,
@@ -115,7 +115,7 @@ func checkoutLaunches() map[string]launchAt {
 		},
 		"run_shell_command": func(
 			t *testing.T, server *Server, path string, scope []string,
-		) runTaskOutput {
+		) runReceipt {
 			t.Helper()
 			_, output, err := server.runShellCommand(context.Background(), nil, runShellCommandInput{
 				Command: command, WorkingDirectory: path, WriteScope: scope,
@@ -123,11 +123,11 @@ func checkoutLaunches() map[string]launchAt {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return output.runTaskOutput
+			return output.runReceipt
 		},
 		"start_shell_command": func(
 			t *testing.T, server *Server, path string, scope []string,
-		) runTaskOutput {
+		) runReceipt {
 			t.Helper()
 			_, output, err := server.startShellCommand(context.Background(), nil, startShellCommandInput{
 				Command: command, WorkingDirectory: path, WriteScope: scope,
@@ -139,7 +139,7 @@ func checkoutLaunches() map[string]launchAt {
 		},
 		"define_shell_block": func(
 			t *testing.T, server *Server, path string, scope []string,
-		) runTaskOutput {
+		) runReceipt {
 			t.Helper()
 			_, block, err := server.defineShellBlock(context.Background(), nil, defineShellBlockInput{
 				Command: command, WorkingDirectory: path,
@@ -148,7 +148,7 @@ func checkoutLaunches() map[string]launchAt {
 				t.Fatal(err)
 			}
 			if block.Error != nil {
-				return runTaskOutput{Error: block.Error}
+				return runReceipt{Error: block.Error}
 			}
 			_, output, err := server.runShellCommand(context.Background(), nil, runShellCommandInput{
 				BlockID: block.BlockID, WriteScope: scope,
@@ -156,7 +156,7 @@ func checkoutLaunches() map[string]launchAt {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return output.runTaskOutput
+			return output.runReceipt
 		},
 	}
 }
@@ -172,7 +172,7 @@ func TestLaunchToolsAcceptAbsolutePathsInsideTheRoot(t *testing.T) {
 			for _, relPath := range []string{".", checkoutMain, checkoutWorktree} {
 				dir := filepath.Join(server.workspace.Root(), filepath.FromSlash(relPath))
 				receipt := launch(t, server, dir, nil)
-				if !receipt.OK {
+				if receipt.Status != runstore.StatusOK {
 					t.Fatalf("%s at %s = %#v, want ok", name, dir, receipt)
 				}
 				if receipt.CWD != dir {
@@ -213,7 +213,7 @@ func TestLaunchToolsNameTheServerRootWhenRefusingAPath(t *testing.T) {
 				if receipt.Error != nil {
 					message = receipt.Error.Message
 				}
-				if receipt.OK || !strings.Contains(message, reason) {
+				if receipt.Status == runstore.StatusOK || !strings.Contains(message, reason) {
 					t.Errorf("%s at %s = %#v, want it to mention %q", name, path, receipt, reason)
 				}
 			}
@@ -234,14 +234,14 @@ func TestWriteScopeStartsAtTheCheckoutOfTheRun(t *testing.T) {
 			for _, relPath := range []string{".", checkoutMain, checkoutWorktree} {
 				dir := filepath.Join(server.workspace.Root(), filepath.FromSlash(relPath))
 				receipt := launch(t, server, relPath, []string{"allowed"})
-				if !receipt.OK {
+				if receipt.Status != runstore.StatusOK {
 					t.Fatalf("%s scoped at %s = %#v, want ok", name, relPath, receipt)
 				}
 				if _, err := os.Stat(filepath.Join(dir, "allowed", "task")); err != nil {
 					t.Errorf("%s scoped at %s wrote nothing: %v", name, relPath, err)
 				}
 				refused := launch(t, server, relPath, []string{"elsewhere"})
-				if refused.OK || refused.Status != runstore.StatusNonzero ||
+				if refused.Status != runstore.StatusNonzero ||
 					!strings.Contains(strings.ToLower(refused.StderrTail), "operation not permitted") {
 					t.Errorf("%s outside its scope at %s = %#v, want a refusal", name, relPath, refused)
 				}
@@ -276,8 +276,8 @@ func TestDeniedWriteBehindAZeroExitIsReported(t *testing.T) {
 				t.Fatalf("scoped shell list = %#v, %v, want status ok", receipt, err)
 			}
 			if !testCase.denied {
-				if receipt.Message != "OK" {
-					t.Errorf("message = %q, want OK", receipt.Message)
+				if receipt.Message != "" {
+					t.Errorf("message = %q, want none", receipt.Message)
 				}
 				return
 			}

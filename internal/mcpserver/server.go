@@ -54,7 +54,7 @@ const (
 
 func listTasksDescription() string {
 	return "List tasks for one project. Ask for the tasks you need, not the catalog: " +
-		"use names, name_prefix, or query with detail: compact."
+		"use names, name_prefix, or query. Task IDs stay valid; do not list them again."
 }
 
 // shellTargetDescription is what both shell tools say about choosing what runs.
@@ -67,7 +67,7 @@ func runShellCommandDescription() string {
 	return "Run a long or noisy ad-hoc command whose output you will likely not read; run any other " +
 		"in a normal shell. Never run a task withheld by a runner mode through this or another shell " +
 		"path; prefer run_task/start_task for a discovered one. " +
-		"A running receipt with promoted: true is normal: follow it; do not retry. " +
+		"A running receipt is normal: follow its run_id; do not retry. " +
 		shellTargetDescription +
 		" stdout_format=json returns stdout_json or stdout_json_error for completed output up " +
 		"to 65536 bytes."
@@ -375,8 +375,8 @@ func (s *Server) newMCPServer() (*mcp.Server, error) {
 		&mcp.Tool{
 			Name: "run_task",
 			Description: "Run a discovered task. Arguments are positional; declared parameters reject " +
-				"name=value, but a variadic one takes KEY=value items. A running receipt with run_id and " +
-				"promoted: true is normal: follow it; do not start the task again." +
+				"name=value, but a variadic one takes KEY=value items. A running receipt is normal: " +
+				"follow its run_id; do not start the task again." +
 				defaultTimeoutDescription(s.config),
 		},
 		recoverTool(withUpdateNotification(s, s.runTask)),
@@ -666,7 +666,7 @@ type listTasksInput struct {
 	NamePrefix      string   `json:"name_prefix,omitempty"`
 	Query           string   `json:"query,omitempty"`
 	Visibility      string   `json:"visibility,omitempty" jsonschema:"default all"`
-	Detail          string   `json:"detail,omitempty" jsonschema:"default full"`
+	Detail          string   `json:"detail,omitempty" jsonschema:"compact (default) or full"`
 	IncludeStats    *bool    `json:"include_stats,omitempty"`
 	IncludeMetadata *bool    `json:"include_metadata,omitempty"`
 	Limit           *int     `json:"limit,omitempty" jsonschema:"default 50; max 200"`
@@ -1028,26 +1028,36 @@ func (s *Server) taskOutput(
 	return output
 }
 
-// compactDescriptionRunes bounds the description a compact listing returns. A
-// task doc is written for a human reader, while an agent only needs its first
-// line to tell one task from another.
-const compactDescriptionRunes = 160
+// listedTextRunes bounds each free text a listing returns: a task description or
+// a run argument. A listing serves to tell its entries apart; the whole text has
+// its own call.
+const listedTextRunes = 160
 
+func clipListedText(text string) string {
+	if utf8.RuneCountInString(text) <= listedTextRunes {
+		return text
+	}
+	return strings.TrimRightFunc(string([]rune(text)[:listedTextRunes]), unicode.IsSpace) + "..."
+}
+
+// shortTaskDescription keeps the first line: a task doc is written for a human
+// reader, while an agent only needs to tell one task from another.
 func shortTaskDescription(description string) string {
 	line, _, _ := strings.Cut(description, "\n")
-	line = strings.TrimSpace(line)
-	if utf8.RuneCountInString(line) <= compactDescriptionRunes {
-		return line
+	return clipListedText(strings.TrimSpace(line))
+}
+
+func clipArgs(args []string) []string {
+	clipped := make([]string, len(args))
+	for index, arg := range args {
+		clipped[index] = clipListedText(arg)
 	}
-	return strings.TrimRightFunc(
-		string([]rune(line)[:compactDescriptionRunes]),
-		unicode.IsSpace,
-	) + "..."
+	return clipped
 }
 
 // resolveTaskFilter validates the task selectors and reports the effective
-// filter. Defaults keep an unfiltered request on its previous behavior: every
-// runner, both visibilities, and the full task detail.
+// filter. Defaults list every task of every runner in the compact detail: it is
+// what a launch needs, and agents repeat this call more than any other listing.
 //
 //nolint:gocyclo // Each optional task selector has a separate validation path.
 func resolveTaskFilter(input listTasksInput) (taskFilter, appliedTaskFilterOutput, error) {
@@ -1056,9 +1066,9 @@ func resolveTaskFilter(input listTasksInput) (taskFilter, appliedTaskFilterOutpu
 		Runner:      input.Runner,
 		Names:       []string{},
 		Visibility:  taskVisibilityAll,
-		Detail:      taskDetailFull,
+		Detail:      taskDetailCompact,
 	}
-	filter := taskFilter{visibility: taskVisibilityAll}
+	filter := taskFilter{visibility: taskVisibilityAll, compact: true}
 	if input.Runner == "" {
 		applied.DefaultsApplied = append(applied.DefaultsApplied, "runner")
 	}
@@ -1113,10 +1123,10 @@ func resolveTaskFilter(input listTasksInput) (taskFilter, appliedTaskFilterOutpu
 	switch input.Detail {
 	case "":
 		applied.DefaultsApplied = append(applied.DefaultsApplied, "detail")
-	case taskDetailFull:
 	case taskDetailCompact:
-		filter.compact = true
-		applied.Detail = taskDetailCompact
+	case taskDetailFull:
+		filter.compact = false
+		applied.Detail = taskDetailFull
 	default:
 		return taskFilter{}, applied, fmt.Errorf(
 			"detail must be %s or %s",
@@ -1206,72 +1216,30 @@ type runTaskInput struct {
 	WriteScope    []string `json:"write_scope,omitempty" jsonschema:"paths relative to the run's checkout root"`
 	TaskTimeoutMS *int64   `json:"task_timeout_ms,omitempty" jsonschema:"ms; omitted inherits server, 0 unlimited"`
 	MaxWaitMS     *int64   `json:"max_wait_ms,omitempty" jsonschema:"ms; 0 now, -1 complete"`
-	TailBytes     *int64   `json:"tail_bytes,omitempty" jsonschema:"tail bytes; 0 off"`
-}
-
-//nolint:govet // Embedded result precedes the structured MCP error by contract.
-type runTaskOutput struct {
-	executor.Result
-	*runDetails
-	Error *toolError `json:"error,omitempty"`
-}
-
-//nolint:govet // Field order follows the stable MCP running receipt response shape.
-type runDetails struct {
-	Completed           *bool             `json:"completed,omitempty"`
-	Promoted            bool              `json:"promoted,omitempty"`
-	WorktreeRoot        string            `json:"worktree_root" jsonschema:"server root"`
-	ProjectPath         string            `json:"project_path,omitempty"`
-	Runner              string            `json:"runner,omitempty"`
-	TaskID              string            `json:"task_id,omitempty"`
-	Args                []string          `json:"args,omitempty"`
-	CWD                 string            `json:"cwd,omitempty" jsonschema:"where the run worked"`
-	WriteScope          []string          `json:"write_scope,omitempty"`
-	AIProfile           aiprofile.Profile `json:"ai_profile,omitzero"`
-	PID                 int               `json:"pid,omitempty"`
-	OwnerPID            int               `json:"owner_pid,omitempty"`
-	ProcessAlive        *bool             `json:"process_alive,omitempty"`
-	ProcessStopped      bool              `json:"process_stopped,omitempty"`
-	OwnedByThis         *bool             `json:"owned_by_this_server,omitempty"`
-	StartedAt           *time.Time        `json:"started_at,omitempty"`
-	EndedAt             *time.Time        `json:"ended_at,omitempty"`
-	LastOutputAt        *time.Time        `json:"last_output_at,omitempty"`
-	LastOutputAgeMS     int64             `json:"last_output_age_ms,omitempty"`
-	NoOutputYet         *bool             `json:"no_output_yet,omitempty"`
-	StdoutBytes         int64             `json:"stdout_bytes,omitempty"`
-	StderrBytes         int64             `json:"stderr_bytes,omitempty"`
-	StdoutTruncated     bool              `json:"stdout_truncated,omitempty"`
-	StderrTruncated     bool              `json:"stderr_truncated,omitempty"`
-	TaskTimeoutMS       *int64            `json:"task_timeout_ms,omitempty"`
-	TaskTimeoutDefault  bool              `json:"task_timeout_default,omitempty"`
-	TimeToTaskTimeoutMS *int64            `json:"time_to_task_timeout_ms,omitempty"`
-	TimeoutMS           int64             `json:"timeout_ms,omitempty"`
-	TimeToTimeoutMS     *int64            `json:"time_to_timeout_ms,omitempty"`
-	Stats               *runstats.Stats   `json:"stats,omitempty"`
-	AlreadyFinished     bool              `json:"already_finished,omitempty"`
+	TailBytes     *int64   `json:"tail_bytes,omitempty" jsonschema:"default 4096 on failure; 0 off"`
 }
 
 func (s *Server) runTask(
 	ctx context.Context,
 	request *mcp.CallToolRequest,
 	input runTaskInput,
-) (*mcp.CallToolResult, runTaskOutput, error) {
+) (*mcp.CallToolResult, runReceipt, error) {
 	wait, err := s.syncWaitDuration(input.MaxWaitMS)
 	if err != nil {
-		return toolErrorResult(err), s.rejectedReceipt(err), nil
+		return toolErrorResult(err), rejectedReceipt(err), nil
 	}
 	if err := validateTailBytes(input.TailBytes); err != nil {
-		return toolErrorResult(err), s.rejectedReceipt(err), nil
+		return toolErrorResult(err), rejectedReceipt(err), nil
 	}
 	input.ProjectPath = s.workspace.RelPath(input.ProjectPath)
 	if err := s.validateWriteScope(input.ProjectPath, input.WriteScope); err != nil {
-		return toolErrorResult(err), s.rejectedReceipt(err), nil
+		return toolErrorResult(err), rejectedReceipt(err), nil
 	}
-	run, stats, output := s.startTaskRun(ctx, input)
+	run, output := s.startTaskRun(ctx, input)
 	if run == nil {
 		return mcpErrorFor(output), output, nil
 	}
-	return nil, s.waitForSyncReceipt(ctx, request, run, stats, wait, input.TailBytes), nil
+	return nil, s.waitForSyncReceipt(ctx, request, run, wait, input.TailBytes), nil
 }
 
 //nolint:lll // The schema help text is one string per field.
@@ -1287,12 +1255,12 @@ func (s *Server) startTask(
 	ctx context.Context,
 	_ *mcp.CallToolRequest,
 	input startTaskInput,
-) (*mcp.CallToolResult, runTaskOutput, error) {
+) (*mcp.CallToolResult, runReceipt, error) {
 	input.ProjectPath = s.workspace.RelPath(input.ProjectPath)
 	if err := s.validateWriteScope(input.ProjectPath, input.WriteScope); err != nil {
-		return toolErrorResult(err), s.rejectedReceipt(err), nil
+		return toolErrorResult(err), rejectedReceipt(err), nil
 	}
-	run, stats, output := s.startTaskRun(ctx, runTaskInput{
+	run, output := s.startTaskRun(ctx, runTaskInput{
 		ProjectPath:   input.ProjectPath,
 		TaskID:        input.TaskID,
 		Arguments:     input.Arguments,
@@ -1302,7 +1270,7 @@ func (s *Server) startTask(
 	if run == nil {
 		return mcpErrorFor(output), output, nil
 	}
-	return nil, s.runningReceipt(run, stats, false), nil
+	return nil, s.startedReceipt(run), nil
 }
 
 // validateWriteScope refuses an unusable scope before a run is recorded. path is
@@ -1341,7 +1309,7 @@ func discoveryTimeout(config executor.Config) time.Duration {
 func (s *Server) startTaskRun(
 	ctx context.Context,
 	input runTaskInput,
-) (*executor.Run, *runstats.Stats, runTaskOutput) {
+) (*executor.Run, runReceipt) {
 	meta := runstore.Meta{
 		ProjectPath: input.ProjectPath,
 		TaskID:      input.TaskID,
@@ -1350,28 +1318,18 @@ func (s *Server) startTaskRun(
 	}
 	config, err := s.configureTaskTimeout(&meta, input.TaskTimeoutMS)
 	if err != nil {
-		return nil, nil, s.rejectedReceipt(err)
+		return nil, rejectedReceipt(err)
 	}
 	go s.cleanup()
 	s.repairTerminalMetadata()
-	stats, statsErr := s.stats.For(input.ProjectPath, input.TaskID, input.Arguments)
-	if statsErr != nil {
-		s.config.Logger.Warn(
-			"read task duration statistics failed",
-			"task_id",
-			input.TaskID,
-			"error",
-			statsErr,
-		)
-	}
 	handle, err := s.store.Begin(meta)
 	if err != nil {
-		return nil, stats, s.rejectedReceipt(err)
+		return nil, rejectedReceipt(err)
 	}
 	launchCtx, cancelLaunch := context.WithCancelCause(ctx)
 	defer cancelLaunch(nil)
 	if reserveErr := s.manager.Reserve(handle.Meta.RunID, cancelLaunch); reserveErr != nil {
-		return nil, stats, receiptForHandle(handle, s.reject(handle, reserveErr))
+		return nil, s.reject(handle, reserveErr)
 	}
 	defer s.manager.Release(handle.Meta.RunID)
 	d := discoveryTimeout(config)
@@ -1383,24 +1341,24 @@ func (s *Server) startTaskRun(
 	)
 	if launchCtx.Err() != nil {
 		reason := fmt.Errorf("project discovery: %w", context.Cause(launchCtx))
-		return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
+		return nil, s.cancel(handle, reason)
 	}
 	if err != nil {
-		return nil, stats, receiptForHandle(handle, s.reject(handle, err))
+		return nil, s.reject(handle, err)
 	}
 	candidate, task, err := s.requestedTask(project, input)
 	if err != nil {
-		return nil, stats, receiptForHandle(handle, s.reject(handle, err))
+		return nil, s.reject(handle, err)
 	}
 	runnerName := candidate.Name()
 	handle.Meta.Runner = runnerName
 	handle.Meta.CWD = project.Dir
 	if validationErr := validatePositionalTaskArguments(task, input.Arguments); validationErr != nil {
-		return nil, stats, receiptForHandle(handle, s.reject(handle, validationErr))
+		return nil, s.reject(handle, validationErr)
 	}
 	if validator, supportsValidation := candidate.(runner.TaskInputValidator); supportsValidation {
 		if validationErr := validator.ValidateTaskInput(task, input.Arguments); validationErr != nil {
-			return nil, stats, receiptForHandle(handle, s.reject(handle, validationErr))
+			return nil, s.reject(handle, validationErr)
 		}
 	}
 	provider, providesWriteScope := candidate.(runner.WriteScopeProvider)
@@ -1408,7 +1366,7 @@ func (s *Server) startTaskRun(
 	if providesWriteScope && input.WriteScope != nil {
 		runnerWriteScope, err = provider.TaskWriteScope(task)
 		if err != nil {
-			return nil, stats, receiptForHandle(handle, s.reject(handle, err))
+			return nil, s.reject(handle, err)
 		}
 	}
 	if versionProvider, ok := candidate.(runner.VersionProvider); ok {
@@ -1422,24 +1380,24 @@ func (s *Server) startTaskRun(
 		expired, versionErr := runner.AttachCause(versionCtx, versionErr)
 		if launchCtx.Err() != nil {
 			reason := fmt.Errorf("runner version for task %q: %w", task.ID, context.Cause(launchCtx))
-			return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
+			return nil, s.cancel(handle, reason)
 		}
 		if versionErr == nil {
 			handle.Meta.RunnerVersion = runnerVersion
 		} else if expired {
-			return nil, stats, receiptForHandle(handle, s.reject(handle, versionErr))
+			return nil, s.reject(handle, versionErr)
 		}
 	}
 	if launchCtx.Err() != nil {
 		reason := fmt.Errorf("runner version for task %q: %w", task.ID, context.Cause(launchCtx))
-		return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
+		return nil, s.cancel(handle, reason)
 	}
 	if persistErr := handle.PersistRunning(); persistErr != nil {
-		return nil, stats, receiptForHandle(handle, s.reject(handle, persistErr))
+		return nil, s.reject(handle, persistErr)
 	}
 	if launchCtx.Err() != nil {
 		reason := fmt.Errorf("prepare task %q: %w", task.ID, context.Cause(launchCtx))
-		return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
+		return nil, s.cancel(handle, reason)
 	}
 	buildCtx, cancelBuild := runner.CallContext(
 		launchCtx,
@@ -1461,12 +1419,12 @@ func (s *Server) startTaskRun(
 	_, err = runner.AttachCause(buildCtx, err)
 	if launchCtx.Err() != nil {
 		reason := fmt.Errorf("rediscovery of task %q: %w", task.ID, context.Cause(launchCtx))
-		return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
+		return nil, s.cancel(handle, reason)
 	}
 	if err != nil {
-		return nil, stats, receiptForHandle(handle, s.reject(handle, err))
+		return nil, s.reject(handle, err)
 	}
-	return s.startRun(launchCtx, handle, cmd, config, stats, input.WriteScope, runnerWriteScope)
+	return s.startRun(launchCtx, handle, cmd, config, input.WriteScope, runnerWriteScope)
 }
 
 var parameterAssignmentPrefix = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*=`)
@@ -1526,7 +1484,7 @@ type runShellCommandInput struct {
 	//nolint:lll // Struct tags must remain single string literals to preserve the MCP schema.
 	TaskTimeoutMS *int64 `json:"task_timeout_ms,omitempty" jsonschema:"ms; omitted inherits server, 0 unlimited"`
 	MaxWaitMS     *int64 `json:"max_wait_ms,omitempty" jsonschema:"ms; 0 now, -1 complete"`
-	TailBytes     *int64 `json:"tail_bytes,omitempty" jsonschema:"tail bytes; 0 off"`
+	TailBytes     *int64 `json:"tail_bytes,omitempty" jsonschema:"default 4096 on failure; 0 off"`
 	StdoutFormat  string `json:"stdout_format,omitempty" jsonschema:"json or omitted"`
 }
 
@@ -1534,7 +1492,7 @@ type runShellCommandInput struct {
 // run_shell_command can produce, so the three other run receipts do not ship an
 // unreachable pair of fields in their output schema.
 type runShellCommandOutput struct {
-	runTaskOutput
+	runReceipt
 	StdoutJSON      *any   `json:"stdout_json,omitempty" jsonschema:"parsed stdout; any JSON value"`
 	StdoutJSONError string `json:"stdout_json_error,omitempty"`
 }
@@ -1546,14 +1504,14 @@ func (s *Server) runShellCommand(
 ) (*mcp.CallToolResult, runShellCommandOutput, error) {
 	wait, err := s.syncWaitDuration(input.MaxWaitMS)
 	if err != nil {
-		return toolErrorResult(err), shellCommandOutput(s.rejectedReceipt(err)), nil
+		return toolErrorResult(err), shellCommandOutput(rejectedReceipt(err)), nil
 	}
 	if err = validateTailBytes(input.TailBytes); err != nil {
-		return toolErrorResult(err), shellCommandOutput(s.rejectedReceipt(err)), nil
+		return toolErrorResult(err), shellCommandOutput(rejectedReceipt(err)), nil
 	}
 	if input.StdoutFormat != "" && input.StdoutFormat != "json" {
 		err = fmt.Errorf(`stdout_format must be omitted or "json"`)
-		return toolErrorResult(err), shellCommandOutput(s.rejectedReceipt(err)), nil
+		return toolErrorResult(err), shellCommandOutput(rejectedReceipt(err)), nil
 	}
 	command, argv, workingDirectory, err := s.resolveShellCommand(
 		input.Command,
@@ -1562,24 +1520,24 @@ func (s *Server) runShellCommand(
 		input.Arguments,
 	)
 	if err != nil {
-		return toolErrorResult(err), shellCommandOutput(s.rejectedReceipt(err)), nil
+		return toolErrorResult(err), shellCommandOutput(rejectedReceipt(err)), nil
 	}
 	if err = s.validateWriteScope(workingDirectory, input.WriteScope); err != nil {
-		return toolErrorResult(err), shellCommandOutput(s.rejectedReceipt(err)), nil
+		return toolErrorResult(err), shellCommandOutput(rejectedReceipt(err)), nil
 	}
 	input.Command = command
 	input.Arguments = argv
 	input.WorkingDirectory = workingDirectory
-	run, stats, output := s.startShellRun(ctx, input)
+	run, output := s.startShellRun(ctx, input)
 	if run == nil {
 		return mcpErrorFor(output), shellCommandOutput(output), nil
 	}
-	receipt := s.waitForSyncReceipt(ctx, request, run, stats, wait, input.TailBytes)
-	return nil, s.shellCommandReceipt(receipt, run.Meta(), input.StdoutFormat), nil
+	receipt := s.waitForSyncReceipt(ctx, request, run, wait, input.TailBytes)
+	return nil, s.shellCommandReceipt(receipt, input), nil
 }
 
-func shellCommandOutput(output runTaskOutput) runShellCommandOutput {
-	return runShellCommandOutput{runTaskOutput: output}
+func shellCommandOutput(output runReceipt) runShellCommandOutput {
+	return runShellCommandOutput{runReceipt: output}
 }
 
 // shellCommandReceipt attaches structured stdout only to a run that reached the
@@ -1587,17 +1545,20 @@ func shellCommandOutput(output runTaskOutput) runShellCommandOutput {
 // log before it stopped, so parsing it would return a confident value, or a
 // parse error blaming the command, for output that was never complete.
 func (s *Server) shellCommandReceipt(
-	receipt runTaskOutput,
-	meta runstore.Meta,
-	stdoutFormat string,
+	receipt runReceipt,
+	input runShellCommandInput,
 ) runShellCommandOutput {
 	output := shellCommandOutput(receipt)
-	if stdoutFormat != "json" {
+	if input.StdoutFormat != "json" {
 		return output
 	}
 	switch output.Status {
 	case runstore.StatusOK, runstore.StatusNonzero:
-		s.attachStdoutJSON(&output, meta)
+		s.attachStdoutJSON(&output)
+		if output.StdoutJSON != nil && input.TailBytes == nil {
+			// The parsed value is the whole stdout: its text would only repeat it.
+			output.StdoutTail, output.StdoutBytes, output.StdoutPath = "", 0, ""
+		}
 	case runstore.StatusTimeout, runstore.StatusCancelled, runstore.StatusSpawnError:
 		output.StdoutJSONError = fmt.Sprintf(
 			"run ended with status %q, so stdout is not a completed document and was not parsed; "+
@@ -1605,7 +1566,7 @@ func (s *Server) shellCommandReceipt(
 			output.Status,
 		)
 	case runstore.StatusRunning:
-		// A promoted receipt carries neither structured stdout field.
+		// A running receipt carries neither structured stdout field.
 	}
 	return output
 }
@@ -1629,7 +1590,7 @@ func (s *Server) startShellCommand(
 	ctx context.Context,
 	_ *mcp.CallToolRequest,
 	input startShellCommandInput,
-) (*mcp.CallToolResult, runTaskOutput, error) {
+) (*mcp.CallToolResult, runReceipt, error) {
 	command, argv, workingDirectory, err := s.resolveShellCommand(
 		input.Command,
 		input.BlockID,
@@ -1640,9 +1601,9 @@ func (s *Server) startShellCommand(
 		err = s.validateWriteScope(workingDirectory, input.WriteScope)
 	}
 	if err != nil {
-		return toolErrorResult(err), s.rejectedReceipt(err), nil
+		return toolErrorResult(err), rejectedReceipt(err), nil
 	}
-	run, stats, output := s.startShellRun(ctx, runShellCommandInput{
+	run, output := s.startShellRun(ctx, runShellCommandInput{
 		Command:          command,
 		Arguments:        argv,
 		WorkingDirectory: workingDirectory,
@@ -1652,13 +1613,13 @@ func (s *Server) startShellCommand(
 	if run == nil {
 		return mcpErrorFor(output), output, nil
 	}
-	return nil, s.runningReceipt(run, stats, false), nil
+	return nil, s.startedReceipt(run), nil
 }
 
 func (s *Server) startShellRun(
 	ctx context.Context,
 	input runShellCommandInput,
-) (*executor.Run, *runstats.Stats, runTaskOutput) {
+) (*executor.Run, runReceipt) {
 	workingDirectory := s.canonicalWorkingDirectory(input.WorkingDirectory)
 	args := []string{input.Command}
 	if len(input.Arguments) > 0 {
@@ -1672,36 +1633,32 @@ func (s *Server) startShellRun(
 	}
 	config, err := s.configureTaskTimeout(&meta, input.TaskTimeoutMS)
 	if err != nil {
-		return nil, nil, s.rejectedReceipt(err)
+		return nil, rejectedReceipt(err)
 	}
 	go s.cleanup()
 	s.repairTerminalMetadata()
-	stats, statsErr := s.stats.For(workingDirectory, "shell:command", args)
-	if statsErr != nil {
-		s.config.Logger.Warn("read shell duration statistics failed", "error", statsErr)
-	}
 	handle, err := s.store.Begin(meta)
 	if err != nil {
-		return nil, stats, s.rejectedReceipt(err)
+		return nil, rejectedReceipt(err)
 	}
 	launchCtx, cancelLaunch := context.WithCancelCause(ctx)
 	defer cancelLaunch(nil)
 	if reserveErr := s.manager.Reserve(handle.Meta.RunID, cancelLaunch); reserveErr != nil {
-		return nil, stats, receiptForHandle(handle, s.reject(handle, reserveErr))
+		return nil, s.reject(handle, reserveErr)
 	}
 	defer s.manager.Release(handle.Meta.RunID)
 	dir, err := s.workspace.ResolveDir(workingDirectory)
 	if err != nil {
-		return nil, stats, receiptForHandle(handle, s.reject(handle, err))
+		return nil, s.reject(handle, err)
 	}
 	handle.Meta.Runner = "shell"
 	handle.Meta.CWD = dir
 	if persistErr := handle.PersistRunning(); persistErr != nil {
-		return nil, stats, receiptForHandle(handle, s.reject(handle, persistErr))
+		return nil, s.reject(handle, persistErr)
 	}
 	if launchCtx.Err() != nil {
 		reason := fmt.Errorf("prepare shell command: %w", context.Cause(launchCtx))
-		return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
+		return nil, s.cancel(handle, reason)
 	}
 	var cmd *exec.Cmd
 	if len(input.Arguments) > 0 {
@@ -1711,10 +1668,10 @@ func (s *Server) startShellRun(
 	} else {
 		cmd, err = shellCommand(dir, input.Command)
 		if err != nil {
-			return nil, stats, receiptForHandle(handle, s.reject(handle, err))
+			return nil, s.reject(handle, err)
 		}
 	}
-	return s.startRun(launchCtx, handle, cmd, config, stats, input.WriteScope, nil)
+	return s.startRun(launchCtx, handle, cmd, config, input.WriteScope, nil)
 }
 
 func (s *Server) configureTaskTimeout(
@@ -1750,26 +1707,25 @@ func (s *Server) startRun(
 	handle *runstore.Handle,
 	cmd *exec.Cmd,
 	config executor.Config,
-	stats *runstats.Stats,
 	declaredWriteScope []string,
 	runnerWriteScope []string,
-) (*executor.Run, *runstats.Stats, runTaskOutput) {
+) (*executor.Run, runReceipt) {
 	if ctx.Err() != nil {
 		reason := fmt.Errorf("prepare process: %w", context.Cause(ctx))
-		return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
+		return nil, s.cancel(handle, reason)
 	}
 	if err := s.leaveMainCheckoutVenv(cmd, handle.Meta); err != nil {
-		return nil, stats, receiptForHandle(handle, s.reject(handle, err))
+		return nil, s.reject(handle, err)
 	}
 	if declaredWriteScope != nil {
 		refusal := s.confineRun(ctx, handle, cmd, declaredWriteScope, runnerWriteScope)
 		if refusal != nil {
-			return nil, stats, receiptForHandle(handle, *refusal)
+			return nil, *refusal
 		}
 	}
 	if ctx.Err() != nil {
 		reason := fmt.Errorf("prepare process: %w", context.Cause(ctx))
-		return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
+		return nil, s.cancel(handle, reason)
 	}
 	var run *executor.Run
 	var startErr, manageErr error
@@ -1777,13 +1733,10 @@ func (s *Server) startRun(
 		run, startErr, manageErr = s.startManagedRun(handle, cmd, config)
 	}); err != nil {
 		reason := fmt.Errorf("start process: %w", err)
-		return nil, stats, receiptForHandle(handle, s.cancel(handle, reason))
+		return nil, s.cancel(handle, reason)
 	}
 	if run == nil {
-		return nil, stats, runTaskOutput{
-			runDetails: receiptDetails(handle.WorktreeRoot(), handle.Meta.AIProfile, nil),
-			Error:      newToolError(startErr),
-		}
+		return nil, rejectedReceipt(startErr)
 	}
 	if startErr != nil {
 		if manageErr != nil {
@@ -1792,35 +1745,35 @@ func (s *Server) startRun(
 		s.config.Logger.Error(
 			"start task process failed",
 			"run_id",
-			run.Snapshot().RunID,
+			run.Meta().RunID,
 			"error",
 			startErr,
 		)
-		return nil, stats, receiptForHandle(handle, run.Snapshot())
+		return nil, s.receiptFor(run.Meta(), nil)
 	}
 	if manageErr != nil {
-		return nil, stats, receiptForHandle(handle, run.Snapshot())
+		return nil, s.receiptFor(run.Meta(), nil)
 	}
-	return run, stats, runTaskOutput{}
+	return run, runReceipt{}
 }
 
 // confineRun limits the writes of cmd to the declared paths, the temporary
-// directory, and what its runner needs. A non-nil result is the finished record
-// of a run that must not start.
+// directory, and what its runner needs. A non-nil result is the receipt of a run
+// that must not start.
 func (s *Server) confineRun(
 	ctx context.Context,
 	handle *runstore.Handle,
 	cmd *exec.Cmd,
 	declared []string,
 	runnerPaths []string,
-) *executor.Result {
-	rejected := func(err error) *executor.Result {
-		result := s.reject(handle, err)
-		return &result
+) *runReceipt {
+	rejected := func(err error) *runReceipt {
+		receipt := s.reject(handle, err)
+		return &receipt
 	}
-	cancelled := func() *executor.Result {
-		result := s.cancel(handle, fmt.Errorf("prepare process: %w", context.Cause(ctx)))
-		return &result
+	cancelled := func() *runReceipt {
+		receipt := s.cancel(handle, fmt.Errorf("prepare process: %w", context.Cause(ctx)))
+		return &receipt
 	}
 	root, err := s.workspace.CheckoutRoot(handle.Meta.CWD)
 	if err != nil {
@@ -1914,74 +1867,40 @@ func (s *Server) waitForSyncReceipt(
 	ctx context.Context,
 	request *mcp.CallToolRequest,
 	run *executor.Run,
-	stats *runstats.Stats,
 	wait syncWait,
 	tailBytes *int64,
-) runTaskOutput {
-	stopProgress := s.progressReporter(ctx, request, run, stats)
+) runReceipt {
+	stopProgress := s.progressReporter(ctx, request, run)
 	defer stopProgress()
-	var output runTaskOutput
-	if !wait.untilCompletion && wait.duration == 0 {
-		output = s.runningReceipt(run, stats, true)
-	} else {
-		var timeout <-chan time.Time
-		var timer *time.Timer
-		if !wait.untilCompletion {
-			timer = time.NewTimer(wait.duration)
-			defer timer.Stop()
-			timeout = timer.C
-		}
-		select {
-		case <-run.Done():
-			if err := run.Err(); err != nil {
-				s.config.Logger.Error(
-					"task ledger finalization failed",
-					"run_id",
-					run.Snapshot().RunID,
-					"error",
-					err,
-				)
-			}
-			s.stats.Invalidate()
-			output = s.finishedReceipt(run, stats, tailBytes)
-		case <-ctx.Done():
-			s.config.Logger.Info(
-				"request ended before its run; the run continues",
+	var timeout <-chan time.Time
+	if !wait.untilCompletion {
+		timer := time.NewTimer(wait.duration)
+		defer timer.Stop()
+		timeout = timer.C
+	}
+	select {
+	case <-run.Done():
+		if err := run.Err(); err != nil {
+			s.config.Logger.Error(
+				"task ledger finalization failed",
 				"run_id",
-				run.Snapshot().RunID,
-				"cause",
-				context.Cause(ctx),
+				run.Meta().RunID,
+				"error",
+				err,
 			)
-			output = s.runningReceipt(run, stats, true)
-		case <-timeout:
-			output = s.runningReceipt(run, stats, true)
 		}
+		s.stats.Invalidate()
+	case <-ctx.Done():
+		s.config.Logger.Info(
+			"request ended before its run; the run continues",
+			"run_id",
+			run.Meta().RunID,
+			"cause",
+			context.Cause(ctx),
+		)
+	case <-timeout:
 	}
-	return output
-}
-
-// finishedReceipt keeps the completed synchronous receipt bound to its ledger identity.
-func (s *Server) finishedReceipt(
-	run *executor.Run,
-	stats *runstats.Stats,
-	tailBytes *int64,
-) runTaskOutput {
-	result := run.Snapshot()
-	if tailBytes != nil {
-		s.attachTails(&result, *tailBytes)
-	}
-	meta := run.Meta()
-	details := receiptDetails(s.store.WorktreeRoot(), meta.AIProfile, stats)
-	details.CWD = meta.CWD
-	details.WriteScope = append([]string(nil), meta.WriteScope...)
-	details.StdoutBytes = meta.StdoutBytes
-	details.StderrBytes = meta.StderrBytes
-	details.StdoutTruncated = meta.StdoutTruncated
-	details.StderrTruncated = meta.StderrTruncated
-	return runTaskOutput{
-		Result:     result,
-		runDetails: details,
-	}
+	return s.receiptFor(run.Meta(), tailBytes)
 }
 
 const stdoutJSONLimit int64 = 65536
@@ -1992,16 +1911,17 @@ const stdoutJSONLimit int64 = 65536
 // the caller with different digits.
 const maxExactJSONInteger int64 = 1 << 53
 
-func (s *Server) attachStdoutJSON(output *runShellCommandOutput, meta runstore.Meta) {
-	if meta.StdoutBytes > stdoutJSONLimit {
+func (s *Server) attachStdoutJSON(output *runShellCommandOutput) {
+	// A stream this long never fits a tail, so the receipt names its size.
+	if output.StdoutBytes > stdoutJSONLimit {
 		output.StdoutJSONError = fmt.Sprintf(
 			"stdout is %d bytes, exceeds the %d-byte JSON limit; use get_run_logs to read it",
-			meta.StdoutBytes,
+			output.StdoutBytes,
 			stdoutJSONLimit,
 		)
 		return
 	}
-	stdout, err := s.store.ReadLog(meta.RunID, "stdout", 0, stdoutJSONLimit)
+	stdout, err := s.store.ReadLog(output.RunID, "stdout", 0, stdoutJSONLimit)
 	if err != nil {
 		output.StdoutJSONError = fmt.Sprintf("read stdout for JSON: %v", err)
 		return
@@ -2077,157 +1997,44 @@ func survivesFloat64(token json.Number) bool {
 	return err == nil
 }
 
-func (s *Server) attachTails(result *executor.Result, tailBytes int64) {
-	result.StdoutTail = ""
-	result.StderrTail = ""
-	if tailBytes <= 0 {
-		return
-	}
-	stdout, err := s.store.ReadLogTail(result.RunID, "stdout", tailBytes)
-	if err != nil {
-		s.config.Logger.Warn(
-			"read task log tail failed",
-			"run_id", result.RunID,
-			"stream", "stdout",
-			"error", err,
-		)
-	} else {
-		result.StdoutTail = string(stdout)
-	}
-	stderr, err := s.store.ReadLogTail(result.RunID, "stderr", tailBytes)
-	if err != nil {
-		s.config.Logger.Warn(
-			"read task log tail failed",
-			"run_id", result.RunID,
-			"stream", "stderr",
-			"error", err,
-		)
-	} else {
-		result.StderrTail = string(stderr)
-	}
-}
-
-func receiptForHandle(handle *runstore.Handle, result executor.Result) runTaskOutput {
-	details := receiptDetails(handle.WorktreeRoot(), handle.Meta.AIProfile, nil)
-	details.CWD = handle.Meta.CWD
-	details.WriteScope = append([]string(nil), handle.Meta.WriteScope...)
-	return runTaskOutput{
-		Result:     result,
-		runDetails: details,
-	}
-}
-
-// rejectedReceipt is the receipt of a call refused before a run record exists.
-// It still names the worktree root: the output schema requires it, and the SDK
-// validates the structured output of an error result too, so a receipt without
-// it would replace the rejection message with an output-validation failure.
-func (s *Server) rejectedReceipt(err error) runTaskOutput {
-	return runTaskOutput{
-		runDetails: receiptDetails(s.store.WorktreeRoot(), s.config.AIProfile, nil),
-		Error:      newToolError(err),
-	}
-}
-
-// rejectedStatus is the status-tool counterpart of rejectedReceipt. It carries
-// no ai_profile: a status describes a run, and a refused call has none.
-func (s *Server) rejectedStatus(err error) runStatusOutput {
-	return runStatusOutput{
-		runDetails: &runDetails{WorktreeRoot: s.store.WorktreeRoot()},
-		Error:      newToolError(err),
-	}
-}
-
-func receiptDetails(
-	worktreeRoot string,
-	profile aiprofile.Profile,
-	stats *runstats.Stats,
-) *runDetails {
-	return &runDetails{
-		WorktreeRoot: worktreeRoot,
-		AIProfile:    profile,
-		Stats:        stats,
-	}
-}
-
-func (s *Server) runningReceipt(
-	run *executor.Run,
-	stats *runstats.Stats,
-	promoted bool,
-) runTaskOutput {
-	result := run.Snapshot()
-	details, err := s.detailsFor(result.RunID, stats)
-	if err != nil {
-		s.config.Logger.Warn("read running task status failed", "run_id", result.RunID, "error", err)
-		meta := run.Meta()
-		fallbackDetails := receiptDetails(
-			s.store.WorktreeRoot(),
-			meta.AIProfile,
-			nil,
-		)
-		fallbackDetails.CWD = meta.CWD
-		fallbackDetails.WriteScope = append([]string(nil), meta.WriteScope...)
-		return runTaskOutput{
-			Result:     result,
-			runDetails: fallbackDetails,
-		}
-	}
-	if result.Status == runstore.StatusRunning {
-		details.Promoted = promoted
-		result.Message = "Running in the background. Nothing reports its completion: " +
-			"call wait_run with this run_id before you end your turn."
-		if stdout, tailErr := s.store.ReadLogTail(result.RunID, "stdout", 4096); tailErr == nil {
-			result.StdoutTail = string(stdout)
-		}
-		if stderr, tailErr := s.store.ReadLogTail(result.RunID, "stderr", 4096); tailErr == nil {
-			result.StderrTail = string(stderr)
-		}
-	}
-	return runTaskOutput{Result: result, runDetails: details}
-}
-
 func (s *Server) progressReporter(
 	ctx context.Context,
 	request *mcp.CallToolRequest,
 	run *executor.Run,
-	stats *runstats.Stats,
 ) func() {
 	if request == nil || request.Session == nil || request.Params.GetProgressToken() == nil {
 		return func() {}
 	}
 	token := request.Params.GetProgressToken()
+	total := s.expectedSeconds(run.Meta())
 	report := func() {
-		result := run.Snapshot()
-		details, err := s.detailsFor(result.RunID, stats)
+		meta := run.Meta()
+		logs, err := s.store.LogState(meta.RunID)
 		if err != nil {
-			s.config.Logger.Debug("read task progress state failed", "run_id", result.RunID, "error", err)
+			s.config.Logger.Debug("read task progress state failed", "run_id", meta.RunID, "error", err)
 			return
 		}
-		total := float64(0)
-		if details.Stats != nil &&
-			details.Stats.Exact != nil &&
-			details.Stats.Exact.AvgDurationMS != nil {
-			total = float64(*details.Stats.Exact.AvgDurationMS) / 1000
-		}
+		elapsed := durationFor(meta)
 		if err := request.Session.NotifyProgress(
 			ctx,
 			&mcp.ProgressNotificationParams{
 				ProgressToken: token,
 				Message: fmt.Sprintf(
 					"run_id=%s elapsed=%ds last_output_age_ms=%d stdout_bytes=%d stderr_bytes=%d",
-					result.RunID,
-					result.DurationMS/1000,
-					details.LastOutputAgeMS,
-					details.StdoutBytes,
-					details.StderrBytes,
+					meta.RunID,
+					elapsed/1000,
+					outputAge(meta, logs),
+					logs.StdoutBytes,
+					logs.StderrBytes,
 				),
-				Progress: float64(result.DurationMS) / 1000,
+				Progress: float64(elapsed) / 1000,
 				Total:    total,
 			},
 		); err != nil {
 			s.config.Logger.Debug(
 				"send task progress notification failed",
 				"run_id",
-				result.RunID,
+				meta.RunID,
 				"error",
 				err,
 			)
@@ -2251,20 +2058,46 @@ func (s *Server) progressReporter(
 	return func() { once.Do(func() { close(stop) }) }
 }
 
-func (s *Server) cancel(handle *runstore.Handle, reason error) executor.Result {
-	message := reason.Error()
-	if err := handle.Finish(runstore.StatusCancelled, -1, reason.Error(), false, false); err != nil {
-		message = fmt.Sprintf("%s; finalize cancelled task: %v", message, err)
+// expectedSeconds is the average duration of the same earlier runs, the total a
+// progress notification measures itself against; zero when there is none.
+func (s *Server) expectedSeconds(meta runstore.Meta) float64 {
+	stats, err := s.stats.For(meta.ProjectPath, meta.TaskID, meta.Args)
+	if err != nil {
+		s.config.Logger.Warn(
+			"read task duration statistics failed",
+			"task_id",
+			meta.TaskID,
+			"error",
+			err,
+		)
+		return 0
 	}
-	exitCode := -1
-	return executor.Result{
-		RunID:      handle.Meta.RunID,
-		ExitCode:   &exitCode,
-		DurationMS: handle.Meta.DurationMS,
-		Message:    message,
-		Status:     runstore.StatusCancelled,
-		LogsReady:  true,
+	if stats == nil || stats.Exact == nil || stats.Exact.AvgDurationMS == nil {
+		return 0
 	}
+	return float64(*stats.Exact.AvgDurationMS) / 1000
+}
+
+func (s *Server) cancel(handle *runstore.Handle, reason error) runReceipt {
+	return s.finishUnstarted(handle, runstore.StatusCancelled, reason)
+}
+
+func (s *Server) reject(handle *runstore.Handle, reason error) runReceipt {
+	return s.finishUnstarted(handle, runstore.StatusSpawnError, reason)
+}
+
+// finishUnstarted closes the record of a run whose process never started.
+func (s *Server) finishUnstarted(
+	handle *runstore.Handle,
+	status runstore.Status,
+	reason error,
+) runReceipt {
+	err := handle.Finish(status, -1, reason.Error(), false, false)
+	output := s.receiptFor(handle.Meta, nil)
+	if err != nil {
+		output.Message = fmt.Sprintf("%s; finalize run that did not start: %v", output.Message, err)
+	}
+	return output
 }
 
 func shellCommand(dir, command string) (*exec.Cmd, error) {
@@ -2272,23 +2105,6 @@ func shellCommand(dir, command string) (*exec.Cmd, error) {
 		return nil, fmt.Errorf("command must not be empty")
 	}
 	return platformShellCommand(dir, command), nil
-}
-
-func (s *Server) reject(handle *runstore.Handle, reason error) executor.Result {
-	message := reason.Error()
-	if err := handle.Finish(runstore.StatusSpawnError, -1, message, false, false); err != nil {
-		message = fmt.Sprintf("%s; finalize rejected task: %v", message, err)
-	}
-	exitCode := -1
-	return executor.Result{
-		RunID:      handle.Meta.RunID,
-		OK:         false,
-		ExitCode:   &exitCode,
-		DurationMS: handle.Meta.DurationMS,
-		Message:    message,
-		Status:     runstore.StatusSpawnError,
-		LogsReady:  true,
-	}
 }
 
 // requestedTask finds the task a launch names, with the runner that owns it.
@@ -2351,14 +2167,6 @@ type getRunInput struct {
 	RunID string `json:"run_id"`
 }
 
-// runRecord is everything the ledger holds about one run. The log paths are
-// absolute, so a client can read a whole log with its own tools.
-type runRecord struct {
-	runstore.Meta
-	StdoutPath string `json:"stdout_path"`
-	StderrPath string `json:"stderr_path"`
-}
-
 type getRunOutput struct {
 	Run   *runRecord `json:"run,omitempty"`
 	Error *toolError `json:"error,omitempty"`
@@ -2373,13 +2181,11 @@ func (s *Server) getRun(
 	if err != nil {
 		return toolErrorResult(err), getRunOutput{Error: newToolError(err)}, nil
 	}
-	stdoutPath, stderrPath, err := s.store.LogPaths(meta.RunID)
+	record, err := s.runRecordFor(meta)
 	if err != nil {
 		return toolErrorResult(err), getRunOutput{Error: newToolError(err)}, nil
 	}
-	return nil,
-		getRunOutput{Run: &runRecord{Meta: meta, StdoutPath: stdoutPath, StderrPath: stderrPath}},
-		nil
+	return nil, getRunOutput{Run: record}, nil
 }
 
 //nolint:govet // Field order follows the stable MCP JSON request shape.
@@ -2443,7 +2249,7 @@ func (s *Server) getRunLogs(
 //nolint:govet // Field order follows the MCP request shape.
 type getRunStatusInput struct {
 	RunID     string `json:"run_id"`
-	TailBytes *int64 `json:"tail_bytes,omitempty" jsonschema:"tail bytes; default 4096, 0 off"`
+	TailBytes *int64 `json:"tail_bytes,omitempty" jsonschema:"default 4096 on failure; 0 off"`
 }
 
 //nolint:govet // Field order follows the MCP request shape.
@@ -2451,34 +2257,26 @@ type waitRunInput struct {
 	RunID     string `json:"run_id"`
 	MaxWaitMS *int64 `json:"max_wait_ms,omitempty" jsonschema:"ms; default 30000, max 600000"`
 	TimeoutMS *int64 `json:"timeout_ms,omitempty" jsonschema:"deprecated alias for max_wait_ms"`
-	TailBytes *int64 `json:"tail_bytes,omitempty" jsonschema:"tail bytes; default 4096, 0 off"`
+	TailBytes *int64 `json:"tail_bytes,omitempty" jsonschema:"default 4096 on failure; 0 off"`
 }
 
 //nolint:govet // Field order follows the MCP request shape.
 type stopRunInput struct {
 	RunID     string `json:"run_id"`
-	TailBytes *int64 `json:"tail_bytes,omitempty" jsonschema:"tail bytes; default 4096, 0 off"`
-}
-
-//nolint:govet // Embedded result precedes the status details by contract.
-type runStatusOutput struct {
-	executor.Result
-	*runDetails
-	Error *toolError `json:"error,omitempty"`
+	TailBytes *int64 `json:"tail_bytes,omitempty" jsonschema:"default 4096 on failure; 0 off"`
 }
 
 func (s *Server) getRunStatus(
 	_ context.Context,
 	_ *mcp.CallToolRequest,
 	input getRunStatusInput,
-) (*mcp.CallToolResult, runStatusOutput, error) {
-	tailBytes, err := statusTailBytes(input.TailBytes)
-	if err != nil {
-		return toolErrorResult(err), s.rejectedStatus(err), nil
+) (*mcp.CallToolResult, runReceipt, error) {
+	if err := validateTailBytes(input.TailBytes); err != nil {
+		return toolErrorResult(err), rejectedReceipt(err), nil
 	}
-	output, err := s.statusOutput(input.RunID, tailBytes, nil)
+	output, err := s.receiptByID(input.RunID, input.TailBytes)
 	if err != nil {
-		return toolErrorResult(err), s.rejectedStatus(err), nil
+		return toolErrorResult(err), rejectedReceipt(err), nil
 	}
 	return nil, output, nil
 }
@@ -2487,67 +2285,64 @@ func (s *Server) waitRun(
 	ctx context.Context,
 	_ *mcp.CallToolRequest,
 	input waitRunInput,
-) (*mcp.CallToolResult, runStatusOutput, error) {
-	tailBytes, err := statusTailBytes(input.TailBytes)
-	if err != nil {
-		return toolErrorResult(err), s.rejectedStatus(err), nil
+) (*mcp.CallToolResult, runReceipt, error) {
+	if err := validateTailBytes(input.TailBytes); err != nil {
+		return toolErrorResult(err), rejectedReceipt(err), nil
 	}
 	wait, err := waitRunDuration(input)
 	if err != nil {
-		return toolErrorResult(err), s.rejectedStatus(err), nil
+		return toolErrorResult(err), rejectedReceipt(err), nil
 	}
+	waitCtx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
 	if run, live := s.manager.Get(input.RunID); live {
-		waitCtx, cancel := context.WithTimeout(ctx, wait)
-		defer cancel()
 		run.Wait(waitCtx)
 		s.stats.Invalidate()
-		output, statusErr := s.statusOutput(input.RunID, tailBytes, nil)
-		if statusErr != nil {
-			return toolErrorResult(statusErr), s.rejectedStatus(statusErr), nil
-		}
-		return nil, output, nil
+	} else if waitErr := s.waitForeignRun(waitCtx, input.RunID); waitErr != nil {
+		return toolErrorResult(waitErr), rejectedReceipt(waitErr), nil
 	}
-	deadline := time.NewTimer(wait)
-	defer deadline.Stop()
+	output, err := s.receiptByID(input.RunID, input.TailBytes)
+	if err != nil {
+		return toolErrorResult(err), rejectedReceipt(err), nil
+	}
+	return nil, output, nil
+}
+
+// waitForeignRun returns when a run this server does not own has finished or ctx
+// has ended: its ledger entry is all there is to watch.
+func (s *Server) waitForeignRun(ctx context.Context, runID string) error {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		output, statusErr := s.statusOutput(input.RunID, tailBytes, nil)
-		if statusErr != nil {
-			return toolErrorResult(statusErr), s.rejectedStatus(statusErr), nil
+		meta, _, err := s.metaFor(runID)
+		if err != nil {
+			return fmt.Errorf("read run metadata: %w", err)
 		}
-		if output.Completed != nil && *output.Completed {
-			return nil, output, nil
+		if meta.Status != runstore.StatusRunning {
+			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return nil, output, nil
-		case <-deadline.C:
-			return nil, output, nil
+			return nil
 		case <-ticker.C:
 		}
 	}
 }
 
-//nolint:gocyclo // Launch resolution and live/foreign ownership need distinct stop paths.
 func (s *Server) stopRun(
 	ctx context.Context,
 	_ *mcp.CallToolRequest,
 	input stopRunInput,
-) (*mcp.CallToolResult, runStatusOutput, error) {
-	tailBytes, err := statusTailBytes(input.TailBytes)
-	if err != nil {
-		return toolErrorResult(err), s.rejectedStatus(err), nil
+) (*mcp.CallToolResult, runReceipt, error) {
+	if err := validateTailBytes(input.TailBytes); err != nil {
+		return toolErrorResult(err), rejectedReceipt(err), nil
 	}
 	meta, _, err := s.metaFor(input.RunID)
 	if err != nil {
-		return toolErrorResult(err), s.rejectedStatus(err), nil
+		return toolErrorResult(err), rejectedReceipt(err), nil
 	}
 	if meta.Status != runstore.StatusRunning {
-		output, statusErr := s.statusOutput(input.RunID, tailBytes, nil)
-		if statusErr != nil {
-			return toolErrorResult(statusErr), s.rejectedStatus(statusErr), nil
-		}
+		output := s.receiptFor(meta, input.TailBytes)
 		output.AlreadyFinished = true
 		return nil, output, nil
 	}
@@ -2556,7 +2351,7 @@ func (s *Server) stopRun(
 		fmt.Errorf("launch stopped by stop_run"),
 	)
 	if err != nil {
-		return toolErrorResult(err), s.rejectedStatus(err), nil
+		return toolErrorResult(err), rejectedReceipt(err), nil
 	}
 	if launching {
 		budget := shutdownBudget(s.config.Grace)
@@ -2565,33 +2360,33 @@ func (s *Server) stopRun(
 		select {
 		case <-resolved:
 		case <-ctx.Done():
-			return toolErrorResult(context.Cause(ctx)), s.rejectedStatus(context.Cause(ctx)), nil
+			return toolErrorResult(context.Cause(ctx)), rejectedReceipt(context.Cause(ctx)), nil
 		case <-timer.C:
 			err := fmt.Errorf(
 				"launch of run %q did not stop within %s after stop_run cancelled it",
 				input.RunID,
 				budget,
 			)
-			return toolErrorResult(err), s.rejectedStatus(err), nil
+			return toolErrorResult(err), rejectedReceipt(err), nil
 		}
 	}
 	run, live := s.manager.Get(input.RunID)
 	if !live {
 		if launching {
 			s.stats.Invalidate()
-			output, statusErr := s.statusOutput(input.RunID, tailBytes, nil)
-			if statusErr != nil {
-				return toolErrorResult(statusErr), s.rejectedStatus(statusErr), nil
+			output, receiptErr := s.receiptByID(input.RunID, input.TailBytes)
+			if receiptErr != nil {
+				return toolErrorResult(receiptErr), rejectedReceipt(receiptErr), nil
 			}
 			return nil, output, nil
 		}
 		// Either the run belongs to another server process, or it finished
 		// between the two reads above. Re-read before blaming the owner.
-		output, statusErr := s.statusOutput(input.RunID, tailBytes, nil)
-		if statusErr != nil {
-			return toolErrorResult(statusErr), s.rejectedStatus(statusErr), nil
+		output, receiptErr := s.receiptByID(input.RunID, input.TailBytes)
+		if receiptErr != nil {
+			return toolErrorResult(receiptErr), rejectedReceipt(receiptErr), nil
 		}
-		if output.Completed != nil && *output.Completed {
+		if output.Status != runstore.StatusRunning {
 			output.AlreadyFinished = true
 			return nil, output, nil
 		}
@@ -2600,17 +2395,13 @@ func (s *Server) stopRun(
 			input.RunID,
 			meta.OwnerPID,
 		)
-		return toolErrorResult(err), s.rejectedStatus(err), nil
+		return toolErrorResult(err), rejectedReceipt(err), nil
 	}
 	if stopErr := run.Stop(); stopErr != nil {
 		s.config.Logger.Error("stop task run failed", "run_id", input.RunID, "error", stopErr)
 	}
 	s.stats.Invalidate()
-	output, statusErr := s.statusOutput(input.RunID, tailBytes, nil)
-	if statusErr != nil {
-		return toolErrorResult(statusErr), s.rejectedStatus(statusErr), nil
-	}
-	return nil, output, nil
+	return nil, s.receiptFor(run.Meta(), input.TailBytes), nil
 }
 
 //nolint:govet // Field order follows the MCP request shape.
@@ -2626,7 +2417,6 @@ type listRunsInput struct {
 //nolint:govet // Field order follows the stable MCP JSON response shape.
 type runListEntry struct {
 	RunID           string          `json:"run_id"`
-	WorktreeRoot    string          `json:"worktree_root"`
 	Status          runstore.Status `json:"status"`
 	ProjectPath     string          `json:"project_path,omitempty"`
 	TaskID          string          `json:"task_id,omitempty"`
@@ -2709,22 +2499,17 @@ func (s *Server) listRuns(
 			continue
 		}
 		entry := runListEntry{
-			RunID:        meta.RunID,
-			WorktreeRoot: meta.WorktreeRoot,
-			Status:       meta.Status,
-			ProjectPath:  meta.ProjectPath,
-			TaskID:       meta.TaskID,
-			Args:         meta.Args,
-			StartedAt:    meta.StartedAt,
-			DurationMS:   durationFor(meta),
+			RunID:       meta.RunID,
+			Status:      meta.Status,
+			ProjectPath: meta.ProjectPath,
+			TaskID:      meta.TaskID,
+			Args:        clipArgs(meta.Args),
+			StartedAt:   meta.StartedAt,
+			DurationMS:  durationFor(meta),
 		}
 		if meta.Status == runstore.StatusRunning {
 			if logState, stateErr := s.store.LogState(meta.RunID); stateErr == nil {
-				last := logState.LastOutputAt
-				if last.IsZero() {
-					last = meta.StartedAt
-				}
-				age := maxDuration(time.Since(last), 0).Milliseconds()
+				age := outputAge(meta, logState)
 				entry.LastOutputAgeMS = &age
 			}
 		}
@@ -2749,35 +2534,6 @@ func (s *Server) listRuns(
 		output.NextCursor = page.Runs[len(page.Runs)-1].Meta.RunID
 	}
 	return nil, output, nil
-}
-
-func (s *Server) statusOutput(
-	runID string,
-	tailBytes int64,
-	predicted *runstats.Stats,
-) (runStatusOutput, error) {
-	meta, run, err := s.metaFor(runID)
-	if err != nil {
-		return runStatusOutput{}, fmt.Errorf("read run metadata: %w", err)
-	}
-	result := resultForMeta(meta)
-	if run != nil {
-		result = run.Snapshot()
-	}
-	s.attachTails(&result, tailBytes)
-	details, err := s.runDetails(meta, predicted)
-	if err != nil {
-		return runStatusOutput{}, err
-	}
-	return runStatusOutput{Result: result, runDetails: details}, nil
-}
-
-func (s *Server) detailsFor(runID string, predicted *runstats.Stats) (*runDetails, error) {
-	meta, _, err := s.metaFor(runID)
-	if err != nil {
-		return nil, fmt.Errorf("read run metadata: %w", err)
-	}
-	return s.runDetails(meta, predicted)
 }
 
 // metaFor prefers the local authoritative snapshot while a run is live or its
@@ -2819,102 +2575,6 @@ func (s *Server) repairTerminalMetadata() {
 	}
 }
 
-// runDetails derives the status view from one already-read metadata snapshot, so
-// the receipt and its details can never describe two different ledger states.
-func (s *Server) runDetails(meta runstore.Meta, predicted *runstats.Stats) (*runDetails, error) {
-	runID := meta.RunID
-	logState, err := s.store.LogState(runID)
-	if err != nil {
-		return nil, fmt.Errorf("read run log state: %w", err)
-	}
-	lastOutput := logState.LastOutputAt
-	if lastOutput.IsZero() {
-		lastOutput = meta.StartedAt
-	}
-	age := maxDuration(time.Since(lastOutput), 0).Milliseconds()
-	// Ownership is a property of the ledger entry, not of the live run map: a
-	// finished run this server started still reports true while its process
-	// identity remains the same.
-	owned := meta.OwnerPID == os.Getpid() &&
-		runstore.ProcessMatches(meta.OwnerPID, meta.OwnerIdentity)
-	completed := meta.Status != runstore.StatusRunning
-	processAlive := !completed && runstore.ProcessMatches(meta.PID, meta.ProcessIdentity)
-	startedAt := meta.StartedAt
-	details := &runDetails{
-		Completed:       new(completed),
-		WorktreeRoot:    meta.WorktreeRoot,
-		ProjectPath:     meta.ProjectPath,
-		Runner:          meta.Runner,
-		TaskID:          meta.TaskID,
-		Args:            meta.Args,
-		CWD:             meta.CWD,
-		WriteScope:      append([]string(nil), meta.WriteScope...),
-		AIProfile:       meta.AIProfile,
-		PID:             meta.PID,
-		OwnerPID:        meta.OwnerPID,
-		ProcessAlive:    new(processAlive),
-		ProcessStopped:  processAlive && runstore.ProcessStopped(meta.PID),
-		OwnedByThis:     new(owned),
-		StartedAt:       &startedAt,
-		LastOutputAt:    &lastOutput,
-		LastOutputAgeMS: age,
-		NoOutputYet:     new(logState.NoOutputYet),
-		StdoutBytes:     logState.StdoutBytes,
-		StderrBytes:     logState.StderrBytes,
-		StdoutTruncated: meta.StdoutTruncated,
-		StderrTruncated: meta.StderrTruncated,
-		Stats:           predicted,
-	}
-	if meta.TaskTimeoutMS != nil {
-		timeout := *meta.TaskTimeoutMS
-		details.TaskTimeoutMS = &timeout
-		details.TaskTimeoutDefault = meta.TaskTimeoutDefault
-		details.TimeoutMS = timeout
-	}
-	if !meta.EndedAt.IsZero() {
-		ended := meta.EndedAt
-		details.EndedAt = &ended
-	}
-	if !completed && meta.TaskTimeoutMS != nil {
-		remaining := maxDuration(
-			time.Duration(*meta.TaskTimeoutMS)*time.Millisecond-time.Since(meta.StartedAt),
-			0,
-		).Milliseconds()
-		details.TimeToTaskTimeoutMS = &remaining
-		details.TimeToTimeoutMS = &remaining
-	}
-	if details.Stats == nil {
-		s.repairTerminalMetadata()
-		if stats, statsErr := s.stats.For(meta.ProjectPath, meta.TaskID, meta.Args); statsErr == nil {
-			details.Stats = stats
-		} else {
-			s.config.Logger.Warn(
-				"read task duration statistics failed",
-				"task_id",
-				meta.TaskID,
-				"error",
-				statsErr,
-			)
-		}
-	}
-	return details, nil
-}
-
-func resultForMeta(meta runstore.Meta) executor.Result {
-	result := executor.Result{
-		RunID:      meta.RunID,
-		OK:         meta.Status == runstore.StatusOK,
-		DurationMS: durationFor(meta),
-		Message:    executor.StatusMessage(meta),
-		Status:     meta.Status,
-		LogsReady:  true,
-	}
-	if meta.Status != runstore.StatusRunning {
-		result.ExitCode = &meta.ExitCode
-	}
-	return result
-}
-
 func durationFor(meta runstore.Meta) int64 {
 	if meta.Status == runstore.StatusRunning {
 		return maxDuration(time.Since(meta.StartedAt), 0).Milliseconds()
@@ -2930,16 +2590,6 @@ func validateTailBytes(value *int64) error {
 		return fmt.Errorf("tail_bytes must be between 0 and 65536")
 	}
 	return nil
-}
-
-func statusTailBytes(value *int64) (int64, error) {
-	if value == nil {
-		return 4096, nil
-	}
-	if err := validateTailBytes(value); err != nil {
-		return 0, err
-	}
-	return *value, nil
 }
 
 func waitDuration(value *int64) (time.Duration, error) {
@@ -3026,7 +2676,7 @@ type toolError struct {
 
 func newToolError(err error) *toolError { return &toolError{Message: err.Error()} }
 
-func mcpErrorFor(output runTaskOutput) *mcp.CallToolResult {
+func mcpErrorFor(output runReceipt) *mcp.CallToolResult {
 	if output.Error == nil {
 		return nil
 	}

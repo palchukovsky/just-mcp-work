@@ -122,7 +122,7 @@ func (m *Manager) Start(run *executor.Run) error {
 	if run == nil {
 		return fmt.Errorf("run is required")
 	}
-	runID := run.Snapshot().RunID
+	runID := run.Meta().RunID
 	if runID == "" {
 		return fmt.Errorf("run ID is required")
 	}

@@ -36,7 +36,7 @@ func TestStartObservesAndStopsWithoutARequestContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	snapshot := run.Snapshot()
+	snapshot := run.Meta()
 	if snapshot.RunID == "" || snapshot.Status != runstore.StatusRunning {
 		t.Fatalf("running snapshot = %#v", snapshot)
 	}
@@ -56,11 +56,11 @@ func TestStartObservesAndStopsWithoutARequestContext(t *testing.T) {
 	if stopErr := run.StopWithReason("stopped by test"); stopErr != nil {
 		t.Fatal(stopErr)
 	}
-	final := run.Snapshot()
+	final := run.Meta()
 	if final.Status != runstore.StatusCancelled || final.RunID != snapshot.RunID {
 		t.Fatalf("final snapshot = %#v, want cancelled", final)
 	}
-	firstStopError := run.Meta().Error
+	firstStopError := final.Error
 	if stopErr := run.StopWithReason("second stop"); stopErr != nil {
 		t.Fatalf("repeated stop = %v, want nil", stopErr)
 	}
@@ -78,7 +78,7 @@ func TestStartObservesAndStopsWithoutARequestContext(t *testing.T) {
 	}
 }
 
-func TestSnapshotPreservesStopReason(t *testing.T) {
+func TestMetaPreservesStopReason(t *testing.T) {
 	root := t.TempDir()
 	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
@@ -100,16 +100,13 @@ func TestSnapshotPreservesStopReason(t *testing.T) {
 	if stopErr := run.StopWithReason(reason); stopErr != nil {
 		t.Fatal(stopErr)
 	}
-	result := run.Snapshot()
-	if result.Status != runstore.StatusCancelled || result.Message != reason {
-		t.Fatalf("snapshot = %s / %q, want cancelled / %q", result.Status, result.Message, reason)
-	}
-	if result.Message != StatusMessage(run.Meta()) {
-		t.Fatalf("snapshot message = %q, want recorded status message", result.Message)
+	result := run.Meta()
+	if result.Status != runstore.StatusCancelled || result.Error != reason {
+		t.Fatalf("run = %s / %q, want cancelled / %q", result.Status, result.Error, reason)
 	}
 }
 
-func TestSnapshotPreservesNonzeroReason(t *testing.T) {
+func TestMetaPreservesNonzeroReason(t *testing.T) {
 	root := t.TempDir()
 	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
@@ -125,25 +122,21 @@ func TestSnapshotPreservesNonzeroReason(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	run.Wait(ctx)
-	result := run.Snapshot()
-	const message = "Task exited with a non-zero status: exit status 7"
-	if result.Status != runstore.StatusNonzero || result.Message != message {
-		t.Fatalf("snapshot = %s / %q, want nonzero / %q", result.Status, result.Message, message)
-	}
-	if result.Message != StatusMessage(run.Meta()) {
-		t.Fatalf("snapshot message = %q, want recorded status message", result.Message)
+	result := run.Wait(ctx)
+	const reason = "exit status 7"
+	if result.Status != runstore.StatusNonzero || result.Error != reason {
+		t.Fatalf("run = %s / %q, want nonzero / %q", result.Status, result.Error, reason)
 	}
 }
 
 func TestNeedsMetadataRepairIgnoresOperationalErrors(t *testing.T) {
 	operational := &Run{handle: &runstore.Handle{}, done: make(chan struct{})}
-	operational.complete(Result{}, errors.New("attach process"))
+	operational.complete(errors.New("attach process"))
 	if operational.NeedsMetadataRepair() {
 		t.Fatal("an operational setup error must not require metadata repair")
 	}
 	failedWrite := &Run{handle: &runstore.Handle{}, done: make(chan struct{})}
-	failedWrite.complete(Result{}, runstore.ErrFinalMetadataPersistence)
+	failedWrite.complete(runstore.ErrFinalMetadataPersistence)
 	if !failedWrite.NeedsMetadataRepair() {
 		t.Fatal("a final metadata persistence error must require repair")
 	}
@@ -183,7 +176,7 @@ func TestStartKeepsProcessAfterMetadataPublishFailure(t *testing.T) {
 		t.Fatalf("Start = %v, want a started run despite the metadata failure", err)
 	}
 	result := run.Wait(context.Background())
-	if result.Status != runstore.StatusOK || !result.OK {
+	if result.Status != runstore.StatusOK {
 		t.Fatalf("result = %#v, want a completed run", result)
 	}
 	if !run.NeedsMetadataRepair() {
@@ -275,11 +268,11 @@ func TestTimeoutDiagnosticNamesTheLimitAndWhoSetIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			result := run.Wait(context.Background())
-			if result.Status != runstore.StatusTimeout || result.Message != tc.want {
-				t.Fatalf("timeout result = %#v, want message %q", result, tc.want)
+			if result.Status != runstore.StatusTimeout || result.Error != tc.want {
+				t.Fatalf("timeout result = %#v, want error %q", result, tc.want)
 			}
 			meta, err := store.Get(result.RunID)
-			if err != nil || meta.Error != result.Message {
+			if err != nil || meta.Error != result.Error {
 				t.Fatalf("timeout metadata = %#v, %v", meta, err)
 			}
 		})

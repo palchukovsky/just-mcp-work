@@ -115,15 +115,14 @@ func TestAIProfileDoesNotChangeTaskSurfaceOrAuthorization(t *testing.T) {
 				nil,
 				runTaskInput{ProjectPath: ".", TaskID: "go:fmt"},
 			)
-			if err != nil || rejected.OK || rejected.Status != runstore.StatusSpawnError ||
-				rejected.ExitCode == nil || *rejected.ExitCode != -1 || rejected.RunID == "" ||
-				!rejected.LogsReady {
+			if err != nil || rejected.Status != runstore.StatusSpawnError ||
+				rejected.ExitCode == nil || *rejected.ExitCode != -1 || rejected.RunID == "" {
 				t.Fatalf("withheld go:fmt receipt = %#v, %v", rejected, err)
 			}
-			if rejected.AIProfile != profile {
+			if recorded := runRecordForTest(t, server, rejected.RunID); recorded.AIProfile != profile {
 				t.Fatalf(
 					"withheld go:fmt profile = %#v, want %#v",
-					rejected.AIProfile,
+					recorded.AIProfile,
 					profile,
 				)
 			}
@@ -139,16 +138,17 @@ func TestAIProfileDoesNotChangeTaskSurfaceOrAuthorization(t *testing.T) {
 					TailBytes: &tailBytes,
 				},
 			)
-			if err != nil || result != nil || !shellReceipt.OK ||
+			if err != nil || result != nil ||
 				shellReceipt.Status != runstore.StatusOK || shellReceipt.ExitCode == nil ||
 				*shellReceipt.ExitCode != 0 ||
-				!shellReceipt.LogsReady || !strings.Contains(shellReceipt.StdoutTail, "shell-output") {
+				!strings.Contains(shellReceipt.StdoutTail, "shell-output") {
 				t.Fatalf("client-permitted shell receipt = %#v, %#v, %v", result, shellReceipt, err)
 			}
-			if shellReceipt.AIProfile != profile {
+			recorded := runRecordForTest(t, server, shellReceipt.RunID)
+			if recorded.AIProfile != profile {
 				t.Fatalf(
 					"client-permitted shell profile = %#v, want %#v",
-					shellReceipt.AIProfile,
+					recorded.AIProfile,
 					profile,
 				)
 			}
@@ -247,9 +247,6 @@ func assertUnsafeGoTestArgumentsRejected(
 	)
 	if err != nil || rejected.Status != runstore.StatusSpawnError || rejected.RunID == "" {
 		t.Fatalf("rejected safe Go task = %#v, %v", rejected, err)
-	}
-	if rejected.OK {
-		t.Fatalf("rejected safe Go task reported success: %#v", rejected)
 	}
 	meta, err := store.Get(rejected.RunID)
 	if err != nil {

@@ -45,7 +45,11 @@ func TestDockerPermissionModesAtMCPBoundary(t *testing.T) {
 			}
 			server, store := newPermissionBoundaryServer(t, root, registry, aiprofile.Profile{})
 			ctx := context.Background()
-			_, listed, err := server.listTasks(ctx, nil, listTasksInput{ProjectPath: "."})
+			_, listed, err := server.listTasks(
+				ctx,
+				nil,
+				listTasksInput{ProjectPath: ".", Detail: taskDetailFull},
+			)
 			if mode == runner.ModeDisabled {
 				assertDockerPermissionListRejected(t, listed, err)
 				wait := int64(-1)
@@ -125,7 +129,7 @@ func assertDockerPermissionRejected(
 	t.Helper()
 	before := dockerPermissionCalls(t, record)
 	_, rejected, err := server.runTask(context.Background(), nil, input)
-	if err != nil || rejected.OK || rejected.Status != runstore.StatusSpawnError ||
+	if err != nil || rejected.Status != runstore.StatusSpawnError ||
 		rejected.RunID == "" || !strings.Contains(rejected.Message, message) {
 		t.Fatalf("%s rejection = %#v, %v, want %q", input.TaskID, rejected, err, message)
 	}
@@ -152,7 +156,7 @@ func assertDockerPermissionRun(
 	t.Helper()
 	before := len(dockerPermissionCalls(t, record))
 	_, result, err := server.runTask(context.Background(), nil, input)
-	if err != nil || !result.OK || result.ExitCode == nil || *result.ExitCode != 0 {
+	if err != nil || result.Status != runstore.StatusOK {
 		t.Fatalf("%s run = %#v, %v", input.TaskID, result, err)
 	}
 	calls := dockerPermissionCalls(t, record)
