@@ -77,7 +77,9 @@ type Registry struct {
 	title         string
 	root          string
 	canonicalRoot string
-	worktreeRoot  string
+	// worktreeRoot is the checkout identity of a served root. It is empty in the
+	// registry of the whole workspace.
+	worktreeRoot string
 	// skip is the directory a scan leaves to the registry this one is the whole
 	// of, or an empty string.
 	skip     string
@@ -107,6 +109,24 @@ type exclusion struct {
 // .git, .just-mcp-work, and every directory an exclusion matches. It refuses
 // an exclusion whose base does not contain root.
 func NewRegistry(root string, runners *runner.Registry, excludes []Exclusion) (*Registry, error) {
+	registry, err := newRegistry(root, runners, excludes)
+	if err != nil {
+		return nil, err
+	}
+	worktreeRoot, linked, err := ActiveWorktreeRoot(registry.root)
+	if err != nil {
+		return nil, fmt.Errorf("resolve active worktree: %w", err)
+	}
+	if !linked {
+		worktreeRoot = registry.canonicalRoot
+	}
+	registry.worktreeRoot = worktreeRoot
+	return registry, nil
+}
+
+// newRegistry creates a registry without a checkout identity: only the served
+// root has one, and only its .git entry has to be sound.
+func newRegistry(root string, runners *runner.Registry, excludes []Exclusion) (*Registry, error) {
 	if runners == nil {
 		return nil, fmt.Errorf("runner registry must not be nil")
 	}
@@ -115,16 +135,9 @@ func NewRegistry(root string, runners *runner.Registry, excludes []Exclusion) (*
 		return nil, fmt.Errorf("resolve workspace root: %w", err)
 	}
 	absRoot = filepath.Clean(absRoot)
-	worktreeRoot, linked, err := ActiveWorktreeRoot(absRoot)
-	if err != nil {
-		return nil, fmt.Errorf("resolve active worktree: %w", err)
-	}
 	canonicalRoot, err := canonicalPathWithMissing(absRoot)
 	if err != nil {
 		return nil, fmt.Errorf("resolve canonical workspace root: %w", err)
-	}
-	if !linked {
-		worktreeRoot = canonicalRoot
 	}
 	resolved, err := resolveExclusions(absRoot, canonicalRoot, excludes)
 	if err != nil {
@@ -139,7 +152,6 @@ func NewRegistry(root string, runners *runner.Registry, excludes []Exclusion) (*
 		title:         "the server root",
 		root:          absRoot,
 		canonicalRoot: canonicalRoot,
-		worktreeRoot:  worktreeRoot,
 		runners:       runners,
 		excludes:      resolved,
 	}, nil

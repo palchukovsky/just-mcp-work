@@ -6,6 +6,7 @@ package workspace
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -54,7 +55,9 @@ func newTwoRepositories(t *testing.T, excludes ...Exclusion) twoRepositories {
 	if fixture.placed, err = NewRegistry(fixture.worktree, mustRunnerRegistry(t), nil); err != nil {
 		t.Fatal(err)
 	}
-	fixture.placed.PlaceIn(fixture.whole)
+	if err = fixture.placed.PlaceIn(root, excludes); err != nil {
+		t.Fatal(err)
+	}
 	return fixture
 }
 
@@ -195,11 +198,9 @@ func TestPlacedRegistryKeepsWorktreesBesideItsRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	whole, err := NewRegistry(root, mustRunnerRegistry(t), nil)
-	if err != nil {
+	if err = registry.PlaceIn(root, nil); err != nil {
 		t.Fatal(err)
 	}
-	registry.PlaceIn(whole)
 	if got, want := discoveredPaths(t, registry, root), []string{beside}; !reflect.DeepEqual(
 		got,
 		want,
@@ -215,17 +216,70 @@ func TestPlacedRegistryKeepsWorktreesBesideItsRoot(t *testing.T) {
 	}
 }
 
+// TestPlacedRegistryNamesOneCheckoutOnBothSidesOfItsRoot serves a subdirectory of
+// the repository that holds the policy.
+func TestPlacedRegistryNamesOneCheckoutOnBothSidesOfItsRoot(t *testing.T) {
+	repository := canonicalTempDir(t)
+	served, other := filepath.Join(repository, "cmd"), filepath.Join(repository, "other")
+	for _, dir := range []string{filepath.Join(repository, ".git"), served, other} {
+		if err := os.Mkdir(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	registry, err := NewRegistry(served, mustRunnerRegistry(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.PlaceIn(repository, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{repository, served, other} {
+		if got, err := registry.CheckoutRoot(dir); err != nil || got != repository {
+			t.Errorf("CheckoutRoot(%q) = %q, %v, want %q", dir, got, err, repository)
+		}
+	}
+	if got := registry.WorktreeRoot(); got != served {
+		t.Errorf("WorktreeRoot = %q, want the served root %q", got, served)
+	}
+}
+
+// TestPlaceInAcceptsAWorkspaceWithAnUnsoundGitEntry needs the workspace directory
+// only as a place to scan and as the base of a write scope.
+func TestPlaceInAcceptsAWorkspaceWithAnUnsoundGitEntry(t *testing.T) {
+	root := canonicalTempDir(t)
+	served, plain := filepath.Join(root, "repo"), filepath.Join(root, "plain")
+	for _, dir := range []string{served, filepath.Join(served, ".git"), plain} {
+		if err := os.Mkdir(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, filepath.Join(root, ".git"), "damaged\n")
+	if _, err := NewRegistry(root, mustRunnerRegistry(t), nil); err == nil {
+		t.Fatal("a served root with a damaged .git was accepted")
+	}
+	registry, err := NewRegistry(served, mustRunnerRegistry(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.PlaceIn(root, nil); err != nil {
+		t.Fatalf("the .git of the workspace directory stopped its registry: %v", err)
+	}
+	for dir, want := range map[string]string{served: served, plain: root} {
+		if got, err := registry.CheckoutRoot(dir); err != nil || got != want {
+			t.Errorf("CheckoutRoot(%q) = %q, %v, want %q", dir, got, err, want)
+		}
+	}
+}
+
 func TestPlaceInTheSameDirectoryLeavesNothingBeyondIt(t *testing.T) {
 	root := canonicalTempDir(t)
 	registry, err := NewRegistry(root, mustRunnerRegistry(t), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	whole, err := NewRegistry(root, mustRunnerRegistry(t), nil)
-	if err != nil {
+	if err := registry.PlaceIn(root, nil); err != nil {
 		t.Fatal(err)
 	}
-	registry.PlaceIn(whole)
 	if got := registry.RestRoot(); got != "" {
 		t.Errorf("RestRoot = %q, want none", got)
 	}

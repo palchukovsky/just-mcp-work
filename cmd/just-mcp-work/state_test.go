@@ -6,6 +6,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -139,6 +140,53 @@ func TestServeFromAWorktreeListsTheWholeWorkspace(t *testing.T) {
 	pinned := listedProjects(t, linked, linked, ".")
 	if pinned.Root != linked || pinned.RestOfWorkspace != "" {
 		t.Errorf("a server with --root = %+v, want nothing beyond %s", pinned, linked)
+	}
+}
+
+// TestServeIgnoresTheGitEntryBesideThePolicy starts a session in a sound
+// repository below a policy directory whose own .git no worktree check accepts.
+func TestServeIgnoresTheGitEntryBesideThePolicy(t *testing.T) {
+	for _, testCase := range []struct {
+		spoil func(marker string) error
+		name  string
+	}{
+		{
+			name: "symlink",
+			spoil: func(marker string) error {
+				target := filepath.Join(filepath.Dir(marker), "metadata")
+				return errors.Join(os.Mkdir(target, 0o750), os.Symlink(target, marker))
+			},
+		},
+		{
+			name:  "damaged file",
+			spoil: func(marker string) error { return os.WriteFile(marker, []byte("damaged\n"), 0o600) },
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			base, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeStartupPolicy(t, base)
+			if err := testCase.spoil(filepath.Join(base, ".git")); err != nil {
+				t.Skipf("the entry cannot be made here: %v", err)
+			}
+			repository := filepath.Join(base, "repo")
+			if err := os.Mkdir(repository, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			module := []byte("module example.invalid/repo\n\ngo 1.24\n")
+			if err := os.WriteFile(filepath.Join(repository, "go.mod"), module, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			testGit(t, repository, "init", "--quiet")
+
+			own := listedProjects(t, "", repository, ".")
+			if own.Root != repository || own.RestOfWorkspace != base ||
+				!slices.Equal(own.paths(), []string{"."}) {
+				t.Errorf("own projects = %+v, want . under %s and the rest in %s", own, repository, base)
+			}
+		})
 	}
 }
 

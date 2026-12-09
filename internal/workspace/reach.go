@@ -12,20 +12,25 @@ import (
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 )
 
-// PlaceIn makes the registry's root a part of the workspace that whole covers.
-// The directories inside the root keep their relative names; every other one of
-// whole is named, and may be addressed, by its absolute path. A whole that is
-// the root itself adds nothing.
-func (r *Registry) PlaceIn(whole *Registry) {
+// PlaceIn makes the registry's root a part of the workspace rooted at dir, whose
+// discovery skips what excludes match. The directories inside the root keep their
+// relative names; every other one of the workspace is named, and may be
+// addressed, by its absolute path. A workspace that is the root itself adds
+// nothing. The state of dir as a Git checkout does not matter here.
+func (r *Registry) PlaceIn(dir string, excludes []Exclusion) error {
+	whole, err := newRegistry(dir, r.runners, excludes)
+	if err != nil {
+		return err
+	}
 	if whole.canonicalRoot == r.canonicalRoot {
-		return
+		return nil
 	}
-	rest := *whole
-	rest.title = "the workspace"
-	if relPath := rest.relPath(r.canonicalRoot); !filepath.IsAbs(relPath) {
-		rest.skip = filepath.Join(rest.root, filepath.FromSlash(relPath))
+	whole.title = "the workspace"
+	if relPath := whole.relPath(r.canonicalRoot); !filepath.IsAbs(relPath) {
+		whole.skip = filepath.Join(whole.root, filepath.FromSlash(relPath))
 	}
-	r.whole = &rest
+	r.whole = whole
+	return nil
 }
 
 // skipped reports a directory that a scan of the whole workspace leaves out,

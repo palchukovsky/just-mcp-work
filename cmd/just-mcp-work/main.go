@@ -345,7 +345,7 @@ func prepareStartup(
 	}
 	workspaceRegistry, err := workspace.NewRegistry(root, registry, excludes)
 	if err == nil && !options.RootExplicit {
-		err = placeInPolicyDir(workspaceRegistry, scope.PolicyDir, registry, policyExcludes, options)
+		err = placeInPolicyDir(workspaceRegistry, scope.PolicyDir, policyExcludes, options)
 	}
 	if err != nil {
 		return state, mcpserver.NewRefusal(
@@ -534,7 +534,6 @@ func discoveryExclusions(
 func placeInPolicyDir(
 	registry *workspace.Registry,
 	policyDir string,
-	runners *runner.Registry,
 	policyPatterns []string,
 	options serveOptions,
 ) error {
@@ -547,11 +546,9 @@ func placeInPolicyDir(
 	if err != nil {
 		return err
 	}
-	whole, err := workspace.NewRegistry(policyDir, runners, excludes)
-	if err != nil {
+	if err := registry.PlaceIn(policyDir, excludes); err != nil {
 		return fmt.Errorf("cover the policy directory %s: %w", policyDir, err)
 	}
-	registry.PlaceIn(whole)
 	return nil
 }
 
