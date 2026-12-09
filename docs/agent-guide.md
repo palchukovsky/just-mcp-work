@@ -723,7 +723,11 @@ A program that has to prove that a gate passed reads this record, not a receipt.
   included-project discovery for each runner in the project, the runner version
   query, and task rediscovery or command build. A step that succeeds after its
   deadline is an error at every step, including task discovery, included-project
-  discovery, version queries, and rediscovery or command build.
+  discovery, version queries, and rediscovery or command build. All steps of one
+  launch together have the 110 seconds of its call; past them the run ends with
+  `spawn_error`, for example `project discovery: the launch took longer than one
+  call may last, 1m50s`. A launch looks only at the project it names, not at the
+  worktrees registered in it.
   For `list_tasks` and `list_projects`, each runner discovery call has its own
   30-second deadline. The scan as a whole has none, so a large tree completes.
   A hung or failing call becomes an error of that runner in that project, and

@@ -781,11 +781,11 @@ func resolveShellPermission(
 	if options.Shell == policy.ShellDisabled {
 		return "", nil
 	}
-	if !PlansShellPermission(agents, options.ClaudePermissions, options.WriteMCPConfig) {
-		return options.ShellPermission, nil
-	}
 	shellPermission := options.ShellPermission
 	if shellPermission == "" {
+		if !PlansShellPermission(agents, options.ClaudePermissions, options.WriteMCPConfig) {
+			return "", nil
+		}
 		if options.AskShellPermission == nil {
 			return "", errors.New(
 				"Options.AskShellPermission is required when Options.ShellPermission is unset",

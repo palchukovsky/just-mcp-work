@@ -363,9 +363,10 @@ to keep the native configuration and its manifest consistent.
 `init` asks "Should JMW offer shell tools to your AI agents?" Pass
 `--shell enabled|disabled` to answer without a prompt. It records the mode as
 `"shell": "enabled"` or `"shell": "disabled"` in `.just-mcp-work.json` beside
-the runner selections. Enabled offers the three shell tools and lets a task run
-get its own environment variables through `env`; disabled removes the tools from
-the server's tool list and generated instructions, and refuses `env`. See
+the runner selections. Enabled offers the three shell tools and, together with
+the [shell permission](#shell-tool-permission) `allow`, lets a task run get its
+own environment variables through `env`; disabled removes the tools from the
+server's tool list and generated instructions, and refuses `env`. See
 [SECURITY.md](../SECURITY.md#shell-escape-hatch) for the boundary.
 
 A later `init` offers the recorded mode as `current`; `--keep-recorded` keeps

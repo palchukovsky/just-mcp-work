@@ -15,11 +15,15 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/palchukovsky/just-mcp-work/internal/agentinit"
+	"github.com/palchukovsky/just-mcp-work/internal/mcpserver"
 	"github.com/palchukovsky/just-mcp-work/internal/policy"
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
+	"github.com/palchukovsky/just-mcp-work/internal/runstore"
+	"github.com/palchukovsky/just-mcp-work/internal/workspace"
 )
 
 func TestInitRunnerModesRoundTripThroughWorkspacePolicy(t *testing.T) {
@@ -262,6 +266,61 @@ func TestServeReadsWorkspaceStateAtTheScopeInitWroteIt(t *testing.T) {
 		!strings.Contains(err.Error(), policy.Path(scope)) ||
 		strings.Contains(err.Error(), policy.Path(project)) {
 		t.Fatalf("serve error = %v, want the runner policy read at scope %s", err, scope)
+	}
+}
+
+// TestServerGetsTheRecordedShellPermission runs init, then a start. The answer
+// has to reach the server even when init writes no client file that carries it.
+func TestServerGetsTheRecordedShellPermission(t *testing.T) {
+	for _, testCase := range []struct {
+		name string
+		want agentinit.ShellPermission
+		args []string
+	}{
+		{
+			name: "allow", want: "allow",
+			args: []string{"--write-mcp-config", "--shell-permission", "allow"},
+		},
+		{
+			name: "ask", want: "ask",
+			args: []string{"--write-mcp-config", "--shell-permission", "ask"},
+		},
+		{
+			name: "allow without a client file", want: "allow",
+			args: []string{"--shell-permission", "allow"},
+		},
+		{name: "no answer", want: ""},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			root := t.TempDir()
+			args := append(initArgsWithoutQuestions(root), testCase.args...)
+			if err := initWithBetaTest(
+				false, args, strings.NewReader(""), io.Discard, io.Discard,
+			); err != nil {
+				t.Fatal(err)
+			}
+			var got mcpserver.Config
+			_, refusal := prepareStartup(
+				serveOptions{Root: root, RootExplicit: true, Retention: time.Hour},
+				slog.New(slog.NewTextHandler(io.Discard, nil)),
+				false,
+				func(
+					_ *workspace.Registry,
+					_ *runner.Registry,
+					_ *runstore.Store,
+					config mcpserver.Config,
+				) (*mcpserver.Server, error) {
+					got = config
+					return nil, errors.New("stop before the server")
+				},
+			)
+			if refusal == nil || refusal.Status().Code != mcpserver.ServerSetupFailed {
+				t.Fatalf("start = %v, want it to reach the server", refusal)
+			}
+			if got.ShellPermission != testCase.want {
+				t.Errorf("server got the shell permission %q, want %q", got.ShellPermission, testCase.want)
+			}
+		})
 	}
 }
 

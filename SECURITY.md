@@ -366,13 +366,17 @@ The server instructions, generated guide, and managed instruction blocks do
 not describe the shell tools. Claude Code settings, Codex managed approvals,
 and Cursor CLI's managed allow list carry no shell rules.
 
-The same switch governs `env` on `run_task` and `start_task`, which sets
-environment variables for one run. A variable such as `PATH` or `BASH_ENV` makes
-a task run code its build file does not name, so `env` is as powerful as a shell
-command, and a client that asks before shell commands but not before `run_task`
-does not ask about it. With `"shell": "disabled"`, a call that passes `env` is
-refused before a run exists. `get_run` lists the names of the variables, so what
-a call changed stays visible; the values are recorded nowhere.
+`env` on `run_task` and `start_task` sets environment variables for one run. A
+variable such as `PATH` or `BASH_ENV` makes a task run code its build file does
+not name, so `env` is as powerful as a shell command, while a client that asks
+before shell commands but not before `run_task` does not ask about it. So the
+server accepts `env` only where a shell command needs no confirmation either:
+the policy sets `"shell": "enabled"` and `init` recorded the
+[shell permission](docs/setup.md#shell-tool-permission) `allow`. Under `ask`,
+without a recorded answer, or with `"shell": "disabled"`, a call that passes
+`env` is refused before a run exists. `get_run` lists the names of the
+variables, so what a call changed stays visible; the values are recorded
+nowhere.
 
 The mode is fixed when `serve` starts; see [Shell mode](docs/setup.md#shell-mode).
 For a policy without the member, rerun `init` with
@@ -561,7 +565,8 @@ Permission and approval rules configured in the calling client - agent
 allow-lists, approval modes, and per-tool confirmation prompts - are
 convenience and operator discipline, not a server-side security boundary. jmw
 executes what it is handed; it neither knows nor relies on what the calling
-agent chose to confirm or auto-approve.
+agent chose to confirm or auto-approve. The one thing it reads is the shell
+permission `init` recorded, and only to refuse `env` without it.
 [Anthropic](https://www.anthropic.com/engineering/claude-code-auto-mode)
 reports that Claude Code users approve 93% of permission prompts and names the
 effect *approval fatigue*. A confirmation prompt that a human approves nine
@@ -571,7 +576,7 @@ Runner permission declarations and modes are jmw's server-side authorization
 mechanism. The explicit shell tools are an escape hatch: when enabled,
 `define_shell_block`, `run_shell_command`, and `start_shell_command` let the
 caller carry or execute general shell command text outside runner task filtering,
-and `env` lets it change what a permitted task executes.
+and `env`, where it is accepted, lets it change what a permitted task executes.
 
 ## Lifecycle controls
 

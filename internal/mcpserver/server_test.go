@@ -2923,10 +2923,11 @@ func newRunnerTestServer(t *testing.T, root string, candidates ...runner.Runner)
 		t.Fatal(err)
 	}
 	server, err := New(workspaceRegistry, runners, store, Config{
-		Shell:     policy.ShellEnabled,
-		Timeout:   5 * time.Second,
-		Retention: time.Hour,
-		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Shell:           policy.ShellEnabled,
+		ShellPermission: agentinit.ShellPermissionAllow,
+		Timeout:         5 * time.Second,
+		Retention:       time.Hour,
+		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
 		t.Fatal(err)

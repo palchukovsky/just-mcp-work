@@ -384,6 +384,7 @@ func prepareStartup(
 		state.store,
 		mcpserver.Config{
 			Shell:            workspacePolicy.Shell,
+			ShellPermission:  managedSurfaces.ShellPermission,
 			BetaTest:         managedSurfaces.BetaTest,
 			AgentGuidePath:   managedSurfaces.AgentGuidePath,
 			AIProfile:        options.AIProfile,

@@ -94,7 +94,9 @@ type manifestSurface struct {
 // ManagedSurfaces reports the modes verified from a workspace's managed manifest.
 type ManagedSurfaces struct {
 	AgentGuidePath string
-	BetaTest       bool
+	// ShellPermission is empty when the manifest records none.
+	ShellPermission ShellPermission
+	BetaTest        bool
 }
 
 type manifestBlockRange func(string) (int, int, bool, error)
@@ -141,15 +143,8 @@ func planManifest(
 	}
 	var edits []plannedEdit
 	var notes []string
-	recordedShellPermission := ""
-	for _, surface := range surfaces {
-		if surface.Kind == manifestKindClaudeSettings ||
-			surface.Kind == manifestKindCodexConfig ||
-			surface.Kind == manifestKindCursorPermissions {
-			recordedShellPermission = string(shellPermission)
-			break
-		}
-	}
+	// The answer is recorded even when no surface carries it: serve reads it too.
+	recordedShellPermission := string(shellPermission)
 	if beforeExists {
 		// The carried permission surfaces and the two mode-change refusals below all
 		// read the recorded document, so a document this binary cannot decode
@@ -1480,8 +1475,9 @@ func VerifyManagedSurfaces(root string, shell policy.Shell) (ManagedSurfaces, er
 		return ManagedSurfaces{}, fmt.Errorf("resolve verified agent guide: %w", pathErr)
 	}
 	return ManagedSurfaces{
-		BetaTest:       manifest.BetaTest,
-		AgentGuidePath: agentGuidePath,
+		BetaTest:        manifest.BetaTest,
+		AgentGuidePath:  agentGuidePath,
+		ShellPermission: ShellPermission(manifest.ShellPermission),
 	}, nil
 }
 

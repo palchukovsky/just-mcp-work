@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/palchukovsky/just-mcp-work/internal/agentinit"
 	"github.com/palchukovsky/just-mcp-work/internal/policy"
 	"github.com/palchukovsky/just-mcp-work/internal/runstore"
 	"github.com/palchukovsky/just-mcp-work/internal/workspace"
@@ -22,13 +23,19 @@ import (
 
 // validateTaskEnv refuses variables a task may not get, before the run is
 // recorded. A variable such as PATH or BASH_ENV makes any task run code of the
-// caller's choice, so only a caller who has the shell tools may set one.
+// caller's choice, so only a caller who may run a shell command unconfirmed may
+// set one: no client asks about the env of a task it may run.
 func (s *Server) validateTaskEnv(env map[string]string) error {
 	if len(env) == 0 {
 		return nil
 	}
 	if s.config.Shell != policy.ShellEnabled {
 		return errors.New(shellDisabledMessage("env"))
+	}
+	if s.config.ShellPermission != agentinit.ShellPermissionAllow {
+		return errors.New("env is unavailable: it runs code of the caller's choice, and this " +
+			"workspace does not record that shell commands may run without a confirmation; the " +
+			"operator allows it with just-mcp-work init --shell-permission allow and a server restart")
 	}
 	for _, name := range slices.Sorted(maps.Keys(env)) {
 		if name == "" || strings.ContainsAny(name, "=\x00") {

@@ -1525,9 +1525,10 @@ func TestManifestOmitsRemovedOrDeclinedClaudePermissions(t *testing.T) {
 				t.Fatal(err)
 			}
 			manifest, _ := readManagedManifest(t, dir)
-			if manifest.ShellPermission != "" {
+			// serve reads the answer from here, whether or not a client file carries it.
+			if manifest.ShellPermission != string(ShellPermissionAsk) {
 				t.Fatalf(
-					"manifest shell permission = %q without Claude settings",
+					"manifest shell permission = %q without Claude settings, want the given answer",
 					manifest.ShellPermission,
 				)
 			}

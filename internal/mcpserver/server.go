@@ -95,7 +95,10 @@ func defaultTimeoutDescription(config Config) string {
 type Config struct {
 	// Shell is the workspace policy's shell mode; New accepts only
 	// policy.ShellEnabled and policy.ShellDisabled, with no default.
-	Shell            policy.Shell
+	Shell policy.Shell
+	// ShellPermission is the recorded answer on running shell commands without a
+	// client confirmation. Only agentinit.ShellPermissionAllow lets a call set env.
+	ShellPermission  agentinit.ShellPermission
 	BetaTest         bool
 	AgentGuidePath   string
 	AIProfile        aiprofile.Profile

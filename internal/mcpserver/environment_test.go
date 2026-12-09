@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/palchukovsky/just-mcp-work/internal/agentinit"
 	"github.com/palchukovsky/just-mcp-work/internal/policy"
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
@@ -158,11 +159,15 @@ func TestTaskEnvBeatsWhatTheServerSets(t *testing.T) {
 // leaves no run, and the refusal does not repeat a value.
 func TestTaskEnvIsRefusedBeforeARunExists(t *testing.T) {
 	const secret = "hunter2"
+	const unconfirmed = "env is unavailable: it runs code of the caller's choice, and this " +
+		"workspace does not record that shell commands may run without a confirmation; the " +
+		"operator allows it with just-mcp-work init --shell-permission allow and a server restart"
 	for _, testCase := range []struct {
-		env   map[string]string
-		name  string
-		want  string
-		shell policy.Shell
+		env        map[string]string
+		name       string
+		want       string
+		shell      policy.Shell
+		permission agentinit.ShellPermission
 	}{
 		{
 			name:  "shell disabled",
@@ -171,33 +176,50 @@ func TestTaskEnvIsRefusedBeforeARunExists(t *testing.T) {
 			want:  `env is unavailable: the workspace policy sets "shell": "disabled"`,
 		},
 		{
-			name:  "empty name",
-			env:   map[string]string{"": secret},
-			shell: policy.ShellEnabled,
-			want:  `env: "" is not a variable name`,
+			name:       "shell commands ask",
+			env:        map[string]string{"NAME": secret},
+			shell:      policy.ShellEnabled,
+			permission: agentinit.ShellPermissionAsk,
+			want:       unconfirmed,
 		},
 		{
-			name:  "name with an equals sign",
-			env:   map[string]string{"A=B": secret},
+			name:  "no recorded permission",
+			env:   map[string]string{"NAME": secret},
 			shell: policy.ShellEnabled,
-			want:  `env: "A=B" is not a variable name`,
+			want:  unconfirmed,
 		},
 		{
-			name:  "name with a NUL",
-			env:   map[string]string{"A\x00": secret},
-			shell: policy.ShellEnabled,
-			want:  `env: "A\x00" is not a variable name`,
+			name:       "empty name",
+			env:        map[string]string{"": secret},
+			shell:      policy.ShellEnabled,
+			permission: agentinit.ShellPermissionAllow,
+			want:       `env: "" is not a variable name`,
 		},
 		{
-			name:  "value with a NUL",
-			env:   map[string]string{"A": secret + "\x00"},
-			shell: policy.ShellEnabled,
-			want:  `env: the value of "A" contains a NUL byte`,
+			name:       "name with an equals sign",
+			env:        map[string]string{"A=B": secret},
+			shell:      policy.ShellEnabled,
+			permission: agentinit.ShellPermissionAllow,
+			want:       `env: "A=B" is not a variable name`,
+		},
+		{
+			name:       "name with a NUL",
+			env:        map[string]string{"A\x00": secret},
+			shell:      policy.ShellEnabled,
+			permission: agentinit.ShellPermissionAllow,
+			want:       `env: "A\x00" is not a variable name`,
+		},
+		{
+			name:       "value with a NUL",
+			env:        map[string]string{"A": secret + "\x00"},
+			shell:      policy.ShellEnabled,
+			permission: agentinit.ShellPermissionAllow,
+			want:       `env: the value of "A" contains a NUL byte`,
 		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			server := newRunnerTestServer(t, t.TempDir(), scriptRunner{command: "true"})
-			server.config.Shell = testCase.shell
+			server.config.Shell, server.config.ShellPermission = testCase.shell, testCase.permission
 			_, ran, runErr := server.runTask(context.Background(), nil, runTaskInput{
 				ProjectPath: ".", TaskID: "fake:echo", Env: testCase.env,
 			})
