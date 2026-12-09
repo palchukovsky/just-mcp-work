@@ -696,6 +696,7 @@ func TestStartProcessAfterShutdownIsCancelled(t *testing.T) {
 		executor.Config{},
 		nil,
 		nil,
+		nil,
 	)
 	if run != nil {
 		defer func() {
@@ -1735,6 +1736,7 @@ func TestStartRunRequestCancelledBeforeAdmissionDoesNotSpawn(t *testing.T) {
 				TimeoutUnlimited: true,
 				Grace:            time.Millisecond,
 			},
+			nil,
 			nil,
 			nil,
 		)

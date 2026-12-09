@@ -521,15 +521,17 @@ func refuseShellTools(next mcp.MethodHandler) mcp.MethodHandler {
 		call, ok := req.(*mcp.CallToolRequest)
 		if ok && slices.Contains(shellTools, call.Params.Name) {
 			return nil, &jsonrpc.Error{
-				Code: jsonrpc.CodeInvalidParams,
-				Message: fmt.Sprintf(
-					`%s is unavailable: the workspace policy sets "shell": "disabled"`,
-					call.Params.Name,
-				),
+				Code:    jsonrpc.CodeInvalidParams,
+				Message: shellDisabledMessage(call.Params.Name),
 			}
 		}
 		return next(ctx, method, req)
 	}
+}
+
+// shellDisabledMessage refuses what only an enabled shell gives the caller.
+func shellDisabledMessage(what string) string {
+	return what + ` is unavailable: the workspace policy sets "shell": "disabled"`
 }
 
 type versionStatusInput struct{}
@@ -1224,13 +1226,14 @@ func singleTaskSelector(names, prefix, query bool) error {
 
 //nolint:govet,lll // Field order follows the MCP request shape; the schema help text is one string per field.
 type runTaskInput struct {
-	ProjectPath   string   `json:"project_path" jsonschema:"workspace-relative or absolute; \".\" is the root; rel_path from list_projects"`
-	TaskID        string   `json:"task_id"`
-	Arguments     []string `json:"arguments,omitempty" jsonschema:"values"`
-	WriteScope    []string `json:"write_scope,omitempty" jsonschema:"paths relative to the run's checkout root"`
-	TaskTimeoutMS *int64   `json:"task_timeout_ms,omitempty" jsonschema:"ms; omitted inherits server, 0 unlimited"`
-	MaxWaitMS     *int64   `json:"max_wait_ms,omitempty" jsonschema:"ms; 0 now, max 110000"`
-	TailBytes     *int64   `json:"tail_bytes,omitempty" jsonschema:"default 4096 on failure; 0 off"`
+	ProjectPath   string            `json:"project_path" jsonschema:"workspace-relative or absolute; \".\" is the root; rel_path from list_projects"`
+	TaskID        string            `json:"task_id"`
+	Arguments     []string          `json:"arguments,omitempty" jsonschema:"values"`
+	Env           map[string]string `json:"env,omitempty" jsonschema:"variables for this run"`
+	WriteScope    []string          `json:"write_scope,omitempty" jsonschema:"paths relative to the run's checkout root"`
+	TaskTimeoutMS *int64            `json:"task_timeout_ms,omitempty" jsonschema:"ms; omitted inherits server, 0 unlimited"`
+	MaxWaitMS     *int64            `json:"max_wait_ms,omitempty" jsonschema:"ms; 0 now, max 110000"`
+	TailBytes     *int64            `json:"tail_bytes,omitempty" jsonschema:"default 4096 on failure; 0 off"`
 }
 
 func (s *Server) runTask(
@@ -1243,6 +1246,9 @@ func (s *Server) runTask(
 		return toolErrorResult(err), rejectedReceipt(err), nil
 	}
 	if err := validateTailBytes(input.TailBytes); err != nil {
+		return toolErrorResult(err), rejectedReceipt(err), nil
+	}
+	if err := s.validateTaskEnv(input.Env); err != nil {
 		return toolErrorResult(err), rejectedReceipt(err), nil
 	}
 	input.ProjectPath = s.workspace.RelPath(input.ProjectPath)
@@ -1258,11 +1264,12 @@ func (s *Server) runTask(
 
 //nolint:lll // The schema help text is one string per field.
 type startTaskInput struct {
-	TaskTimeoutMS *int64   `json:"task_timeout_ms,omitempty" jsonschema:"ms; omitted inherits server, 0 unlimited"`
-	ProjectPath   string   `json:"project_path" jsonschema:"workspace-relative or absolute; \".\" is the root; rel_path from list_projects"`
-	TaskID        string   `json:"task_id"`
-	Arguments     []string `json:"arguments,omitempty" jsonschema:"values"`
-	WriteScope    []string `json:"write_scope,omitempty" jsonschema:"paths relative to the run's checkout root"`
+	TaskTimeoutMS *int64            `json:"task_timeout_ms,omitempty" jsonschema:"ms; omitted inherits server, 0 unlimited"`
+	Env           map[string]string `json:"env,omitempty" jsonschema:"variables for this run"`
+	ProjectPath   string            `json:"project_path" jsonschema:"workspace-relative or absolute; \".\" is the root; rel_path from list_projects"`
+	TaskID        string            `json:"task_id"`
+	Arguments     []string          `json:"arguments,omitempty" jsonschema:"values"`
+	WriteScope    []string          `json:"write_scope,omitempty" jsonschema:"paths relative to the run's checkout root"`
 }
 
 func (s *Server) startTask(
@@ -1270,6 +1277,9 @@ func (s *Server) startTask(
 	_ *mcp.CallToolRequest,
 	input startTaskInput,
 ) (*mcp.CallToolResult, runReceipt, error) {
+	if err := s.validateTaskEnv(input.Env); err != nil {
+		return toolErrorResult(err), rejectedReceipt(err), nil
+	}
 	input.ProjectPath = s.workspace.RelPath(input.ProjectPath)
 	if err := s.validateWriteScope(input.ProjectPath, input.WriteScope); err != nil {
 		return toolErrorResult(err), rejectedReceipt(err), nil
@@ -1278,6 +1288,7 @@ func (s *Server) startTask(
 		ProjectPath:   input.ProjectPath,
 		TaskID:        input.TaskID,
 		Arguments:     input.Arguments,
+		Env:           input.Env,
 		WriteScope:    input.WriteScope,
 		TaskTimeoutMS: input.TaskTimeoutMS,
 	})
@@ -1328,6 +1339,7 @@ func (s *Server) startTaskRun(
 		ProjectPath: input.ProjectPath,
 		TaskID:      input.TaskID,
 		Args:        input.Arguments,
+		EnvNames:    slices.Sorted(maps.Keys(input.Env)),
 		AIProfile:   s.config.AIProfile,
 	}
 	config, err := s.configureTaskTimeout(&meta, input.TaskTimeoutMS)
@@ -1438,7 +1450,7 @@ func (s *Server) startTaskRun(
 	if err != nil {
 		return nil, s.reject(handle, err)
 	}
-	return s.startRun(launchCtx, handle, cmd, config, input.WriteScope, runnerWriteScope)
+	return s.startRun(launchCtx, handle, cmd, config, input.Env, input.WriteScope, runnerWriteScope)
 }
 
 var parameterAssignmentPrefix = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*=`)
@@ -1685,7 +1697,7 @@ func (s *Server) startShellRun(
 			return nil, s.reject(handle, err)
 		}
 	}
-	return s.startRun(launchCtx, handle, cmd, config, input.WriteScope, nil)
+	return s.startRun(launchCtx, handle, cmd, config, nil, input.WriteScope, nil)
 }
 
 func (s *Server) configureTaskTimeout(
@@ -1721,6 +1733,7 @@ func (s *Server) startRun(
 	handle *runstore.Handle,
 	cmd *exec.Cmd,
 	config executor.Config,
+	env map[string]string,
 	declaredWriteScope []string,
 	runnerWriteScope []string,
 ) (*executor.Run, runReceipt) {
@@ -1737,6 +1750,7 @@ func (s *Server) startRun(
 			return nil, *refusal
 		}
 	}
+	addTaskEnv(cmd, env)
 	if ctx.Err() != nil {
 		reason := fmt.Errorf("prepare process: %w", context.Cause(ctx))
 		return nil, s.cancel(handle, reason)

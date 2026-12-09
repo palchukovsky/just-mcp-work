@@ -6,6 +6,8 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +16,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/palchukovsky/just-mcp-work/internal/policy"
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
 	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
 	"github.com/palchukovsky/just-mcp-work/internal/runstore"
@@ -51,6 +55,169 @@ func newVenv(t *testing.T, dir, name string) string {
 		t.Fatal(err)
 	}
 	return venv
+}
+
+// TestTaskEnvReachesTheTask sets variables on both task tools and looks for them
+// in the process, then for their names, and only the names, in the record.
+func TestTaskEnvReachesTheTask(t *testing.T) {
+	t.Setenv("JMW_TEST_INHERITED", "from the server")
+	t.Setenv("JMW_TEST_REPLACED", "from the server")
+	const command = `printf '%s|%s|%s|%s' "$JMW_TEST_INHERITED" "$JMW_TEST_REPLACED" ` +
+		`"$JMW_TEST_ADDED" "${JMW_TEST_EMPTY-unset}"`
+	withScriptedRuns(t, command, func(server *Server, session *mcp.ClientSession) {
+		task := func() map[string]any {
+			return map[string]any{
+				"project_path": ".",
+				"task_id":      "fake:echo",
+				"env": map[string]any{
+					"JMW_TEST_REPLACED": "from the call",
+					"JMW_TEST_ADDED":    `a=b "c" $HOME`,
+					"JMW_TEST_EMPTY":    "",
+				},
+			}
+		}
+		synchronous := task()
+		synchronous["tail_bytes"] = 4096
+		started := callToolOutput(t, session, "start_task", task())
+		for tool, receipt := range map[string]map[string]any{
+			"run_task": callToolOutput(t, session, "run_task", synchronous),
+			"start_task": callToolOutput(t, session, "wait_run", map[string]any{
+				"run_id": started["run_id"], "tail_bytes": 4096,
+			}),
+		} {
+			if want := `from the server|from the call|a=b "c" $HOME|`; receipt["stdout_tail"] != want {
+				t.Errorf("%s printed %#v, want %q", tool, receipt["stdout_tail"], want)
+			}
+			runID := taskTimeoutRunID(t, receipt)
+			record := runRecordOverMCP(t, session, runID)
+			wantNames := []any{"JMW_TEST_ADDED", "JMW_TEST_EMPTY", "JMW_TEST_REPLACED"}
+			if !reflect.DeepEqual(record["env_names"], wantNames) {
+				t.Errorf("%s recorded %#v, want %#v", tool, record["env_names"], wantNames)
+			}
+			stdoutPath, _, err := server.store.LogPaths(runID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored, err := os.ReadFile(filepath.Join(filepath.Dir(stdoutPath), "meta.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for place, text := range map[string]string{
+				"get_run answer": fmt.Sprintf("%#v", record), "ledger": string(stored),
+			} {
+				if !strings.Contains(text, "JMW_TEST_REPLACED") || strings.Contains(text, "from the call") {
+					t.Errorf("%s: want the name and no value in the %s: %s", tool, place, text)
+				}
+			}
+		}
+	})
+}
+
+// TestTaskEnvBeatsWhatTheServerSets names the variables the server changes on
+// its own: the caller who sets one of them decides.
+func TestTaskEnvBeatsWhatTheServerSets(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the task is POSIX shell")
+	}
+	for _, testCase := range []struct {
+		variable   string
+		writeScope []string
+	}{
+		{variable: "VIRTUAL_ENV"},
+		{variable: "TMPPREFIX", writeScope: []string{"allowed"}},
+	} {
+		t.Run(testCase.variable, func(t *testing.T) {
+			if testCase.writeScope != nil && runtime.GOOS != "darwin" {
+				t.Skip("a write scope is enforced only on macOS")
+			}
+			server := newCheckoutTestServerWith(t, scriptRunner{
+				command: `printf %s "$` + testCase.variable + `"`,
+			})
+			mainDir := filepath.Join(server.workspace.Root(), filepath.FromSlash(checkoutMain))
+			t.Setenv("VIRTUAL_ENV", newVenv(t, mainDir, "main"))
+			t.Setenv("TMPDIR", t.TempDir())
+			tail := int64(4096)
+			_, receipt, err := server.runTask(context.Background(), nil, runTaskInput{
+				ProjectPath: checkoutWorktree,
+				TaskID:      "fake:echo",
+				Env:         map[string]string{testCase.variable: "chosen"},
+				WriteScope:  testCase.writeScope,
+				TailBytes:   &tail,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if receipt.StdoutTail != "chosen" {
+				t.Errorf("%s = %q in %#v, want the caller's", testCase.variable, receipt.StdoutTail, receipt)
+			}
+		})
+	}
+}
+
+// TestTaskEnvIsRefusedBeforeARunExists covers both task tools: a refused call
+// leaves no run, and the refusal does not repeat a value.
+func TestTaskEnvIsRefusedBeforeARunExists(t *testing.T) {
+	const secret = "hunter2"
+	for _, testCase := range []struct {
+		env   map[string]string
+		name  string
+		want  string
+		shell policy.Shell
+	}{
+		{
+			name:  "shell disabled",
+			env:   map[string]string{"NAME": secret},
+			shell: policy.ShellDisabled,
+			want:  `env is unavailable: the workspace policy sets "shell": "disabled"`,
+		},
+		{
+			name:  "empty name",
+			env:   map[string]string{"": secret},
+			shell: policy.ShellEnabled,
+			want:  `env: "" is not a variable name`,
+		},
+		{
+			name:  "name with an equals sign",
+			env:   map[string]string{"A=B": secret},
+			shell: policy.ShellEnabled,
+			want:  `env: "A=B" is not a variable name`,
+		},
+		{
+			name:  "name with a NUL",
+			env:   map[string]string{"A\x00": secret},
+			shell: policy.ShellEnabled,
+			want:  `env: "A\x00" is not a variable name`,
+		},
+		{
+			name:  "value with a NUL",
+			env:   map[string]string{"A": secret + "\x00"},
+			shell: policy.ShellEnabled,
+			want:  `env: the value of "A" contains a NUL byte`,
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			server := newRunnerTestServer(t, t.TempDir(), scriptRunner{command: "true"})
+			server.config.Shell = testCase.shell
+			_, ran, runErr := server.runTask(context.Background(), nil, runTaskInput{
+				ProjectPath: ".", TaskID: "fake:echo", Env: testCase.env,
+			})
+			_, started, startErr := server.startTask(context.Background(), nil, startTaskInput{
+				ProjectPath: ".", TaskID: "fake:echo", Env: testCase.env,
+			})
+			if err := errors.Join(runErr, startErr); err != nil {
+				t.Fatal(err)
+			}
+			for tool, receipt := range map[string]runReceipt{"run_task": ran, "start_task": started} {
+				if receipt.RunID != "" || receipt.Error == nil || receipt.Error.Message != testCase.want {
+					t.Errorf("%s = %#v, want the refusal %q and no run", tool, receipt, testCase.want)
+				}
+			}
+			_, listed, err := server.listRuns(context.Background(), nil, listRunsInput{})
+			if err != nil || len(listed.Runs) != 0 {
+				t.Errorf("runs after the refusals = %#v, %v, want none", listed.Runs, err)
+			}
+		})
+	}
 }
 
 // TestRunsUseTheVenvOfTheirCheckout starts the server with an environment active,

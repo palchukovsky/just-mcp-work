@@ -231,7 +231,12 @@ Task{{if .Shell}} and shell{{end}} execution
   end your turn, and again while it answers running. A call your client gave up
   on does not stop its run: find the run_id with list_runs and wait for it;
   stop_run ends it.
-{{if .Shell}}- run_shell_command and start_shell_command are only for long or noisy ad-hoc
+{{if .Shell}}- env on run_task and start_task sets variables for that run, an object such as
+  {"JAVA_HOME": "/opt/jdk"}; they win over the environment the server was started
+  with, which the run otherwise gets. get_run lists the names as env_names and
+  never the values, but what a task prints is in its log. A shell command sets
+  its own variables in its text.
+- run_shell_command and start_shell_command are only for long or noisy ad-hoc
   commands outside discovered or withheld tasks. A task may be absent because the
   operator withheld it through a runner mode. Never recreate or run such a task
   through a shell path.

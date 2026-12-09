@@ -366,6 +366,14 @@ The server instructions, generated guide, and managed instruction blocks do
 not describe the shell tools. Claude Code settings, Codex managed approvals,
 and Cursor CLI's managed allow list carry no shell rules.
 
+The same switch governs `env` on `run_task` and `start_task`, which sets
+environment variables for one run. A variable such as `PATH` or `BASH_ENV` makes
+a task run code its build file does not name, so `env` is as powerful as a shell
+command, and a client that asks before shell commands but not before `run_task`
+does not ask about it. With `"shell": "disabled"`, a call that passes `env` is
+refused before a run exists. `get_run` lists the names of the variables, so what
+a call changed stays visible; the values are recorded nowhere.
+
 The mode is fixed when `serve` starts; see [Shell mode](docs/setup.md#shell-mode).
 For a policy without the member, rerun `init` with
 `--keep-recorded --shell enabled|disabled`; see
@@ -393,11 +401,11 @@ tools or another shell path. Runner selections do not implement a general shell
 authorization policy, so grant access to the shell tools only when arbitrary
 shell execution is acceptable.
 
-The switch removes only these three JMW tools, including their argv blocks.
-It does not restrict the client's native shell, child agents launched through
-the agent runner, or the process's OS permissions. JMW is not a sandbox: the
-switch adds no command policy language, binary allow-list, or argument parsing.
-Discovered tasks keep the same execution model.
+The switch removes only these three JMW tools, including their argv blocks, and
+`env` on the two task tools. It does not restrict the client's native shell,
+child agents launched through the agent runner, or the process's OS permissions.
+JMW is not a sandbox: the switch adds no command policy language, binary
+allow-list, or argument parsing. Discovered tasks keep the same execution model.
 
 ## The safe Make subset
 
@@ -560,7 +568,8 @@ times out of ten is not a control you should rely on.
 Runner permission declarations and modes are jmw's server-side authorization
 mechanism. The explicit shell tools are an escape hatch: when enabled,
 `define_shell_block`, `run_shell_command`, and `start_shell_command` let the
-caller carry or execute general shell command text outside runner task filtering.
+caller carry or execute general shell command text outside runner task filtering,
+and `env` lets it change what a permitted task executes.
 
 ## Lifecycle controls
 

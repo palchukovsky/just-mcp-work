@@ -2518,7 +2518,7 @@ func TestEnabledTextsKeepTheirBytes(t *testing.T) {
 	}{
 		"promptText": {
 			text: promptText,
-			want: "424c93dac840f7dcbe47757090dd841d05c3c7b1b89a87e5444860baf44d28c4",
+			want: "807f7f015321f48e34e66c871ed97ab75119cb4bb0c05eebf1205d99a19ff5c2",
 		},
 		"shortPromptText": {
 			text: shortPromptText,

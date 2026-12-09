@@ -105,8 +105,9 @@ func TestBeginCopiesSliceMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := []string{"argument"}
+	envNames := []string{"NAME"}
 	writeScope := []string{"/scope"}
-	handle, err := store.Begin(Meta{Args: args, WriteScope: writeScope})
+	handle, err := store.Begin(Meta{Args: args, EnvNames: envNames, WriteScope: writeScope})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,9 +119,13 @@ func TestBeginCopiesSliceMetadata(t *testing.T) {
 		}
 	})
 	args[0] = "changed argument"
+	envNames[0] = "CHANGED"
 	writeScope[0] = "/changed-scope"
 	if got := handle.Meta.Args; len(got) != 1 || got[0] != "argument" {
 		t.Fatalf("handle Args after caller mutation = %q, want independent copy", got)
+	}
+	if got := handle.Meta.EnvNames; len(got) != 1 || got[0] != "NAME" {
+		t.Fatalf("handle EnvNames after caller mutation = %q, want independent copy", got)
 	}
 	if got := handle.Meta.WriteScope; len(got) != 1 || got[0] != "/scope" {
 		t.Fatalf("handle WriteScope after caller mutation = %q, want independent copy", got)

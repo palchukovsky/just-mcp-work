@@ -300,6 +300,7 @@ func (r *Run) Meta() runstore.Meta {
 
 func cloneMeta(meta runstore.Meta) runstore.Meta {
 	meta.Args = append([]string(nil), meta.Args...)
+	meta.EnvNames = append([]string(nil), meta.EnvNames...)
 	meta.WriteScope = append([]string(nil), meta.WriteScope...)
 	return meta
 }

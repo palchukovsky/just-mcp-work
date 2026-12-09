@@ -41,7 +41,8 @@ func TestUnknownParameterErrorNamesTheRightOne(t *testing.T) {
 			tool:      "run_task",
 			arguments: map[string]any{"project_path": ".", "task": "catalog:build"},
 			want: `unknown parameter "task", did you mean "task_id"?; run_task takes ` +
-				"project_path, task_id, arguments, write_scope, task_timeout_ms, max_wait_ms, tail_bytes",
+				"project_path, task_id, arguments, env, write_scope, task_timeout_ms, " +
+				"max_wait_ms, tail_bytes",
 		},
 		"run_task timeout_ms": {
 			tool: "run_task",
@@ -51,7 +52,7 @@ func TestUnknownParameterErrorNamesTheRightOne(t *testing.T) {
 				"timeout_ms":   1000,
 			},
 			want: `unknown parameter "timeout_ms", did you mean "task_timeout_ms" or "max_wait_ms"?; ` +
-				"run_task takes project_path, task_id, arguments, write_scope, task_timeout_ms, " +
+				"run_task takes project_path, task_id, arguments, env, write_scope, task_timeout_ms, " +
 				"max_wait_ms, tail_bytes",
 		},
 		"hint only for a parameter the tool has": {
@@ -62,7 +63,7 @@ func TestUnknownParameterErrorNamesTheRightOne(t *testing.T) {
 				"timeout_ms":   1000,
 			},
 			want: `unknown parameter "timeout_ms", did you mean "task_timeout_ms"?; start_task takes ` +
-				"task_timeout_ms, project_path, task_id, arguments, write_scope",
+				"task_timeout_ms, env, project_path, task_id, arguments, write_scope",
 		},
 		"start_shell_command argv": {
 			tool:      "start_shell_command",

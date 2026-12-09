@@ -8,15 +8,51 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/palchukovsky/just-mcp-work/internal/policy"
 	"github.com/palchukovsky/just-mcp-work/internal/runstore"
 	"github.com/palchukovsky/just-mcp-work/internal/workspace"
 )
+
+// validateTaskEnv refuses variables a task may not get, before the run is
+// recorded. A variable such as PATH or BASH_ENV makes any task run code of the
+// caller's choice, so only a caller who has the shell tools may set one.
+func (s *Server) validateTaskEnv(env map[string]string) error {
+	if len(env) == 0 {
+		return nil
+	}
+	if s.config.Shell != policy.ShellEnabled {
+		return errors.New(shellDisabledMessage("env"))
+	}
+	for _, name := range slices.Sorted(maps.Keys(env)) {
+		if name == "" || strings.ContainsAny(name, "=\x00") {
+			return fmt.Errorf("env: %q is not a variable name", name)
+		}
+		if strings.ContainsRune(env[name], 0) {
+			return fmt.Errorf("env: the value of %q contains a NUL byte", name)
+		}
+	}
+	return nil
+}
+
+// addTaskEnv gives cmd the caller's variables. It comes after everything the
+// server itself changes in the environment: the last value of a name wins, and
+// what the caller asked for has to.
+func addTaskEnv(cmd *exec.Cmd, env map[string]string) {
+	if len(env) == 0 {
+		return
+	}
+	cmd.Env = cmd.Environ()
+	for _, name := range slices.Sorted(maps.Keys(env)) {
+		cmd.Env = append(cmd.Env, name+"="+env[name])
+	}
+}
 
 // leaveMainCheckoutVenv keeps the main checkout's Python environment out of a
 // command that runs in one of its linked worktrees. The server inherits

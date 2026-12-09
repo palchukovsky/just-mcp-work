@@ -587,8 +587,8 @@ func TestRegisteredToolContextBudget(t *testing.T) {
 	if descriptionBytes > 2750 {
 		t.Errorf("tool descriptions = %d bytes, want at most 2750", descriptionBytes)
 	}
-	if schemaBytes > 6500 {
-		t.Errorf("tool input schemas = %d bytes, want at most 6500", schemaBytes)
+	if schemaBytes > 6700 {
+		t.Errorf("tool input schemas = %d bytes, want at most 6700", schemaBytes)
 	}
 }
 

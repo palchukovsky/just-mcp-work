@@ -363,8 +363,9 @@ to keep the native configuration and its manifest consistent.
 `init` asks "Should JMW offer shell tools to your AI agents?" Pass
 `--shell enabled|disabled` to answer without a prompt. It records the mode as
 `"shell": "enabled"` or `"shell": "disabled"` in `.just-mcp-work.json` beside
-the runner selections. Enabled offers the three shell tools; disabled removes
-them from the server's tool list and generated instructions. See
+the runner selections. Enabled offers the three shell tools and lets a task run
+get its own environment variables through `env`; disabled removes the tools from
+the server's tool list and generated instructions, and refuses `env`. See
 [SECURITY.md](../SECURITY.md#shell-escape-hatch) for the boundary.
 
 A later `init` offers the recorded mode as `current`; `--keep-recorded` keeps
@@ -400,7 +401,8 @@ managed client permissions.
 `permissions.allow` in `.cursor/cli.json` when they are managed. Cursor CLI
 entries use `Mcp(just-mcp-work:<tool>)`. With `allow`, the three shell tools
 are in Cursor CLI's allow list; with `ask`, they are absent, so Cursor CLI
-prompts. The twelve task tools are always allowed. Cursor CLI's `deny` list
+prompts. The twelve task tools are always allowed, so `ask` does not make a
+client confirm the `env` of a task run. Cursor CLI's `deny` list
 is only created empty when absent, never otherwise touched. The Claude Code list
 also gets `Read(~/.local/state/just-mcp-work/**)`
 (`Read(~/AppData/Local/just-mcp-work/**)` on Windows), so that Claude Code can

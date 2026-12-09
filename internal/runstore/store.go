@@ -44,7 +44,9 @@ var ErrFinalMetadataPersistence = errors.New("final run metadata persistence fai
 // was started under; a record whose profile this release does not recognize,
 // such as the retired unknown family of an earlier one, reads back as no
 // declared profile rather than as the family it names. TaskTimeoutDefault marks
-// a TaskTimeoutMS the call did not set: it is the server's own limit.
+// a TaskTimeoutMS the call did not set: it is the server's own limit. EnvNames
+// lists the variables the call set; their values may be secrets and are never
+// recorded.
 //
 //nolint:govet // Field order follows the stable on-disk metadata schema.
 type Meta struct {
@@ -54,6 +56,7 @@ type Meta struct {
 	Runner             string            `json:"runner,omitempty"`
 	TaskID             string            `json:"task_id,omitempty"`
 	Args               []string          `json:"args,omitempty"`
+	EnvNames           []string          `json:"env_names,omitempty"`
 	CWD                string            `json:"cwd,omitempty"`
 	WriteScope         []string          `json:"write_scope,omitempty"`
 	AIProfile          aiprofile.Profile `json:"ai_profile,omitzero"`
@@ -227,6 +230,7 @@ func (s *Store) Begin(meta Meta) (*Handle, error) {
 	meta.OwnerPID = os.Getpid()
 	meta.OwnerIdentity = ProcessIdentity(meta.OwnerPID)
 	meta.Args = append([]string(nil), meta.Args...)
+	meta.EnvNames = append([]string(nil), meta.EnvNames...)
 	meta.WriteScope = append([]string(nil), meta.WriteScope...)
 	if _, err := s.encodeMeta(meta); err != nil {
 		return nil, fmt.Errorf("validate initial run metadata: %w", err)

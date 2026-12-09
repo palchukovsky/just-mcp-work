@@ -110,16 +110,21 @@ func TestDeniedWriteReportsOnlyScopedRefusals(t *testing.T) {
 func TestRunMetaReturnsDeepCopy(t *testing.T) {
 	run := &Run{meta: runstore.Meta{
 		Args:       []string{"argument"},
+		EnvNames:   []string{"NAME"},
 		WriteScope: []string{"/scope"},
 	}}
 
 	snapshot := run.Meta()
 	snapshot.Args[0] = "changed argument"
+	snapshot.EnvNames[0] = "CHANGED"
 	snapshot.WriteScope[0] = "/changed-scope"
 
 	meta := run.Meta()
 	if !slices.Equal(meta.Args, []string{"argument"}) {
 		t.Fatalf("Meta Args after caller mutation = %q, want independent copy", meta.Args)
+	}
+	if !slices.Equal(meta.EnvNames, []string{"NAME"}) {
+		t.Fatalf("Meta EnvNames after caller mutation = %q, want independent copy", meta.EnvNames)
 	}
 	if !slices.Equal(meta.WriteScope, []string{"/scope"}) {
 		t.Fatalf("Meta WriteScope after caller mutation = %q, want independent copy", meta.WriteScope)

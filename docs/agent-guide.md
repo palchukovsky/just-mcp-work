@@ -654,9 +654,10 @@ next step; an absent field has nothing to say.
 
 What you sent and what rarely matters stays out of the receipt and in `get_run`:
 
-- the command: `project_path`, `task_id`, `args`, `cwd`, the effective absolute
-  paths of a `write_scope`, and `worktree_root`, the root of the server that
-  recorded the run, the same for all its runs;
+- the command: `project_path`, `task_id`, `args`, `env_names`, the names of the
+  variables the call set, `cwd`, the effective absolute paths of a
+  `write_scope`, and `worktree_root`, the root of the server that recorded the
+  run, the same for all its runs;
 - the verdict: `status`, `ok`, `completed`, `error`, `started_at`, `ended_at`,
   `duration_ms`, and `exit_code`, which means nothing until `completed` is true;
 - the limit: `task_timeout_ms`, with `task_timeout_default: true` when the call
@@ -681,6 +682,14 @@ A program that has to prove that a gate passed reads this record, not a receipt.
   repository's main checkout, `VIRTUAL_ENV`, `VIRTUAL_ENV_PROMPT`, and the
   environment's directory in `PATH` are removed, as `deactivate` does, so a
   Python recipe uses the worktree's own `.venv`.
+- `run_task` and `start_task` take `env`, an object of variables for that one
+  run, such as `{"JAVA_HOME": "/opt/jdk"}`. They win over everything the run
+  gets otherwise. The runner itself is still found through the server's own
+  `PATH`. Only a workspace with [shell mode](setup.md#shell-mode) enabled accepts
+  `env`; elsewhere the call is refused before a run exists. JMW records the
+  names, as `env_names` in `get_run`, and never the values; a value the task
+  prints is in its log like any other output. A shell command has no `env`: it
+  sets its variables in its own text.
 - Standard input is empty. A command that reads it gets the end of input at
   once.
 - A run has no controlling terminal. On Unix it starts in a session of its own,
@@ -827,11 +836,11 @@ Discovery:
 Execution:
 
 - **`run_task`** - run a discovered task and wait a bounded time. Inputs:
-  `project_path`, `task_id`, `arguments`, `write_scope`, `task_timeout_ms`, `max_wait_ms`,
-  `tail_bytes`.
+  `project_path`, `task_id`, `arguments`, `env`, `write_scope`,
+  `task_timeout_ms`, `max_wait_ms`, `tail_bytes`.
 - **`start_task`** - background; returns a `run_id` and reports nothing more, so
   follow it with `wait_run`. Inputs: `project_path`, `task_id`, `arguments`,
-  `write_scope`, `task_timeout_ms`.
+  `env`, `write_scope`, `task_timeout_ms`.
 - **`define_shell_block`** - only with shell mode enabled; define an ad-hoc
   shell block for this session.
   Inputs: `command`, `argv`, `working_directory`. Exactly one of `command` and
