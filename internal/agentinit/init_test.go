@@ -242,7 +242,7 @@ func TestApplyWritesAgentGuide(t *testing.T) {
 				manifestPath := filepath.Join(dir, manifestFile)
 				assertSameFileMode(t, path, policy.Path(dir))
 				assertFileMode(t, manifestPath, 0o600)
-				assertSameFileMode(t, filepath.Dir(path), filepath.Dir(manifestPath))
+				assertCreatedDirMode(t, filepath.Dir(manifestPath), 0o750)
 			}
 		})
 	}
@@ -1531,6 +1531,103 @@ func TestRemoveCodexConfigPreservesMiddleForeignBoundary(t *testing.T) {
 			}
 			if parsed.Title != "keep" || !parsed.Other.Enabled {
 				t.Fatalf("cleaned foreign Codex values = %#v", parsed)
+			}
+		})
+	}
+}
+
+func TestRemoveCodexConfigRefusesOperatorTextAfterBlock(t *testing.T) {
+	block := strings.Join(
+		[]string{codexBegin, codexTable, `command = "just-mcp-work"`, codexEnd},
+		"\n",
+	)
+	key := `token = "s3cret"`
+	for _, testCase := range []struct {
+		name   string
+		before string
+		// refusedLine is the line the error names; 0 means removal goes ahead.
+		refusedLine int
+	}{
+		{name: "key", before: block + "\n" + key + "\n", refusedLine: 5},
+		{
+			name:        "key after comment and blank line",
+			before:      block + "\n# note\n\n" + key + "\n",
+			refusedLine: 7,
+		},
+		{
+			name:        "CRLF",
+			before:      strings.ReplaceAll(block, "\n", "\r\n") + "\r\n" + key + "\r\n",
+			refusedLine: 5,
+		},
+		{
+			name:        "end marker tail",
+			before:      block + " [other] " + key + "\n" + key + "\n",
+			refusedLine: 4,
+		},
+		{
+			name:        "non-breaking space after end marker",
+			before:      block + "\u00a0\n[other]\n",
+			refusedLine: 4,
+		},
+		{
+			name:        "key the preceding table also holds",
+			before:      "[other]\n" + `token = "keep"` + "\n" + block + "\n" + key + "\n",
+			refusedLine: 7,
+		},
+		{
+			name:   "array table after comment and blank line",
+			before: block + "\n# note\n\n[[other]]\n" + key + "\n",
+		},
+		{name: "blank end marker tail", before: block + " \t\n[other]\n" + key + "\n"},
+		{name: "comment end marker tail", before: block + " # note\n[other]\n" + key + "\n"},
+		{name: "end of file", before: `title = "keep"` + "\n" + block},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			_, _, err := removeCodexConfig([]byte(testCase.before))
+			if testCase.refusedLine == 0 {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			want := fmt.Sprintf("line %d ", testCase.refusedLine)
+			if err == nil || !strings.Contains(err.Error(), want) ||
+				strings.Contains(err.Error(), "s3cret") {
+				t.Fatalf("removeCodexConfig() error = %v, want %q without the value", err, want)
+			}
+		})
+	}
+}
+
+func TestApplyCleanupRefusesOperatorKeyAfterManagedTOMLBlock(t *testing.T) {
+	for _, testCase := range []struct {
+		agent     string
+		path      string
+		errorPath string
+	}{
+		{agent: "codex", path: codexConfig, errorPath: filepath.FromSlash(codexConfig)},
+		{agent: "grok", path: ".grok/config.toml", errorPath: ".grok/config.toml"},
+	} {
+		t.Run(testCase.agent, func(t *testing.T) {
+			root := t.TempDir()
+			options := nativeTestOptions(t, root, testCase.agent)
+			if _, err := Apply(options); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(root, testCase.path)
+			before := append(readTestFile(t, path), []byte(`token = "s3cret"`+"\n")...)
+			writeTestFile(t, path, before)
+
+			options.WriteMCPConfig = false
+			_, err := Apply(options)
+			want := fmt.Sprintf("line %d after", bytes.Count(before, []byte("\n")))
+			if err == nil || !strings.Contains(err.Error(), testCase.errorPath) ||
+				!strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "s3cret") {
+				t.Fatalf("Apply() error = %v, want %s and %q without the value",
+					err, testCase.errorPath, want)
+			}
+			if after := readTestFile(t, path); !bytes.Equal(after, before) {
+				t.Fatalf("refused cleanup changed %s:\n%s", testCase.path, after)
 			}
 		})
 	}
@@ -5230,6 +5327,17 @@ func assertSameFileMode(t *testing.T, path, referencePath string) {
 		t.Fatal(err)
 	}
 	assertFileMode(t, path, info.Mode().Perm())
+}
+
+// assertCreatedDirMode asserts that path has the mode a directory created with
+// perm gets under this process's umask.
+func assertCreatedDirMode(t *testing.T, path string, perm os.FileMode) {
+	t.Helper()
+	reference := filepath.Join(t.TempDir(), "reference")
+	if err := os.Mkdir(reference, perm); err != nil {
+		t.Fatal(err)
+	}
+	assertSameFileMode(t, path, reference)
 }
 
 func containsPath(paths []string, want string) bool {

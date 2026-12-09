@@ -234,6 +234,13 @@ A file left holding nothing but JMW state is removed, which can happen to
 `.claude/settings.json`. For the Codex, Grok,
 Antigravity, Cursor, and Claude configs, a safe in-workspace file symlink is retained
 with its target as an empty configuration instead of deleting the target.
+Cleaning `.codex/config.toml` or `.grok/config.toml` refuses, naming the line,
+when a key of your own follows the managed block, or when text other than a
+comment follows its end marker on the same line. The block holds the
+`just-mcp-work` server's table header, so removing it would move such a key
+into the table before it, or to the top level when no table comes before, and
+would turn that text into TOML. Delete such a key with its whole value or move
+it under a table header, delete such text, and run `init` again.
 Instruction files
 are never removed: an agent dropped from `--agents` keeps the block an earlier
 run wrote for it and goes on obeying it, so delete that block by hand once the

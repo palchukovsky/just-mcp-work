@@ -2699,6 +2699,9 @@ func removeCodexConfig(before []byte) ([]byte, bool, error) {
 		}
 		return before, false, nil
 	}
+	if rejectErr := rejectOperatorTextAfterCodexBlock(text); rejectErr != nil {
+		return nil, false, rejectErr
+	}
 	if rejectErr := rejectUnmanagedCodexServer(text[:start] + text[end:]); rejectErr != nil {
 		return nil, false, rejectErr
 	}
@@ -2732,6 +2735,47 @@ func codexBlockRange(text string) (int, int, bool, error) {
 		end = len(text) - len(suffix)
 	}
 	return start, end, true, nil
+}
+
+// rejectOperatorTextAfterCodexBlock refuses a removal that would hand the
+// operator's TOML after the managed block to another table. The block holds the
+// server table's header, so every key after it belongs to that table until the
+// next header; the rest of the end marker's line is comment text that removal
+// would make live unless it is a comment itself. The error names the line,
+// never its content, which may hold a secret.
+func rejectOperatorTextAfterCodexBlock(text string) error {
+	// TOML whitespace is space and tab; a CRLF line keeps its \r after the cut.
+	const blank = " \t\r"
+	markerEnd := strings.Index(text, codexEnd) + len(codexEnd)
+	line := strings.Count(text[:markerEnd], "\n") + 1
+	tail, rest, _ := strings.Cut(text[markerEnd:], "\n")
+	if tail = strings.Trim(tail, blank); tail != "" && !strings.HasPrefix(tail, "#") {
+		return fmt.Errorf(
+			"line %d holds text after the managed MCP block end marker, which removing "+
+				"the block would turn into TOML; delete that text, then run init again",
+			line,
+		)
+	}
+	for rest != "" {
+		var current string
+		current, rest, _ = strings.Cut(rest, "\n")
+		line++
+		current = strings.Trim(current, blank)
+		if current == "" || strings.HasPrefix(current, "#") {
+			continue
+		}
+		if strings.HasPrefix(current, "[") {
+			return nil
+		}
+		return fmt.Errorf(
+			"line %d after the managed MCP block belongs to its %s table, and removing "+
+				"the block would move it to another table; delete that key with its whole "+
+				"value or move it under a table header, then run init again",
+			line,
+			codexTable,
+		)
+	}
+	return nil
 }
 
 // rejectUnmanagedCodexServer refuses to take over a manually configured server
