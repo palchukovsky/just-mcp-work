@@ -62,14 +62,17 @@ The reviewed declarations provide these modes:
 
 | Mode | Surface | Caller arguments |
 | --- | --- | --- |
-| `safe` (default) | Four fixed commands | Rejected |
-| `all` | Safe plus three commands | Accepted only by `go:any` |
+| `safe` (default) | Four fixed commands | Packages for `go:test` only |
+| `all` | Safe plus three commands | The same, and any argv for `go:any` |
 | `disabled` | No Go commands | Not applicable |
 
 Safe exposes fixed `go build ./...`, `go test ./...`, `go vet ./...`, and
-`go mod download`. All adds fixed `go fmt ./...`, fixed `go mod tidy`, and
-`go:any`, which forwards any non-empty Go argv exactly. Disabled does not
-construct the Go runner, so it discovers and runs nothing.
+`go mod download`. `go:test` also takes package paths in place of `./...`. Each
+must start with `./`, stay below the module root, and may end in `/...`; flags,
+absolute paths, `.` and `..` segments, and import paths are refused. All adds
+fixed `go fmt ./...`, fixed `go mod tidy`, and `go:any`, which forwards any
+non-empty Go argv exactly. Disabled does not construct the Go runner, so it
+discovers and runs nothing.
 
 Safe mode reduces the exposed command surface; it does not create an isolation
 boundary. Tests execute code from the checkout, Go may invoke toolchains and

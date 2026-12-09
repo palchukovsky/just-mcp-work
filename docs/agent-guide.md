@@ -200,8 +200,11 @@ nothing explains itself without a second call.
   In `safe` mode every caller argument is refused. In `all` mode arguments
   are options; a bare word after `compose up` is another service to start.
 - **`go`** - `go:build`, `go:test`, `go:vet`, `go:mod:download`, and, in `all`
-  mode, `go:fmt`, `go:mod:tidy`, and `go:any`. Every fixed task rejects
-  arguments; only `go:any` forwards argv.
+  mode, `go:fmt`, `go:mod:tidy`, and `go:any`. In both modes `go:test` takes
+  packages in place of `./...`: `./internal/policy`, `./cmd/...`, or `./` for
+  the module root. Each must start with `./` and stay inside the module; flags
+  such as `-run` are refused. The other fixed tasks reject arguments; only
+  `go:any` forwards argv.
 - **`agent`** - `agent:codex` launches `codex exec`; `agent:claude` launches
   `claude -p`; `agent:grok` launches Grok Build (`grok --single`);
   `agent:antigravity` launches Antigravity CLI (`agy --print`). These tasks take
@@ -460,9 +463,10 @@ of runner modes.
 | `docker` | `safe`, `all`, `disabled` | `safe` |
 | `make` | `safe`, `all`, `disabled` | `safe` |
 
-In Go `safe` mode the four fixed tasks reject caller arguments outright. `all`
-adds `go:fmt`, `go:mod:tidy`, and the unrestricted `go:any`. `disabled` does
-not construct the runner at all, so nothing Go-related is discovered or run.
+In Go `safe` mode the only caller arguments are the packages of `go:test`; the
+other three fixed tasks reject arguments outright. `all` adds `go:fmt`,
+`go:mod:tidy`, and the unrestricted `go:any`. `disabled` does not construct the
+runner at all, so nothing Go-related is discovered or run.
 In just `safe` mode, only public recipes without `[confirm]` or `+` parameters,
 whose other parameters all have defaults or are `*` variadic, are listed, and
 caller arguments are rejected. `all` adds private, `[confirm]`, and

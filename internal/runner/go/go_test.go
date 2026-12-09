@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -49,8 +50,8 @@ func TestRegistrationDeclaresExactReviewedInitPrompt(t *testing.T) {
 		{
 			Mode:  runner.ModeSafe,
 			Label: "Reduced access (safe default)",
-			Description: "Allow only go build ./..., go test ./..., go vet ./..., and " +
-				"go mod download. These fixed tasks reject all caller arguments.",
+			Description: "Allow only go build ./..., go vet ./..., go mod download, and go test on " +
+				"./... or on packages inside the module, with no other caller arguments.",
 			Warning: "Runner modes reduce exposed commands; they are not a sandbox. go test " +
 				"executes code from the checkout, Go may run toolchains and helper programs, and " +
 				"go mod download may use the network and write the module cache.",
@@ -227,6 +228,84 @@ func TestFixedTasksRejectEveryCallerArgument(t *testing.T) {
 				t.Fatalf("%s in %s mode accepted caller arguments", task.ID, mode)
 			}
 		}
+	}
+}
+
+func TestTestTaskTakesPackagesInsideTheModule(t *testing.T) {
+	dir := t.TempDir()
+	writeGoMod(t, dir)
+	for _, mode := range []runner.Mode{runner.ModeSafe, runner.ModeAll} {
+		r := resolvedGoRunner(t, mode)
+		tasks := listTasks(t, r, dir)
+		task := taskID(t, tasks, "go:test")
+		if len(task.Params) != 1 || task.Params[0].Name != "packages" ||
+			task.Params[0].Kind != runner.ParamStar {
+			t.Fatalf("go:test parameters in %s mode = %#v", mode, task.Params)
+		}
+		for _, packages := range [][]string{
+			{"./internal/policy"},
+			{"./cmd/..."},
+			{"./..."},
+			{"./"},
+			{"./internal/policy", "./internal/runner/...", "./with space;$x"},
+		} {
+			cmd, err := r.BuildCommand(t.Context(), dir, task, packages)
+			if err != nil {
+				t.Fatalf("BuildCommand(%q) in %s mode: %v", packages, mode, err)
+			}
+			if want := append([]string{"go", "test"}, packages...); !reflect.DeepEqual(cmd.Args, want) {
+				t.Fatalf("command args = %#v, want %#v", cmd.Args, want)
+			}
+		}
+		for _, id := range []string{"go:build", "go:vet", "go:mod:download"} {
+			fixed := taskID(t, tasks, id)
+			if _, err := r.BuildCommand(t.Context(), dir, fixed, []string{"./internal"}); err == nil {
+				t.Fatalf("%s in %s mode accepted a package", id, mode)
+			}
+			if fixed.Params != nil {
+				t.Fatalf("%s in %s mode declares parameters: %#v", id, mode, fixed.Params)
+			}
+		}
+	}
+}
+
+func TestTestTaskRefusesEverythingButPackagesInsideTheModule(t *testing.T) {
+	dir := t.TempDir()
+	writeGoMod(t, dir)
+	r := resolvedGoRunner(t, runner.ModeSafe)
+	task := taskID(t, listTasks(t, r, dir), "go:test")
+	for name, argument := range map[string]string{
+		"empty":                     "",
+		"blank":                     " ",
+		"flag":                      "-run=TestX",
+		"flag with a program":       "-exec=./tool",
+		"absolute path":             "/etc",
+		"parent":                    "..",
+		"parent of the module":      "./../other",
+		"parent inside a path":      "./internal/../../other",
+		"parent before a wildcard":  "./../...",
+		"dot segment":               "./internal/./policy",
+		"dot":                       ".",
+		"empty segment":             "./internal//policy",
+		"trailing separator":        "./internal/",
+		"import path":               "github.com/other/module",
+		"standard library":          "os/...",
+		"module-relative import":    "internal/policy",
+		"wildcard inside a path":    "./.../policy",
+		"wildcard inside a segment": "./internal/pol...",
+		"backslash separator":       `./..\sibling`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := r.BuildCommand(t.Context(), dir, task, []string{"./internal", argument})
+			if err == nil {
+				t.Fatalf("go:test accepted %q", argument)
+			}
+			for _, want := range []string{"packages inside the module", strconv.Quote(argument)} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("refusal = %q, want it to contain %q", err, want)
+				}
+			}
+		})
 	}
 }
 

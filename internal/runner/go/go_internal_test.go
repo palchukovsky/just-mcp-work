@@ -28,7 +28,7 @@ func TestCatalogRejectsInvalidGoCommandTables(t *testing.T) {
 		{name: "empty"},
 		{name: "duplicate", specs: []taskSpec{valid, valid}},
 		{
-			name: "declared policy",
+			name: "packages without a place in argv",
 			specs: []taskSpec{{
 				ID:          "build",
 				Name:        "build",
@@ -36,6 +36,19 @@ func TestCatalogRejectsInvalidGoCommandTables(t *testing.T) {
 				Command:     []string{"build"},
 				Access: map[runner.Mode]runner.ArgumentPolicy{
 					runner.ModeSafe: runner.ArgumentsDeclared,
+					runner.ModeAll:  runner.ArgumentsDeclared,
+				},
+			}},
+		},
+		{
+			name: "packages in one mode only",
+			specs: []taskSpec{{
+				ID:          "test",
+				Name:        "test",
+				Description: "Test.",
+				Command:     []string{"test", allPackages},
+				Access: map[runner.Mode]runner.ArgumentPolicy{
+					runner.ModeSafe: runner.ArgumentsRejected,
 					runner.ModeAll:  runner.ArgumentsDeclared,
 				},
 			}},
