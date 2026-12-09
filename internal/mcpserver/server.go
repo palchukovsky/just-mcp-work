@@ -1745,9 +1745,7 @@ func (s *Server) startRun(
 		reason := fmt.Errorf("prepare process: %w", context.Cause(ctx))
 		return nil, s.cancel(handle, reason)
 	}
-	if err := s.leaveMainCheckoutVenv(cmd, handle.Meta); err != nil {
-		return nil, s.reject(handle, err)
-	}
+	s.leaveMainCheckoutVenv(cmd, handle.Meta)
 	if declaredWriteScope != nil {
 		refusal := s.confineRun(ctx, handle, cmd, declaredWriteScope, runnerWriteScope)
 		if refusal != nil {

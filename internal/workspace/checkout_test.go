@@ -55,6 +55,8 @@ func TestMayLieInMainCheckout(t *testing.T) {
 		{name: "submodule of another repository", path: submodule, dir: worktree},
 		{name: "no checkout", path: plain, dir: worktree},
 		{name: "a run outside any checkout", path: mainDir, dir: plain},
+		{name: "a run in a main checkout", path: unrelated, dir: mainDir},
+		{name: "a run in a submodule", path: unrelated, dir: submodule},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			got, err := MayLieInMainCheckout(testCase.path, testCase.dir)

@@ -40,21 +40,22 @@ func nearestCheckout(dir string) (string, fs.FileInfo, error) {
 }
 
 // MayLieInMainCheckout reports whether path may lie in the main checkout of the
-// repository whose linked worktree holds dir. It is for a worktree that
-// ResolveActiveWorktree or MainRoot refuses: it validates nothing and takes one
-// side's word, so a worktree that names the repository of a checkout around path
-// is enough, and so is a repository that names the worktree.
+// repository whose linked worktree holds dir. It is for a directory where
+// ResolveActiveWorktree or MainRoot fails or finds no linked worktree: it
+// validates nothing and takes one side's word, so a worktree that names the
+// repository of a checkout around path is enough, and so is a repository that
+// names the worktree. A checkout with a .git directory is a main one itself.
 func MayLieInMainCheckout(path, dir string) (bool, error) {
-	path, err := canonicalPathWithMissing(path)
+	dir, err := canonicalPathWithMissing(dir)
 	if err != nil {
 		return false, err
 	}
-	dir, err = canonicalPathWithMissing(dir)
-	if err != nil {
+	worktree, marker, err := nearestCheckout(dir)
+	if err != nil || worktree == "" || marker.IsDir() {
 		return false, err
 	}
-	worktree, _, err := nearestCheckout(dir)
-	if err != nil || worktree == "" || canonicalPathWithin(worktree, path) {
+	path, err = canonicalPathWithMissing(path)
+	if err != nil || canonicalPathWithin(worktree, path) {
 		return false, err
 	}
 	repository, _, err := namedRepository(worktree)

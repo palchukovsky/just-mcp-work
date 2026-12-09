@@ -58,20 +58,35 @@ func addTaskEnv(cmd *exec.Cmd, env map[string]string) {
 // command that runs in one of its linked worktrees. The server inherits
 // VIRTUAL_ENV from the shell that started it, and a tool that honors it would
 // install the worktree's package into the main checkout's environment. The
-// command loses what deactivate removes, so it finds the worktree's own .venv.
-func (s *Server) leaveMainCheckoutVenv(cmd *exec.Cmd, meta runstore.Meta) error {
+// command loses what deactivate removes, so it finds the worktree's own .venv. It
+// loses the same when the environment only may be the main checkout's: a run in a
+// worktree the server cannot make out has to start all the same.
+func (s *Server) leaveMainCheckoutVenv(cmd *exec.Cmd, meta runstore.Meta) {
 	venv := os.Getenv("VIRTUAL_ENV")
 	if venv == "" {
-		return nil
+		return
 	}
 	foreign, err := belongsToMainCheckout(venv, meta.CWD)
-	if err != nil {
-		return fmt.Errorf("check VIRTUAL_ENV %q for a run in %s: %w", venv, meta.CWD, err)
-	}
-	if !foreign {
-		return nil
+	if err == nil && !foreign {
+		return
 	}
 	cmd.Env = withoutVenv(cmd.Environ(), venv)
+	if name := cmd.Args[0]; filepath.Base(name) == name && isVenvBin(filepath.Dir(cmd.Path), venv) {
+		// Go found the bare name in the server's own PATH as it made the command.
+		cmd.Path, cmd.Err = lookPathOutside(venv, name)
+	}
+	if err != nil {
+		s.config.Logger.Warn(
+			"cannot tell whose virtual environment is active; the run goes without it",
+			"run_id",
+			meta.RunID,
+			"virtual_env",
+			venv,
+			"error",
+			err,
+		)
+		return
+	}
 	s.config.Logger.Info(
 		"kept the main checkout's virtual environment out of a worktree run",
 		"run_id",
@@ -79,53 +94,60 @@ func (s *Server) leaveMainCheckoutVenv(cmd *exec.Cmd, meta runstore.Meta) error 
 		"virtual_env",
 		venv,
 	)
-	return nil
 }
 
 // belongsToMainCheckout reports whether path lies in the main checkout of the
 // linked worktree that holds dir, and not in that worktree, which may itself
-// lie inside the main checkout. A worktree that cannot be resolved is an error
-// only for a path that may be in the main checkout: no other path is at risk.
+// lie inside the main checkout. Where Git's files do not make a sound worktree,
+// it is enough that path may lie there.
 func belongsToMainCheckout(path, dir string) (bool, error) {
-	mainRoot, worktreeRoot, resolveErr := linkedCheckouts(dir)
-	if resolveErr == nil && mainRoot == "" {
-		return false, nil
-	}
 	// Only the parent is resolved: .venv itself may be a link out of the checkout
 	// that owns it.
-	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
+	parent := filepath.Dir(path)
+	worktree, linked, err := workspace.ResolveActiveWorktree(dir)
+	mainRoot := ""
+	if err == nil && linked {
+		mainRoot, err = worktree.MainRoot()
+	}
+	if err != nil || !linked {
+		atRisk, riskErr := workspace.MayLieInMainCheckout(parent, dir)
+		if riskErr != nil {
+			return false, fmt.Errorf("find the main checkout: %w", errors.Join(err, riskErr))
+		}
+		return atRisk, nil
+	}
+	if mainRoot == "" {
+		// A bare repository has no main checkout.
+		return false, nil
+	}
+	parent, err = filepath.EvalSymlinks(parent)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
-		return false, errors.Join(resolveErr, fmt.Errorf("resolve its directory: %w", err))
+		return false, fmt.Errorf("resolve the directory of %q: %w", path, err)
 	}
-	if resolveErr != nil {
-		atRisk, err := workspace.MayLieInMainCheckout(parent, dir)
-		if err != nil || atRisk {
-			return false, errors.Join(resolveErr, err)
-		}
-		return false, nil
-	}
-	return lexicallyWithin(mainRoot, parent) && !lexicallyWithin(worktreeRoot, parent), nil
+	return lexicallyWithin(mainRoot, parent) && !lexicallyWithin(worktree.Root, parent), nil
 }
 
-// linkedCheckouts returns the main checkout and the root of the linked worktree
-// that holds dir. The main checkout is empty when no linked worktree holds dir or
-// its repository is bare.
-func linkedCheckouts(dir string) (string, string, error) {
-	worktree, linked, err := workspace.ResolveActiveWorktree(dir)
-	if err != nil {
-		return "", "", fmt.Errorf("resolve the worktree: %w", err)
+// lookPathOutside finds the executable name in the server's PATH as Go does, but
+// not in venv. A relative directory is passed over: Go runs nothing from one.
+func lookPathOutside(venv, name string) (string, error) {
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if !filepath.IsAbs(dir) || isVenvBin(dir, venv) {
+			continue
+		}
+		if path, err := exec.LookPath(filepath.Join(dir, name)); err == nil {
+			return path, nil
+		}
 	}
-	if !linked {
-		return "", "", nil
-	}
-	mainRoot, err := worktree.MainRoot()
-	if err != nil {
-		return "", "", fmt.Errorf("resolve the main checkout: %w", err)
-	}
-	return mainRoot, worktree.Root, nil
+	return name, &exec.Error{Name: name, Err: exec.ErrNotFound}
+}
+
+// isVenvBin reports whether dir is what activating venv puts on PATH.
+func isVenvBin(dir, venv string) bool {
+	dir = filepath.Clean(dir)
+	return dir == filepath.Join(venv, "bin") || dir == filepath.Join(venv, "Scripts")
 }
 
 func lexicallyWithin(root, path string) bool {
@@ -144,8 +166,7 @@ func withoutVenv(env []string, venv string) []string {
 			continue
 		case strings.EqualFold(name, "PATH"):
 			dirs := slices.DeleteFunc(filepath.SplitList(value), func(dir string) bool {
-				dir = filepath.Clean(dir)
-				return dir == filepath.Join(venv, "bin") || dir == filepath.Join(venv, "Scripts")
+				return isVenvBin(dir, venv)
 			})
 			entry = name + "=" + strings.Join(dirs, string(filepath.ListSeparator))
 		}
