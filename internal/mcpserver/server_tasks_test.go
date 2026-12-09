@@ -831,7 +831,7 @@ func TestListLimitUsesCallersDefault(t *testing.T) {
 // task selector, so an agent can trust one call instead of fetching the whole
 // catalog and filtering it again on its own side.
 func TestListTasksSelectorsSelectServerSide(t *testing.T) {
-	server := newCatalogTestServer(t)
+	server := newRunnerTestServer(t, t.TempDir(), catalogRunner{}, unavailableToolRunner{})
 	for name, testCase := range map[string]struct {
 		input        listTasksInput
 		wantIDs      []string
@@ -959,7 +959,7 @@ func TestListTasksSelectorsSelectServerSide(t *testing.T) {
 			wantPruned: taskPruned{Visibility: 2, Name: 4},
 		},
 		"runner filter does not make an exact name unknown": {
-			input:      listTasksInput{ProjectPath: ".", Runner: "absent", Names: []string{"build"}},
+			input:      listTasksInput{ProjectPath: ".", Runner: "fake", Names: []string{"build"}},
 			wantIDs:    []string{},
 			wantPruned: taskPruned{Runner: 6},
 		},

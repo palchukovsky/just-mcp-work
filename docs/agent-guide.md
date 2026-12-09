@@ -1032,8 +1032,17 @@ preflight refuses and names the files and the widened selection.
   reported a discovery error or warning for the project, the message includes
   it after `; <runner> discovery error:` or `; <runner> discovery warning:`;
   this may explain the absence but does not rule out the causes above.
-- `task_id must be namespaced as <runner>:<task>` - the bare task name was
-  sent. Use the `task_id` field, not `name`.
+- `task_id "..." must be namespaced as <runner>:<task>` - the bare task name was
+  sent. Use the `task_id` field of the listing, not `name`; the message ends
+  with the full ID when the project has a task of that name.
+- `unknown parameter "...", did you mean "..."?` - the call used a name the
+  tool does not have. The message lists every parameter of the tool. A wrong
+  name is never taken as an alias, so send the call again with the right one.
+- `unknown runner "..."` - no runner has that name. `list_tasks`,
+  `list_projects`, and a launch refuse it alike; the runner names are in
+  `list_projects`.
+- `runner "..." is disabled by the workspace policy` - the operator turned that
+  runner off, so its tasks are withheld. Do not rebuild them in a shell.
 - An empty task list with a project warning - the build tool is missing on this
   host. Nothing in the checkout is broken.
 - `status: error` on a project - read `errors`. Under a runner name a task file

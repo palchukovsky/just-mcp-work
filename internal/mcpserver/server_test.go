@@ -924,12 +924,13 @@ func TestListTasksExplainsAnEmptyRunner(t *testing.T) {
 		t.Fatalf("warnings = %#v", output.Warnings)
 	}
 
+	server = newRunnerTestServer(t, t.TempDir(), unavailableToolRunner{}, catalogRunner{})
 	_, filtered, err := server.listTasks(context.Background(), nil, listTasksInput{
 		ProjectPath: ".",
-		Runner:      "absent",
+		Runner:      "catalog",
 	})
-	if err != nil {
-		t.Fatalf("filtered list_tasks: %v", err)
+	if err != nil || filtered.Error != nil {
+		t.Fatalf("filtered list_tasks: %#v, %v", filtered.Error, err)
 	}
 	if len(filtered.Warnings) != 0 {
 		t.Fatalf("filtered warnings = %#v, want only the requested runner", filtered.Warnings)

@@ -340,7 +340,10 @@ func (s *Server) newMCPServer() (*mcp.Server, error) {
 			Logger:       s.config.Logger,
 		},
 	)
-	mcp.AddTool(
+	parameters := make(toolParameters)
+	server.AddReceivingMiddleware(parameters.explainUnknown)
+	addTool(
+		parameters,
 		server,
 		&mcp.Tool{
 			Name:        "list_projects",
@@ -348,7 +351,8 @@ func (s *Server) newMCPServer() (*mcp.Server, error) {
 		},
 		recoverTool(withUpdateNotification(s, s.listProjects)),
 	)
-	mcp.AddTool(
+	addTool(
+		parameters,
 		server,
 		&mcp.Tool{
 			Name:        "list_tasks",
@@ -356,7 +360,8 @@ func (s *Server) newMCPServer() (*mcp.Server, error) {
 		},
 		recoverTool(withUpdateNotification(s, s.listTasks)),
 	)
-	mcp.AddTool(
+	addTool(
+		parameters,
 		server,
 		&mcp.Tool{
 			Name: "run_task",
@@ -366,7 +371,8 @@ func (s *Server) newMCPServer() (*mcp.Server, error) {
 		},
 		recoverTool(withUpdateNotification(s, s.runTask)),
 	)
-	mcp.AddTool(
+	addTool(
+		parameters,
 		server,
 		&mcp.Tool{
 			Name: "start_task",
@@ -379,7 +385,8 @@ func (s *Server) newMCPServer() (*mcp.Server, error) {
 	)
 	switch s.config.Shell {
 	case policy.ShellEnabled:
-		mcp.AddTool(
+		addTool(
+			parameters,
 			server,
 			&mcp.Tool{
 				Name:        defineShellBlockTool,
@@ -387,7 +394,8 @@ func (s *Server) newMCPServer() (*mcp.Server, error) {
 			},
 			recoverTool(withUpdateNotification(s, s.defineShellBlock)),
 		)
-		mcp.AddTool(
+		addTool(
+			parameters,
 			server,
 			&mcp.Tool{
 				Name:        runShellCommandTool,
@@ -395,7 +403,8 @@ func (s *Server) newMCPServer() (*mcp.Server, error) {
 			},
 			recoverTool(withUpdateNotification(s, s.runShellCommand)),
 		)
-		mcp.AddTool(
+		addTool(
+			parameters,
 			server,
 			&mcp.Tool{
 				Name:        startShellCommandTool,
@@ -406,12 +415,14 @@ func (s *Server) newMCPServer() (*mcp.Server, error) {
 	case policy.ShellDisabled:
 		server.AddReceivingMiddleware(refuseShellTools)
 	}
-	mcp.AddTool(
+	addTool(
+		parameters,
 		server,
 		&mcp.Tool{Name: "get_run", Description: "Get persisted metadata for one task run."},
 		recoverTool(withUpdateNotification(s, s.getRun)),
 	)
-	mcp.AddTool(
+	addTool(
+		parameters,
 		server,
 		&mcp.Tool{
 			Name:        "get_run_logs",
@@ -419,7 +430,8 @@ func (s *Server) newMCPServer() (*mcp.Server, error) {
 		},
 		recoverTool(withUpdateNotification(s, s.getRunLogs)),
 	)
-	mcp.AddTool(
+	addTool(
+		parameters,
 		server,
 		&mcp.Tool{
 			Name:        "search_run_logs",
@@ -427,7 +439,8 @@ func (s *Server) newMCPServer() (*mcp.Server, error) {
 		},
 		recoverTool(withUpdateNotification(s, s.searchRunLogs)),
 	)
-	mcp.AddTool(
+	addTool(
+		parameters,
 		server,
 		&mcp.Tool{
 			Name:        "get_run_status",
@@ -435,7 +448,8 @@ func (s *Server) newMCPServer() (*mcp.Server, error) {
 		},
 		recoverTool(withUpdateNotification(s, s.getRunStatus)),
 	)
-	mcp.AddTool(
+	addTool(
+		parameters,
 		server,
 		&mcp.Tool{
 			Name:        "wait_run",
@@ -443,7 +457,8 @@ func (s *Server) newMCPServer() (*mcp.Server, error) {
 		},
 		recoverTool(withUpdateNotification(s, s.waitRun)),
 	)
-	mcp.AddTool(
+	addTool(
+		parameters,
 		server,
 		&mcp.Tool{
 			Name:        "stop_run",
@@ -451,7 +466,8 @@ func (s *Server) newMCPServer() (*mcp.Server, error) {
 		},
 		recoverTool(withUpdateNotification(s, s.stopRun)),
 	)
-	mcp.AddTool(
+	addTool(
+		parameters,
 		server,
 		&mcp.Tool{
 			Name:        "list_runs",
@@ -459,7 +475,8 @@ func (s *Server) newMCPServer() (*mcp.Server, error) {
 		},
 		recoverTool(withUpdateNotification(s, s.listRuns)),
 	)
-	mcp.AddTool(
+	addTool(
+		parameters,
 		server,
 		&mcp.Tool{
 			Name:        "version_status",
@@ -723,6 +740,9 @@ func (s *Server) listTasks(
 		}, nil
 	}
 	limit, err := listLimit(input.Limit, taskListDefaultLimit)
+	if err == nil && input.Runner != "" {
+		_, err = s.runners.Lookup(input.Runner)
+	}
 	if err != nil {
 		return toolErrorResult(err), listTasksOutput{
 			AppliedFilter: applied,
@@ -1338,37 +1358,11 @@ func (s *Server) startTaskRun(
 	if err != nil {
 		return nil, stats, receiptForHandle(handle, s.reject(handle, err))
 	}
-	runnerName, _, found := strings.Cut(input.TaskID, ":")
-	if !found {
-		return nil, stats, runTaskOutput{
-			Result:     s.reject(handle, fmt.Errorf("task_id must be namespaced as <runner>:<task>")),
-			runDetails: receiptDetails(handle.WorktreeRoot(), handle.Meta.AIProfile, nil),
-		}
+	candidate, task, err := s.requestedTask(project, input)
+	if err != nil {
+		return nil, stats, receiptForHandle(handle, s.reject(handle, err))
 	}
-	candidate, ok := s.runners.Get(runnerName)
-	if !ok {
-		return nil, stats, receiptForHandle(
-			handle,
-			s.reject(handle, fmt.Errorf("unknown runner %q", runnerName)),
-		)
-	}
-	task, ok := taskByID(project.Tasks[runnerName], input.TaskID)
-	if !ok || task.Unavailable != "" {
-		message := fmt.Sprintf("unknown task_id %q for project %q", input.TaskID, input.ProjectPath)
-		if issue := project.Errors[runnerName]; issue != "" {
-			message += fmt.Sprintf("; %s discovery error: %s", runnerName, issue)
-		}
-		if issue := cmp.Or(task.Unavailable, project.Warnings[runnerName]); issue != "" {
-			message += fmt.Sprintf("; %s discovery warning: %s", runnerName, issue)
-		}
-		return nil, stats, runTaskOutput{
-			Result: s.reject(
-				handle,
-				errors.New(message),
-			),
-			runDetails: receiptDetails(handle.WorktreeRoot(), handle.Meta.AIProfile, nil),
-		}
-	}
+	runnerName := candidate.Name()
 	handle.Meta.Runner = runnerName
 	handle.Meta.CWD = project.Dir
 	if validationErr := validatePositionalTaskArguments(task, input.Arguments); validationErr != nil {
@@ -2226,6 +2220,53 @@ func (s *Server) reject(handle *runstore.Handle, reason error) executor.Result {
 		Status:     runstore.StatusSpawnError,
 		LogsReady:  true,
 	}
+}
+
+// requestedTask finds the task a launch names, with the runner that owns it.
+func (s *Server) requestedTask(
+	project workspace.Project,
+	input runTaskInput,
+) (runner.Runner, runner.Task, error) {
+	runnerName, _, namespaced := strings.Cut(input.TaskID, ":")
+	if !namespaced {
+		return nil, runner.Task{}, fmt.Errorf(
+			"task_id %q must be namespaced as <runner>:<task>%s",
+			input.TaskID,
+			namespacedTaskHint(project, input.TaskID),
+		)
+	}
+	candidate, err := s.runners.Lookup(runnerName)
+	if err != nil {
+		// A bare name may itself contain a colon, as in a module recipe.
+		return nil, runner.Task{}, fmt.Errorf("%w%s", err, namespacedTaskHint(project, input.TaskID))
+	}
+	task, found := taskByID(project.Tasks[runnerName], input.TaskID)
+	if found && task.Unavailable == "" {
+		return candidate, task, nil
+	}
+	message := fmt.Sprintf("unknown task_id %q for project %q", input.TaskID, input.ProjectPath)
+	if issue := project.Errors[runnerName]; issue != "" {
+		message += fmt.Sprintf("; %s discovery error: %s", runnerName, issue)
+	}
+	if issue := cmp.Or(task.Unavailable, project.Warnings[runnerName]); issue != "" {
+		message += fmt.Sprintf("; %s discovery warning: %s", runnerName, issue)
+	}
+	return nil, runner.Task{}, errors.New(message)
+}
+
+// namespacedTaskHint names the task IDs of the project that a bare name, sent
+// without its runner, could have meant. It is empty when there is none.
+func namespacedTaskHint(project workspace.Project, bareName string) string {
+	var hints []string
+	for _, name := range project.Runners {
+		if task, found := taskByID(project.Tasks[name], name+":"+bareName); found {
+			hints = append(hints, strconv.Quote(task.ID))
+		}
+	}
+	if len(hints) == 0 {
+		return ""
+	}
+	return "; did you mean " + strings.Join(hints, " or ") + "?"
 }
 
 func taskByID(tasks []runner.Task, wanted string) (runner.Task, bool) {

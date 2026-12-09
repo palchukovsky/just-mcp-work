@@ -431,6 +431,7 @@ func (c *Catalog) Resolve(selections []Selection) (*Registry, error) {
 	for _, registration := range c.registrations {
 		mode := selected[registration.name]
 		if mode == ModeDisabled {
+			registry.disabled = append(registry.disabled, registration.name)
 			continue
 		}
 		candidate, err := buildRegisteredRunner(registration, mode)
@@ -452,14 +453,27 @@ func (p PermissionDeclaration) allows(wanted Mode) bool {
 // Registry contains enabled runners keyed by their stable name. It can only be
 // produced by resolving a validated Catalog.
 type Registry struct {
-	runners map[string]Runner
-	ordered []Runner
+	runners  map[string]Runner
+	ordered  []Runner
+	disabled []string
 }
 
 // Get returns a runner by name.
 func (r *Registry) Get(name string) (Runner, bool) {
 	candidate, ok := r.runners[name]
 	return candidate, ok
+}
+
+// Lookup returns the runner a caller asked for. Its error tells a runner the
+// operator disabled from a name no runner has.
+func (r *Registry) Lookup(name string) (Runner, error) {
+	if candidate, ok := r.runners[name]; ok {
+		return candidate, nil
+	}
+	if slices.Contains(r.disabled, name) {
+		return nil, fmt.Errorf("runner %q is disabled by the workspace policy", name)
+	}
+	return nil, fmt.Errorf("unknown runner %q", name)
 }
 
 // All returns runners in registration order.

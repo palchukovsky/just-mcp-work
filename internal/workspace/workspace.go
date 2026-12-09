@@ -211,8 +211,8 @@ func (r *Registry) Discover(ctx context.Context, filter Filter) ([]Project, Prun
 	}
 	wantedRunners := make(map[string]struct{}, len(filter.Runners))
 	for _, name := range filter.Runners {
-		if _, found := r.runners.Get(name); !found {
-			return nil, Pruned{}, fmt.Errorf("unknown runner %q", name)
+		if _, lookupErr := r.runners.Lookup(name); lookupErr != nil {
+			return nil, Pruned{}, lookupErr //nolint:wrapcheck // The error already names the runner.
 		}
 		wantedRunners[name] = struct{}{}
 	}
