@@ -52,6 +52,13 @@ its only tool, `startup_status`, reports the reason and the fix, and no task or
 shell tool exists. A policy nested in a repository therefore overrides an
 enclosing workspace policy for sessions served inside that repository.
 
+`serve --root <dir>` limits discovery, task runs and shell working directories
+to `<dir>`. Without `--root` they reach the start directory (the worktree root
+inside a linked worktree) and everything below the directory that holds the
+policy, all of it under that one policy: a policy nested deeper does not apply
+to a project reached this way from outside. The limit is on where a run starts,
+not on what its process may touch.
+
 When a runner binary is missing, the runner omits the tasks that need it and
 reports a warning naming the binary; a missing agent CLI is named only to a
 request that asks for its task. Attempts to run those tasks are refused before

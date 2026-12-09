@@ -185,8 +185,11 @@ report the workspace root and every file they write or would write outside
 A client registration without `--root`, such as one user-level entry
 `just-mcp-work serve`, serves the directory the session starts in (the linked
 worktree root inside a worktree) and finds the policy by the search above.
-That lets one policy beside the main checkout serve all its worktrees.
-Entries written by `init` pin `serve --root <scope>` and serve that scope.
+That lets one policy beside the main checkout serve all its worktrees. Such a
+server also reaches everything below the directory that holds the policy, by
+absolute path: a session in a worktree of one repository can list and run the
+projects of the others. Entries written by `init` pin `serve --root <scope>`,
+serve that scope and reach nothing beyond it.
 
 It adds the canonical instruction block
 for the selected agents - Claude Code, Codex, Cursor, Grok, Antigravity CLI,
@@ -317,7 +320,8 @@ none|recommended|custom|both` and, with `custom` or `both`,
 the search for recommendations. A policy written before this question existed
 skips nothing beyond `.git` and `.just-mcp-work` until `init` runs again.
 `serve --exclude` adds entries for one server on top of the policy, matched
-from the directory `serve` runs on.
+from the directory `serve` runs on and, for the rest of the workspace a server
+without `--root` reaches, from the directory that holds the policy.
 
 ## AI families
 

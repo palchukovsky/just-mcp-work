@@ -1372,7 +1372,7 @@ func TestMCPServerInstructionsFollowTheShellMode(t *testing.T) {
 					// The short guide text and the full text word the clause differently.
 					clause := "use list_tasks with a project_path from list_projects"
 					if guidePath == "" {
-						clause = "Use the returned rel_path, or an absolute path inside the server root, " +
+						clause = "Use the returned rel_path, or an absolute path, " +
 							"as project_path for task tools."
 					}
 					if folded := strings.Join(strings.Fields(instructions), " "); !strings.Contains(

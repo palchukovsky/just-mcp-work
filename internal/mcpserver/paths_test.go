@@ -90,7 +90,7 @@ func checkoutLaunches() map[string]launchAt {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return runTaskOutput{Result: output.Result, Error: output.Error}
+		return runTaskOutput(output)
 	}
 	return map[string]launchAt{
 		"run_task": func(t *testing.T, server *Server, path string, scope []string) runTaskOutput {
@@ -163,7 +163,8 @@ func checkoutLaunches() map[string]launchAt {
 
 // TestLaunchToolsAcceptAbsolutePathsInsideTheRoot covers the form an agent knows
 // its own directory in. The record keeps the workspace-relative path, so the
-// history and the statistics of a project stay one whichever form was sent.
+// history and the statistics of a project stay one whichever form was sent. The
+// receipt of every tool says in cwd which of the checkouts the run worked in.
 func TestLaunchToolsAcceptAbsolutePathsInsideTheRoot(t *testing.T) {
 	for name, launch := range checkoutLaunches() {
 		t.Run(name, func(t *testing.T) {
@@ -173,6 +174,9 @@ func TestLaunchToolsAcceptAbsolutePathsInsideTheRoot(t *testing.T) {
 				receipt := launch(t, server, dir, nil)
 				if !receipt.OK {
 					t.Fatalf("%s at %s = %#v, want ok", name, dir, receipt)
+				}
+				if receipt.CWD != dir {
+					t.Errorf("%s at %s answered cwd %q", name, dir, receipt.CWD)
 				}
 				meta, err := server.store.Get(receipt.RunID)
 				if err != nil || meta.CWD != dir || meta.ProjectPath != relPath {

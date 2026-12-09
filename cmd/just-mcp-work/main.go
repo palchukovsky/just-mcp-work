@@ -344,6 +344,9 @@ func prepareStartup(
 		return state, mcpserver.NewRefusal(mcpserver.DiscoverySetupFailed, root, scope, err)
 	}
 	workspaceRegistry, err := workspace.NewRegistry(root, registry, excludes)
+	if err == nil && !options.RootExplicit {
+		err = placeInPolicyDir(workspaceRegistry, scope.PolicyDir, registry, policyExcludes, options)
+	}
 	if err != nil {
 		return state, mcpserver.NewRefusal(
 			mcpserver.DiscoverySetupFailed,
@@ -522,6 +525,34 @@ func discoveryExclusions(
 		exclusions = append(exclusions, workspace.Exclusion{Base: root, Pattern: pattern})
 	}
 	return exclusions, nil
+}
+
+// placeInPolicyDir lets a server whose root came from its start directory reach
+// the whole workspace its policy covers. A root the operator named stays the
+// limit. An --exclude pattern has no directory of its own there, so it counts
+// from the policy's.
+func placeInPolicyDir(
+	registry *workspace.Registry,
+	policyDir string,
+	runners *runner.Registry,
+	policyPatterns []string,
+	options serveOptions,
+) error {
+	excludes, err := discoveryExclusions(
+		agentinit.ScopeTrace{PolicyDir: policyDir},
+		policyPatterns,
+		policyDir,
+		options.Exclude,
+	)
+	if err != nil {
+		return err
+	}
+	whole, err := workspace.NewRegistry(policyDir, runners, excludes)
+	if err != nil {
+		return fmt.Errorf("cover the policy directory %s: %w", policyDir, err)
+	}
+	registry.PlaceIn(whole)
+	return nil
 }
 
 // loadWorkspacePolicy reads the workspace policy at root. An absent policy, or

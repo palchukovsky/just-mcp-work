@@ -54,7 +54,7 @@ by the next.
 
 ```mermaid
 flowchart TD
-    W["Workspace root<br/>--root, default cwd"]
+    W["Server root<br/>--root, default cwd"]
     P["Project<br/>rel_path -> project_path<br/>e.g. services/api"]
     R["Runner<br/>just | make | cmake | docker | go | agent"]
     T["Task<br/>task_id = runner:task"]
@@ -69,19 +69,25 @@ flowchart TD
     N -->|get_run_status, wait_run, search_run_logs, get_run_logs| L
 ```
 
-- **Workspace** - one root directory, fixed at server start. Discovery and runs
-  stay inside it. The server reads its policy and managed configuration from
-  the scope root: the nearest directory at or above the workspace root with a
-  regular `.just-mcp-work.json`. Inside a linked Git worktree the search runs
+- **Server root** - one directory, fixed at server start: `--root`, or the
+  directory the session started in, which inside a linked Git worktree is the
+  worktree root. Relative paths count from it.
+- **Workspace** - what discovery and runs stay inside. With `--root` it is the
+  server root. Without it, it also covers the scope root and everything below:
+  a session started in one worktree reaches the other repositories and worktrees
+  by absolute path. The scope root is where the server reads its policy and
+  managed configuration: the nearest directory at or above the server root with
+  a regular `.just-mcp-work.json`. Inside a linked Git worktree the search runs
   up to the worktree root, then continues from the main checkout upward;
   otherwise it runs to the filesystem root. `.mcp.json` plays no part. With no
   policy found, `serve` runs in refusal mode (see
   [Failure modes](#failure-modes)).
 - **Project** - a directory holding at least one runner. `list_projects`
-  returns its workspace-relative, slash-separated path as `rel_path`, with `.`
-  for the root itself. Pass that value unchanged as `project_path` to
-  `list_tasks`, `run_task`, or `start_task`. An absolute path inside the server
-  root names the same project; run records keep the relative form.
+  returns its slash-separated path as `rel_path`: relative to the server root,
+  with `.` for the root itself, and absolute for the rest of the workspace. Pass
+  that value unchanged as `project_path` to `list_tasks`, `run_task`, or
+  `start_task`. An absolute path inside the server root names the same project;
+  run records keep the relative form.
 - **Runner** - a backend detected in that directory that parses project data or
   provides a synthesized task table: `just`, `make`, `cmake`, `docker`, `go`,
   or `agent`.
@@ -129,8 +135,10 @@ refused at launch.
 
 ### Scan defaults and pruning
 
-`list_projects` scans depth 0-1 below the workspace root and skips
-dot-directories. Widen it deliberately:
+`list_projects` scans depth 0-1 below the server root and skips
+dot-directories. The answer names that root in `root`. When the workspace is
+wider, `rest_of_workspace` names its directory: pass the value as `path` to list
+the projects and worktrees outside the server root. Widen a scan deliberately:
 
 - `path` picks a subtree and re-bases the depth counter on it.
 - `max_depth` counts levels below `path`; `-1` is unlimited.
@@ -159,11 +167,11 @@ those recipes. JMW then suppresses the `just` runner in the included
 directories, so one recipe is never offered twice under two project paths.
 
 A linked Git worktree is discovered even when it sits outside the normal scan,
-and carries a `worktree.main_checkout` field with the workspace-relative path
-of its main checkout, `<outside-workspace>` when the repository lives outside
-the workspace, or `<bare-repository>` when it is a worktree of a bare
-repository. The two bracketed values are sentinels, not paths - do not try to
-resolve them.
+and carries a `worktree.main_checkout` field with the path of its main checkout,
+written like `rel_path`; `<outside-workspace>` when the repository lives outside
+the tree the row was found in, which for a row of the server's own root is that
+root; or `<bare-repository>` when it is a worktree of a bare repository. The two
+bracketed values are sentinels, not paths - do not try to resolve them.
 
 ### Status, errors, warnings
 
@@ -624,6 +632,10 @@ normal receipt with an explanation in `message`, not as a tool error.
   system's error for a process that failed to start, or `server shutdown` for a
   run stopped by shutdown - appends a process error to the status text, or
   gives the plain status text when no reason was recorded.
+- **Where it ran.** `cwd` is the directory the run worked in, on every tool that
+  launches or follows a run: it says which checkout a gate tested.
+  `worktree_root` is the root of the server that recorded the run, the same for
+  all its runs, and says nothing about the checkout.
 - **Write scope.** A scoped receipt carries the effective absolute paths as
   `write_scope`. The same list is persisted in the run's `meta.json`. Unscoped
   runs omit the field.
@@ -1040,10 +1052,11 @@ leave managed instruction files outside the current `--agents` selection,
 preflight refuses and names the files and the widened selection.
 
 - `invalid project path "..."` and `invalid working directory "..."` - the path
-  is empty or lies outside the server root, which the message names. A path
-  relative to another server's root is the usual cause: the same worktree is
-  `.wt/feature` under one root and `project/.wt/feature` under another. Send its
-  absolute path, which is valid under every root that contains it.
+  is empty or lies outside the server root and the workspace around it, which
+  the message names. A path relative to another server's root is the usual
+  cause: the same worktree is `.wt/feature` under one root and
+  `project/.wt/feature` under another. Send its absolute path, which is valid
+  for every server whose workspace contains it.
 - `unknown project_path "..."` - the path does not match the `rel_path` of any
   discovered project as `list_projects` returns it. A missing directory or
   another spelling of a real project, such as `./nested` for `nested`, lands

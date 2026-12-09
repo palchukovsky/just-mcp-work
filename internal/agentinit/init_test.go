@@ -2520,7 +2520,7 @@ func TestEnabledTextsKeepTheirBytes(t *testing.T) {
 	}{
 		"promptText": {
 			text: promptText,
-			want: "102428db1b3b388b051508d083a625c875203a2386d1288a700e1f6696098d9a",
+			want: "49440284118ecabc7db8a3cceb524e0fdf4a47644b7074722349594e3c60e0dc",
 		},
 		"shortPromptText": {
 			text: shortPromptText,
@@ -2745,8 +2745,8 @@ func TestPromptReferenceCarriesMovedToolDetails(t *testing.T) {
 				"the run works in, a linked worktree included, or to the server root outside any checkout;",
 			"task_timeout_ms on run_task, start_task, run_shell_command, and start_shell_command overrides",
 			"Task and shell execution",
-			"working_directory is workspace-relative, or absolute inside the server root, " +
-				"and defaults to that root.",
+			"working_directory is relative to the server root or absolute inside the workspace, " +
+				"and defaults to the server root.",
 			"argv blocks bypass the shell",
 			"arguments is accepted only with an argv block_id",
 			"carries the full argv of that run, starting with the argv the block fixed",
@@ -2769,7 +2769,9 @@ func TestPromptReferenceCarriesMovedToolDetails(t *testing.T) {
 			"for agent tasks, the agent state directory,",
 		"returns effective list as write_scope in receipt; " +
 			"macOS only, elsewhere scoped runs are refused.",
-		"returned rel_path, or an absolute path inside the server root, as project_path for task tools",
+		"returned rel_path, or an absolute path, as project_path for task tools",
+		"pass its value as path to list the other projects and worktrees",
+		"cwd is the directory the run worked in",
 		"first 160 runes of the first description line",
 		"drops runner metadata and run statistics",
 		"limit defaults to 50 and has a maximum of 200",

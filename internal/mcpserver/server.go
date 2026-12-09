@@ -530,7 +530,7 @@ func (s *Server) versionStatus(
 
 //nolint:govet // Field order follows the MCP request shape.
 type listProjectsInput struct {
-	Path          *string  `json:"path,omitempty" jsonschema:"path; default ."`
+	Path          *string  `json:"path,omitempty" jsonschema:"root-relative or absolute; default ."`
 	MaxDepth      *int     `json:"max_depth,omitempty" jsonschema:"depth; default 1, -1 unlimited"`
 	Runners       []string `json:"runners,omitempty"`
 	IncludeHidden *bool    `json:"include_hidden,omitempty" jsonschema:"hidden; default false"`
@@ -549,14 +549,16 @@ type projectOutput struct {
 // Worktree identifies a project as a linked Git worktree.
 type Worktree struct {
 	//nolint:lll // Struct tags must remain single string literals to preserve the MCP schema.
-	MainCheckout string `json:"main_checkout" jsonschema:"workspace-relative main checkout path, <outside-workspace>, or <bare-repository>"`
+	MainCheckout string `json:"main_checkout" jsonschema:"main checkout path, named like rel_path; <outside-workspace>, outside the tree this row was found in; or <bare-repository>"`
 }
 
-//nolint:govet // Field order follows the stable MCP JSON response shape.
+//nolint:govet,lll // Field order follows the stable MCP JSON response shape; the schema help text is one string per field.
 type listProjectsOutput struct {
-	Projects      []projectOutput     `json:"projects"`
-	AppliedFilter appliedFilterOutput `json:"applied_filter"`
-	Error         *toolError          `json:"error,omitempty"`
+	Projects        []projectOutput     `json:"projects"`
+	Root            string              `json:"root" jsonschema:"server root: the directory rel_path . names"`
+	RestOfWorkspace string              `json:"rest_of_workspace,omitempty" jsonschema:"the server root is only a part of this directory; pass it as path to list the rest, whose rel_path is absolute"`
+	AppliedFilter   appliedFilterOutput `json:"applied_filter"`
+	Error           *toolError          `json:"error,omitempty"`
 }
 
 //nolint:govet // Field order follows the stable MCP JSON response shape.
@@ -576,15 +578,18 @@ func (s *Server) listProjects(
 ) (*mcp.CallToolResult, listProjectsOutput, error) {
 	filter, applied := projectFilter(input)
 	filter.CallDeadline = runner.Deadline{Timeout: s.listDiscoveryTimeout}
+	output := listProjectsOutput{
+		Root:            s.workspace.Root(),
+		RestOfWorkspace: s.workspace.RestRoot(),
+	}
 	projects, pruned, err := s.workspace.Discover(ctx, filter)
 	if err != nil {
-		return toolErrorResult(err), listProjectsOutput{Error: newToolError(err)}, nil
+		output.Error = newToolError(err)
+		return toolErrorResult(err), output, nil
 	}
 	applied.Pruned = pruned
-	output := listProjectsOutput{
-		Projects:      make([]projectOutput, 0, len(projects)),
-		AppliedFilter: applied,
-	}
+	output.AppliedFilter = applied
+	output.Projects = make([]projectOutput, 0, len(projects))
 	for _, project := range projects {
 		output.Projects = append(
 			output.Projects,
@@ -1215,12 +1220,12 @@ type runTaskOutput struct {
 type runDetails struct {
 	Completed           *bool             `json:"completed,omitempty"`
 	Promoted            bool              `json:"promoted,omitempty"`
-	WorktreeRoot        string            `json:"worktree_root"`
+	WorktreeRoot        string            `json:"worktree_root" jsonschema:"server root"`
 	ProjectPath         string            `json:"project_path,omitempty"`
 	Runner              string            `json:"runner,omitempty"`
 	TaskID              string            `json:"task_id,omitempty"`
 	Args                []string          `json:"args,omitempty"`
-	CWD                 string            `json:"cwd,omitempty"`
+	CWD                 string            `json:"cwd,omitempty" jsonschema:"where the run worked"`
 	WriteScope          []string          `json:"write_scope,omitempty"`
 	AIProfile           aiprofile.Profile `json:"ai_profile,omitzero"`
 	PID                 int               `json:"pid,omitempty"`
@@ -1967,6 +1972,7 @@ func (s *Server) finishedReceipt(
 	}
 	meta := run.Meta()
 	details := receiptDetails(s.store.WorktreeRoot(), meta.AIProfile, stats)
+	details.CWD = meta.CWD
 	details.WriteScope = append([]string(nil), meta.WriteScope...)
 	details.StdoutBytes = meta.StdoutBytes
 	details.StderrBytes = meta.StderrBytes
@@ -2103,6 +2109,7 @@ func (s *Server) attachTails(result *executor.Result, tailBytes int64) {
 
 func receiptForHandle(handle *runstore.Handle, result executor.Result) runTaskOutput {
 	details := receiptDetails(handle.WorktreeRoot(), handle.Meta.AIProfile, nil)
+	details.CWD = handle.Meta.CWD
 	details.WriteScope = append([]string(nil), handle.Meta.WriteScope...)
 	return runTaskOutput{
 		Result:     result,
@@ -2157,6 +2164,7 @@ func (s *Server) runningReceipt(
 			meta.AIProfile,
 			nil,
 		)
+		fallbackDetails.CWD = meta.CWD
 		fallbackDetails.WriteScope = append([]string(nil), meta.WriteScope...)
 		return runTaskOutput{
 			Result:     result,

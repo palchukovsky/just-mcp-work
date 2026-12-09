@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -98,4 +99,83 @@ func testGit(t *testing.T, dir string, args ...string) string {
 		t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, output)
 	}
 	return string(output)
+}
+
+// TestServeFromAWorktreeListsTheWholeWorkspace starts sessions the way a
+// user-level client entry does: without --root, in a linked worktree of one of
+// the workspace's repositories.
+func TestServeFromAWorktreeListsTheWholeWorkspace(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeStartupPolicy(t, base)
+	linked := filepath.Join(base, "a", ".wt", "feature")
+	for _, name := range []string{"a", "b"} {
+		repository := filepath.Join(base, name)
+		if err := os.Mkdir(repository, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		module := []byte("module example.invalid/" + name + "\n\ngo 1.24\n")
+		if err := os.WriteFile(filepath.Join(repository, "go.mod"), module, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		testGit(t, repository, "init", "--quiet")
+		testGit(t, repository, "add", "--all")
+		testGit(t, repository, "commit", "--quiet", "--message", "Start")
+	}
+	testGit(t, filepath.Join(base, "a"), "worktree", "add", "--quiet", linked)
+
+	own := listedProjects(t, "", linked, ".")
+	if own.Root != linked || own.RestOfWorkspace != base ||
+		!slices.Equal(own.paths(), []string{"."}) {
+		t.Fatalf("own projects = %+v, want . under %s and the rest in %s", own, linked, base)
+	}
+	rest := listedProjects(t, "", linked, own.RestOfWorkspace)
+	want := []string{filepath.Join(base, "a"), filepath.Join(base, "b")}
+	if !slices.Equal(rest.paths(), want) {
+		t.Errorf("projects of the rest = %q, want %q", rest.paths(), want)
+	}
+	pinned := listedProjects(t, linked, linked, ".")
+	if pinned.Root != linked || pinned.RestOfWorkspace != "" {
+		t.Errorf("a server with --root = %+v, want nothing beyond %s", pinned, linked)
+	}
+}
+
+type projectListing struct {
+	Root            string `json:"root"`
+	RestOfWorkspace string `json:"rest_of_workspace"`
+	Projects        []struct {
+		RelPath string `json:"rel_path"`
+	} `json:"projects"`
+}
+
+func (l projectListing) paths() []string {
+	paths := make([]string, 0, len(l.Projects))
+	for _, project := range l.Projects {
+		paths = append(paths, filepath.FromSlash(project.RelPath))
+	}
+	return paths
+}
+
+func listedProjects(t *testing.T, root, dir, path string) projectListing {
+	t.Helper()
+	ctx, session, finish := startServeMCPInDir(t, root, "", dir)
+	result, callErr := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "list_projects",
+		Arguments: map[string]any{"path": path},
+	})
+	diagnostics, finishErr := finish()
+	if callErr != nil || finishErr != nil || result.IsError {
+		t.Fatalf("list_projects at %s = %+v, %v, %v: %s", path, result, callErr, finishErr, diagnostics)
+	}
+	data, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listing projectListing
+	if err := json.Unmarshal(data, &listing); err != nil {
+		t.Fatal(err)
+	}
+	return listing
 }

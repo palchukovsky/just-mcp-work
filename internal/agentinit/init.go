@@ -172,11 +172,14 @@ SPEND AS FEW TOKENS AS THE WORK ALLOWS
 REFERENCE
 
 Discovery
-- list_projects: path is a workspace-relative subtree (default .); max_depth
+- list_projects: path is a subtree of the server root (default .); max_depth
   defaults to 1 and -1 is unlimited; include_hidden defaults false; runners
   filters project runners. Excluded paths are operator-configured. Use the
-  returned rel_path, or an absolute path inside the server root, as project_path
-  for task tools.
+  returned rel_path, or an absolute path, as project_path for task tools.
+- root in the answer is the server root. rest_of_workspace appears when that root
+  is only a part of the workspace, such as the linked worktree the session
+  started in: pass its value as path to list the other projects and worktrees.
+  Their rel_path is absolute, and every tool takes it.
 - list_tasks: names selects exact task names or IDs; name_prefix is a
   case-sensitive prefix; query is a case-insensitive substring of the task name
   or description; visibility is
@@ -212,7 +215,9 @@ Task{{if .Shell}} and shell{{end}} execution
   synchronous call continued in the background; follow run_id with wait_run or
   get_run_status, never launch the task again. Receipt fields include status,
   exit_code (absent until the run has finished), message, run_id, duration_ms,
-  promoted, and optional output tails.
+  promoted, and optional output tails. cwd is the directory the run worked in,
+  which tells you which checkout it tested; worktree_root is only the root of
+  the server that recorded it.
 - Nothing notifies you when a background run finishes: call wait_run before you
   end your turn, and again while it answers running. A client may give up on a
   long call sooner than max_wait_ms - Codex after 300 s, Claude Code may move it
@@ -237,8 +242,8 @@ Task{{if .Shell}} and shell{{end}} execution
   argv as defined. Each value reaches an ordinary executable without quoting,
   splitting, expansion, or other shell handling; a Windows batch target - a .bat
   or .cmd file, cmd.exe, msiexec - parses the command line by its own rules.
-- working_directory is workspace-relative, or absolute inside the server root,
-  and defaults to that root.
+- working_directory is relative to the server root or absolute inside the
+  workspace, and defaults to the server root.
 {{end}}
 Run data
 {{if .Shell}}- write_scope on run_task, start_task, run_shell_command, and
