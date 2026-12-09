@@ -445,10 +445,12 @@ and trust it exactly as much as you trust the rest of that Makefile.
 `run_task`, `start_task`, `run_shell_command`, and `start_shell_command` accept
 an optional `write_scope`: paths relative to the root of the Git checkout that
 holds the run's directory, a linked worktree included, or to the server root
-when no checkout holds it. The scope belongs to that launch. It may accompany a
-`block_id`; `define_shell_block` does not store one. Omitting it or sending
-`null` preserves the unrestricted behavior and adds no field to the run's
-record.
+when no checkout holds it. That checkout may be rooted above the server root,
+`--root` included: a scope can then name its other directories, and still only
+narrows what the run may write without one. The scope belongs to that launch. It
+may accompany a `block_id`; `define_shell_block` does not store one. Omitting it
+or sending `null` preserves the unrestricted behavior and adds no field to the
+run's record.
 
 JMW rejects an empty list, an absolute or blank entry, an entry that escapes
 that checkout through `..`, one whose existing prefix resolves through a symlink

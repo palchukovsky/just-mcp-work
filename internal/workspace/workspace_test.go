@@ -909,12 +909,14 @@ func TestCheckoutRoot(t *testing.T) {
 		t.Errorf("CheckoutRoot outside the root = %q, want an error", got)
 	}
 
-	nested, err := NewRegistry(filepath.Join(worktreeDir, "nested"), mustRunnerRegistry(t), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := nested.CheckoutRoot(nested.Root()); err != nil || got != worktreeDir {
-		t.Errorf("CheckoutRoot under a nested root = %q, %v, want %q", got, err, worktreeDir)
+	for _, checkout := range []string{mainDir, worktreeDir} {
+		nested, err := NewRegistry(filepath.Join(checkout, "nested"), mustRunnerRegistry(t), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := nested.CheckoutRoot(nested.Root()); err != nil || got != checkout {
+			t.Errorf("CheckoutRoot under a nested root = %q, %v, want %q", got, err, checkout)
+		}
 	}
 }
 

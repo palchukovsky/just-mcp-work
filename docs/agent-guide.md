@@ -769,8 +769,10 @@ Pass `write_scope` to `run_task`, `start_task`, `run_shell_command`, or
 checkout the run works in: the linked worktree for a run in a linked worktree,
 the main checkout for a run in one, and the server root for a run outside any
 checkout. The base is the same for a task and for a shell command, and it does
-not depend on where the server was started. The scope applies to that launch
-only and may accompany `block_id`; `define_shell_block` does not retain it.
+not depend on where the server was started: a server whose root is a
+subdirectory of a checkout, `--root` included, still counts from the root of
+that checkout. The scope applies to that launch only and may accompany
+`block_id`; `define_shell_block` does not retain it.
 Omitting the parameter or sending `null` leaves the run unrestricted and adds
 no field to its record.
 

@@ -215,17 +215,14 @@ func (r *Registry) checkoutRoot(dir string) (string, error) {
 	if err != nil || !filepath.IsLocal(rel) {
 		return "", fmt.Errorf("directory %q is outside %s %s", dir, r.title, r.root)
 	}
-	for ; rel != "."; rel = filepath.Dir(rel) {
-		checkout := filepath.Join(r.canonicalRoot, rel)
-		_, err := os.Lstat(filepath.Join(checkout, ".git"))
-		if err == nil {
-			return checkout, nil
-		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			return "", fmt.Errorf("find the git checkout of %q: %w", dir, err)
-		}
+	checkout, _, err := nearestCheckout(filepath.Join(r.canonicalRoot, rel))
+	if err != nil {
+		return "", fmt.Errorf("find the git checkout of %q: %w", dir, err)
 	}
-	return r.worktreeRoot, nil
+	if checkout == "" {
+		return r.canonicalRoot, nil
+	}
+	return checkout, nil
 }
 
 //nolint:gocyclo // Each independent scan-pruning rule must remain explicit.

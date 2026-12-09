@@ -250,6 +250,44 @@ func TestWriteScopeStartsAtTheCheckoutOfTheRun(t *testing.T) {
 	}
 }
 
+// TestWriteScopeStartsAtACheckoutAboveTheServerRoot serves a subdirectory of an
+// ordinary checkout: the root limits where a run starts, not what a scope names.
+func TestWriteScopeStartsAtACheckoutAboveTheServerRoot(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("write scope enforcement is available only on darwin")
+	}
+	for name, launch := range checkoutLaunches() {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			checkout, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			served := filepath.Join(checkout, "cmd")
+			for _, dir := range []string{
+				filepath.Join(checkout, ".git"),
+				filepath.Join(served, "allowed"),
+			} {
+				if err := os.MkdirAll(dir, 0o750); err != nil {
+					t.Fatal(err)
+				}
+			}
+			server := newRunnerTestServer(t, served, checkoutWritingRunner{})
+			receipt := launch(t, server, ".", []string{"cmd/allowed"})
+			if receipt.Status != runstore.StatusOK {
+				t.Fatalf("%s scoped from the checkout = %#v, want ok", name, receipt)
+			}
+			if _, err := os.Stat(filepath.Join(served, "allowed", "task")); err != nil {
+				t.Errorf("%s wrote nothing: %v", name, err)
+			}
+			refused := launch(t, server, ".", []string{"allowed"})
+			if refused.Status != runstore.StatusNonzero {
+				t.Errorf("%s scoped from the server root = %#v, want a refusal", name, refused)
+			}
+		})
+	}
+}
+
 // TestDeniedWriteBehindAZeroExitIsReported covers a shell list whose last
 // command succeeds: the exit code alone would call the lost write a success.
 func TestDeniedWriteBehindAZeroExitIsReported(t *testing.T) {

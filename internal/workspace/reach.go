@@ -73,8 +73,8 @@ func (r *Registry) RelPath(path string) string {
 
 // CheckoutRoot returns the root of the Git checkout that holds dir, a directory
 // of this workspace. Main checkouts and linked worktrees count alike: the
-// nearest directory with a .git entry wins. Where none lies below the root that
-// contains dir, it is that root's own checkout or, without one, the root.
+// nearest directory with a .git entry wins, above the root that contains dir as
+// well as below it. Where there is none, it is that root.
 func (r *Registry) CheckoutRoot(dir string) (string, error) {
 	return r.owner(dir).checkoutRoot(dir)
 }

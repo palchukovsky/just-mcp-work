@@ -520,49 +520,25 @@ func ResolveActiveWorktree(dir string) (ActiveWorktree, bool, error) {
 	if err != nil {
 		return ActiveWorktree{}, false, err
 	}
-	// The terminal condition must stay in the advance path below. Hoisting it
-	// to the top of the body would return before the marker of a volume or UNC
-	// root is ever inspected, silently reporting a linked worktree there as
-	// unlinked. No unprivileged test can write to such a root, so this comment
-	// is the only guard the invariant has.
-	for current := canonicalDir; ; {
-		markerPath := filepath.Join(current, ".git")
-		info, inspectErr := os.Lstat(markerPath)
-		if inspectErr == nil {
-			if info.IsDir() && info.Mode()&fs.ModeSymlink == 0 {
-				return ActiveWorktree{}, false, nil
-			}
-			if info.Mode()&fs.ModeSymlink != 0 || !info.Mode().IsRegular() {
-				return ActiveWorktree{}, false, fmt.Errorf(
-					"active git marker %q is not a regular file or directory",
-					markerPath,
-				)
-			}
-			gitDir, linked, markerErr := requiredLinkedWorktreeGitDir(markerPath)
-			if markerErr != nil {
-				return ActiveWorktree{}, false, markerErr
-			}
-			if !linked {
-				return ActiveWorktree{}, false, nil
-			}
-			if validateErr := validateActiveWorktree(current, markerPath, gitDir); validateErr != nil {
-				return ActiveWorktree{}, false, validateErr
-			}
-			return ActiveWorktree{Root: current, gitDir: gitDir}, true, nil
-		}
-		if !errors.Is(inspectErr, fs.ErrNotExist) {
-			return ActiveWorktree{}, false, fmt.Errorf(
-				"inspect active git marker %q: %w",
-				markerPath,
-				inspectErr,
-			)
-		}
-		parent := filepath.Dir(current)
-		if parent == current {
-			return ActiveWorktree{}, false, nil
-		}
-		current = parent
+	root, info, err := nearestCheckout(canonicalDir)
+	if err != nil || root == "" || info.IsDir() {
+		return ActiveWorktree{}, false, err
 	}
+	markerPath := filepath.Join(root, ".git")
+	if !info.Mode().IsRegular() {
+		return ActiveWorktree{}, false, fmt.Errorf(
+			"active git marker %q is not a regular file or directory",
+			markerPath,
+		)
+	}
+	gitDir, linked, err := requiredLinkedWorktreeGitDir(markerPath)
+	if err != nil || !linked {
+		return ActiveWorktree{}, false, err
+	}
+	if err := validateActiveWorktree(root, markerPath, gitDir); err != nil {
+		return ActiveWorktree{}, false, err
+	}
+	return ActiveWorktree{Root: root, gitDir: gitDir}, true, nil
 }
 
 // ResolveImplicitRoot selects the linked worktree root containing dir, or dir
