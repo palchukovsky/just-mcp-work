@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
-	"strings"
 	"sync"
 	"time"
 
@@ -35,11 +34,14 @@ type Run struct {
 	config     Config
 	stdoutTail *Tail
 	stderrTail *Tail
-	killTree   func() error
-	cleanup    func() error
-	done       chan struct{}
-	stop       chan stopRequest
-	stopOnce   sync.Once
+	// refusals watch both streams of a run with a write scope, and no others:
+	// nothing refuses the writes of the rest.
+	refusals []*refusalScan
+	killTree func() error
+	cleanup  func() error
+	done     chan struct{}
+	stop     chan stopRequest
+	stopOnce sync.Once
 
 	mu                   sync.RWMutex
 	meta                 runstore.Meta
@@ -69,8 +71,16 @@ func Start(cmd *exec.Cmd, handle *runstore.Handle, config Config) (*Run, error) 
 		meta:       cloneMeta(handle.Meta),
 	}
 	cmd.Stdin = nil
-	cmd.Stdout = io.MultiWriter(handle.Stdout(), run.stdoutTail)
-	cmd.Stderr = io.MultiWriter(handle.Stderr(), run.stderrTail)
+	stdout := []io.Writer{handle.Stdout(), run.stdoutTail}
+	stderr := []io.Writer{handle.Stderr(), run.stderrTail}
+	if len(handle.Meta.WriteScope) > 0 {
+		inStderr, inStdout := &refusalScan{}, &refusalScan{}
+		run.refusals = []*refusalScan{inStderr, inStdout}
+		stdout = append(stdout, inStdout)
+		stderr = append(stderr, inStderr)
+	}
+	cmd.Stdout = io.MultiWriter(stdout...)
+	cmd.Stderr = io.MultiWriter(stderr...)
 	cmd.WaitDelay = config.Grace
 	prepare(cmd)
 	if err := cmd.Start(); err != nil {
@@ -216,8 +226,7 @@ func (r *Run) await() {
 	if terminationErr != nil {
 		errText = joinErrorText(errText, terminationErr)
 	}
-	denied := deniedWrite(status, r.handle.Meta.WriteScope, r.stderrTail.String())
-	if denied != nil {
+	if denied := deniedWrite(status, r.refusals); denied != nil {
 		errText = joinErrorText(errText, denied)
 	}
 	var cleanupErr error
@@ -375,30 +384,22 @@ func joinErrorText(text string, err error) string {
 }
 
 // deniedWrite reports a write the scope refused although the command went on to
-// exit zero: a shell list keeps only the status of its last command, so the
-// exit code alone would tell the caller that everything was written. The
-// boundary leaves no other trace than the kernel's text on stderr.
-func deniedWrite(status runstore.Status, scope []string, stderr string) error {
-	const (
-		kernelText   = "operation not permitted"
-		maxLineBytes = 512
-	)
-	if status != runstore.StatusOK || len(scope) == 0 {
+// exit zero: a shell list keeps only the status of its last command and a
+// pipeline that of its last part, so the exit code alone would tell the caller
+// that everything was written. The boundary leaves no other trace than the
+// kernel's text in the output.
+func deniedWrite(status runstore.Status, refusals []*refusalScan) error {
+	if status != runstore.StatusOK {
 		return nil
 	}
-	for line := range strings.Lines(stderr) {
-		if !strings.Contains(strings.ToLower(line), kernelText) {
-			continue
+	for _, stream := range refusals {
+		if line := stream.refusal(); line != "" {
+			return fmt.Errorf(
+				"the exit code is 0, but the output reports a refused operation: %q; "+
+					"only write_scope is writable",
+				line,
+			)
 		}
-		line = strings.TrimSpace(line)
-		if len(line) > maxLineBytes {
-			line = strings.ToValidUTF8(line[:maxLineBytes], "") + "..."
-		}
-		return fmt.Errorf(
-			"the exit code is 0, but stderr reports a refused operation: %q; "+
-				"only write_scope is writable",
-			line,
-		)
 	}
 	return nil
 }

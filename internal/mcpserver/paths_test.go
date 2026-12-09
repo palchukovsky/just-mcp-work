@@ -297,16 +297,28 @@ func TestDeniedWriteBehindAZeroExitIsReported(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	server := newCheckoutTestServer(t)
 	for _, testCase := range []struct {
-		name   string
-		target string
-		denied bool
+		name    string
+		command string
+		denied  bool
 	}{
-		{name: "in scope", target: "allowed/file"},
-		{name: "out of scope", target: "refused", denied: true},
+		{name: "in scope", command: "printf lost > allowed/file; true"},
+		{name: "out of scope", command: "printf lost > refused; true", denied: true},
+		{
+			name:    "stderr joined to a pipe",
+			command: "{ printf lost > refused; } 2>&1 | tail -n 5",
+			denied:  true,
+		},
+		{
+			name: "much stderr after it",
+			command: "printf lost > refused; " +
+				"i=0; while [ $i -lt 2000 ]; do echo " + strings.Repeat("x", 64) + " >&2; " +
+				"i=$((i+1)); done",
+			denied: true,
+		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			_, receipt, err := server.runShellCommand(context.Background(), nil, runShellCommandInput{
-				Command:          "printf lost > " + testCase.target + "; true",
+				Command:          testCase.command,
 				WorkingDirectory: checkoutWorktree,
 				WriteScope:       []string{"allowed"},
 			})

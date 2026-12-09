@@ -499,9 +499,14 @@ outlives its parent. Writes through an in-scope symlink to an outside target and
 renames from inside to outside are also rejected.
 
 A refused write does not change the run's status, which mirrors the exit code of
-the command. When a scoped command exits zero and its stderr reports a refused
-operation, the receipt's `message` says so; a program that swallows the error
-without printing it leaves no such trace.
+the command. When a scoped command exits zero and its stdout or stderr holds the
+kernel's text, the receipt's `message` quotes the first such line. The text is
+the only trace a refusal leaves, so the message has limits both ways:
+
+- A program that swallows the error, words it differently, or sends it to a file
+  or to a filter that drops the line loses the write without a message.
+- A command that only prints the text, a search through logs for example, gets
+  the message although nothing was refused. That is why the status stays `ok`.
 
 On every other OS, or when `/usr/bin/sandbox-exec` is missing, a scoped run is
 refused with `spawn_error` and never starts. There is no degraded mode.

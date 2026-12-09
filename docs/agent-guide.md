@@ -809,8 +809,9 @@ Antigravity retains its configured terminal sandbox setting.
 
 Enforcement is macOS-only. An out-of-scope write fails when attempted. The
 receipt's `status` still mirrors the command's own exit code, so a shell list
-whose last command succeeds ends `ok`; when its stderr reports a refused
-operation, `message` says so and quotes the line. Create a directory before you
+whose last command succeeds ends `ok`; when its output reports a refused
+operation, `message` says so and quotes the line. Read that line: a command that
+only prints such a text gets the same message. Create a directory before you
 declare it when the program checks that its parent is writable, as `pip` does
 for its cache: the parent stays outside the scope. On
 another OS, or when `/usr/bin/sandbox-exec` is unavailable, the launch is

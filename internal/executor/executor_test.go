@@ -54,54 +54,73 @@ func TestAwaitKeepsZeroExitWhenDrainingOutputFails(t *testing.T) {
 	}
 }
 
-func TestDeniedWriteReportsOnlyScopedRefusals(t *testing.T) {
+func TestDeniedWriteReportsOnlyRefusalsBehindAZeroExit(t *testing.T) {
 	const refusal = "sh: refused: Operation not permitted"
 	for _, testCase := range []struct {
 		name   string
 		status runstore.Status
-		stderr string
+		output string
 		want   string
-		scope  []string
 	}{
-		{name: "unscoped", status: runstore.StatusOK, stderr: refusal},
-		{name: "silent", status: runstore.StatusOK, scope: []string{"/scope"}},
+		{name: "silent", status: runstore.StatusOK},
 		{
 			name:   "other error",
 			status: runstore.StatusOK,
-			scope:  []string{"/scope"},
-			stderr: "sh: refused: Permission denied",
+			output: "sh: refused: Permission denied",
 		},
-		{
-			name:   "failed run",
-			status: runstore.StatusNonzero,
-			scope:  []string{"/scope"},
-			stderr: refusal,
-		},
+		{name: "failed run", status: runstore.StatusNonzero, output: refusal},
 		{
 			name:   "refused line among others",
 			status: runstore.StatusOK,
-			scope:  []string{"/scope"},
-			stderr: "first\n" + refusal + "\nlast\n",
+			output: "first\n" + refusal + "\nlast\n",
 			want:   `"` + refusal + `"`,
 		},
 		{
-			name:   "long line",
+			name:   "first of two",
 			status: runstore.StatusOK,
-			scope:  []string{"/scope"},
-			stderr: refusal + strings.Repeat("x", 1024),
+			output: refusal + "\nopen second: operation not permitted\n",
+			want:   `"` + refusal + `"`,
+		},
+		{
+			name:   "far from the end",
+			status: runstore.StatusOK,
+			output: refusal + "\n" + strings.Repeat("later\n", 1<<15),
+			want:   `"` + refusal + `"`,
+		},
+		{
+			name:   "start of a long line",
+			status: runstore.StatusOK,
+			output: refusal + strings.Repeat("x", 1024),
 			want:   refusal + strings.Repeat("x", 512-len(refusal)) + `..."`,
+		},
+		{
+			name:   "across the cut of a long line",
+			status: runstore.StatusOK,
+			output: strings.Repeat("x", 500) + refusal + strings.Repeat("y", 1024),
+			want:   "x" + refusal + "y",
 		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			err := deniedWrite(testCase.status, testCase.scope, testCase.stderr)
-			if testCase.want == "" {
-				if err != nil {
-					t.Fatalf("deniedWrite = %v, want nil", err)
+			for _, chunk := range []int{1, 7, len(testCase.output) + 1} {
+				inStderr, inStdout := &refusalScan{}, &refusalScan{}
+				for part := range slices.Chunk([]byte(testCase.output), chunk) {
+					if written, err := inStdout.Write(part); err != nil || written != len(part) {
+						t.Fatalf("Write = %d, %v, want %d", written, err, len(part))
+					}
 				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), testCase.want) {
-				t.Fatalf("deniedWrite = %v, want it to quote %s", err, testCase.want)
+				err := deniedWrite(testCase.status, []*refusalScan{inStderr, inStdout})
+				if testCase.want == "" {
+					if err != nil {
+						t.Errorf("deniedWrite of %d-byte writes = %v, want nil", chunk, err)
+					}
+					continue
+				}
+				if err == nil || !strings.Contains(err.Error(), testCase.want) {
+					t.Errorf(
+						"deniedWrite of %d-byte writes = %v, want it to quote %s",
+						chunk, err, testCase.want,
+					)
+				}
 			}
 		})
 	}
