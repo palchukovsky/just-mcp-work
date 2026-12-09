@@ -563,6 +563,9 @@ func TestCleanupCoversEveryTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if recordErr := other.RecordRetention(time.Hour); recordErr != nil {
+		t.Fatal(recordErr)
+	}
 	old := time.Now().UTC().Add(-2 * time.Hour)
 	expired, err := other.Begin(Meta{TaskID: "just:expired"})
 	if err != nil {
@@ -601,11 +604,15 @@ func TestCleanupCoversEveryTree(t *testing.T) {
 	if _, statErr := os.Stat(other.StateRoot()); statErr != nil {
 		t.Fatalf("a tree that lost its last run just now was removed: %v", statErr)
 	}
-	if timeErr := os.Chtimes(other.LogRoot(), old, old); timeErr != nil {
-		t.Fatal(timeErr)
-	}
-	if timeErr := os.Chtimes(store.LogRoot(), old, old); timeErr != nil {
-		t.Fatal(timeErr)
+	for _, dir := range []string{
+		other.LogRoot(),
+		other.StateRoot(),
+		store.LogRoot(),
+		store.StateRoot(),
+	} {
+		if timeErr := os.Chtimes(dir, old, old); timeErr != nil {
+			t.Fatal(timeErr)
+		}
 	}
 	if cleanupErr := store.Cleanup(time.Hour); cleanupErr != nil {
 		t.Fatal(cleanupErr)
@@ -626,6 +633,260 @@ func TestCleanupCoversEveryTree(t *testing.T) {
 	}
 	if err := restored.Finish(StatusOK, 0, "", false, false); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestCleanupKeepsEachTreeForItsOwnRetention cleans a tree whose server keeps
+// runs for a month from the server of another tree, which keeps them an hour.
+func TestCleanupKeepsEachTreeForItsOwnRetention(t *testing.T) {
+	home, shortRoot, longRoot := t.TempDir(), t.TempDir(), t.TempDir()
+	short, err := NewForWorktree(home, shortRoot, shortRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	long, err := NewForWorktree(home, longRoot, longRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const month = 720 * time.Hour
+	if err := long.RecordRetention(month); err != nil {
+		t.Fatal(err)
+	}
+	kept, expired := finishedRun(t, long, 2*time.Hour), finishedRun(t, long, month+time.Hour)
+	own := finishedRun(t, short, 2*time.Hour)
+	if err := short.Cleanup(time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Errorf("a run inside its own tree's retention was removed: %v", err)
+	}
+	for _, dir := range []string{expired, own} {
+		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("a run past its own tree's retention still exists: %v", err)
+		}
+	}
+}
+
+// TestCleanupLeavesATreeThatIsBeingCreated stops where a starting server stands
+// between the tree directory and the log directory inside it.
+func TestCleanupLeavesATreeThatIsBeingCreated(t *testing.T) {
+	home, root := t.TempDir(), t.TempDir()
+	store, err := NewForWorktree(home, root, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := makeTreeDir(home, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := recordRetention(tree, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Cleanup(time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(tree); err != nil {
+		t.Fatalf("the directory of a starting server was removed: %v", err)
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(tree, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Cleanup(time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(tree); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the directory of a server that never came up still exists: %v", err)
+	}
+}
+
+// TestCleanupLeavesATreeWithoutAUsableRetention covers trees nobody can date: the
+// cleanup names each one and still cleans the others.
+func TestCleanupLeavesATreeWithoutAUsableRetention(t *testing.T) {
+	for _, testCase := range []struct {
+		name     string
+		recorded string
+		want     string
+	}{
+		{name: "none", want: "no retention is recorded for"},
+		{name: "not a duration", recorded: "month\n", want: `the retention "month"`},
+		{name: "not positive", recorded: "0s\n", want: `the retention "0s"`},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			home, root := t.TempDir(), t.TempDir()
+			store, err := NewForWorktree(home, root, root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The trees are cleaned in the order of their names.
+			expired := make([]string, 0, 3)
+			for _, name := range []string{"a-dated", "b-undated", "c-dated"} {
+				tree := filepath.Join(t.TempDir(), name)
+				if mkdirErr := os.Mkdir(tree, 0o750); mkdirErr != nil {
+					t.Fatal(mkdirErr)
+				}
+				other, newErr := NewForWorktree(home, tree, tree)
+				if newErr != nil {
+					t.Fatal(newErr)
+				}
+				record := testCase.recorded
+				if name != "b-undated" {
+					record = "1h0m0s\n"
+				}
+				path := filepath.Join(other.StateRoot(), retentionName)
+				if record != "" {
+					if writeErr := os.WriteFile(path, []byte(record), 0o600); writeErr != nil {
+						t.Fatal(writeErr)
+					}
+				}
+				expired = append(expired, finishedRun(t, other, 2*time.Hour))
+			}
+			err = store.Cleanup(time.Hour)
+			if err == nil || !strings.Contains(err.Error(), testCase.want) {
+				t.Errorf("Cleanup error = %v, want it to mention %q", err, testCase.want)
+			}
+			if _, statErr := os.Stat(expired[1]); statErr != nil {
+				t.Errorf("a run nobody can date was removed: %v", statErr)
+			}
+			for _, dir := range []string{expired[0], expired[2]} {
+				if _, statErr := os.Stat(dir); !errors.Is(statErr, os.ErrNotExist) {
+					t.Errorf("an expired run beside it still exists: %v", statErr)
+				}
+			}
+		})
+	}
+}
+
+// finishedRun records a run that ended age ago and returns its directory.
+func finishedRun(t *testing.T, store *Store, age time.Duration) string {
+	t.Helper()
+	handle, err := store.Begin(Meta{TaskID: "just:test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := handle.Finish(StatusOK, 0, "", false, false); err != nil {
+		t.Fatal(err)
+	}
+	handle.Meta.EndedAt = time.Now().UTC().Add(-age)
+	if err := store.writeMeta(handle.dir, handle.Meta); err != nil {
+		t.Fatal(err)
+	}
+	return handle.dir
+}
+
+// TestRunRestoresTheRetentionOfItsTree looks for the record when it is made and
+// after a run that follows the removal of the whole tree.
+func TestRunRestoresTheRetentionOfItsTree(t *testing.T) {
+	home, root := t.TempDir(), t.TempDir()
+	store, err := NewForWorktree(home, root, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, retention := range []time.Duration{time.Hour, 720 * time.Hour} {
+		if err := store.RecordRetention(retention); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := readRetention(store.StateRoot()); err != nil || got != retention {
+			t.Errorf("recorded retention = %s, %v, want %s", got, err, retention)
+		}
+		if err := os.RemoveAll(store.StateRoot()); err != nil {
+			t.Fatal(err)
+		}
+		handle, err := store.Begin(Meta{TaskID: "just:test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := handle.Finish(StatusOK, 0, "", false, false); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := readRetention(store.StateRoot()); err != nil || got != retention {
+			t.Errorf("retention restored by a run = %s, %v, want %s", got, err, retention)
+		}
+	}
+	if err := store.RecordRetention(0); err == nil {
+		t.Error("a retention that is not positive was recorded")
+	}
+}
+
+// TestIdleTreeComesBackWhileAnotherServerCleansIt starts a server and a run in a
+// tree idle past its retention while another server removes that tree.
+func TestIdleTreeComesBackWhileAnotherServerCleansIt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a file that one server reads cannot be removed by another one on Windows")
+	}
+	home, root, idleRoot := t.TempDir(), t.TempDir(), t.TempDir()
+	cleaner, err := NewForWorktree(home, root, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idle, err := NewForWorktree(home, idleRoot, idleRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cleaner.RecordRetention(time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	for name, restore := range map[string]func() error{
+		"start": func() error {
+			started, err := NewForWorktree(home, idleRoot, idleRoot)
+			if err != nil {
+				return err
+			}
+			return started.RecordRetention(time.Hour)
+		},
+		"refusal": func() error {
+			failure := StartupFailure{Error: "refusal", Retention: 2 * time.Hour}
+			return WriteStartupFailure(home, idleRoot, failure)
+		},
+		"retention": func() error { return idle.RecordRetention(2 * time.Hour) },
+		"run": func() error {
+			handle, err := idle.Begin(Meta{TaskID: "just:test"})
+			if err != nil {
+				return err
+			}
+			return handle.Finish(StatusOK, 0, "", false, false)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for range 100 {
+				idleForTwoHours(t, idle)
+				cleaned := make(chan error, 1)
+				go func() { cleaned <- cleaner.Cleanup(time.Hour) }()
+				if err := restore(); err != nil {
+					t.Fatalf("the idle tree did not come back: %v", err)
+				}
+				if err := <-cleaned; err != nil {
+					t.Fatalf("cleanup failed on a tree that came back: %v", err)
+				}
+				// Whoever found the idle directories in place and made nothing in them
+				// may lose them all: the next run brings them back.
+				_, err := os.Lstat(idle.StateRoot())
+				if name != "run" && errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				if _, err := readRetention(idle.StateRoot()); err != nil {
+					t.Fatalf("the tree came back without its retention: %v", err)
+				}
+			}
+		})
+	}
+}
+
+// idleForTwoHours leaves the tree of store without runs, kept for an hour and
+// untouched for two.
+func idleForTwoHours(t *testing.T, store *Store) {
+	t.Helper()
+	if err := os.RemoveAll(store.LogRoot()); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordRetention(time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	for _, dir := range []string{store.LogRoot(), store.StateRoot()} {
+		if err := os.Chtimes(dir, old, old); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

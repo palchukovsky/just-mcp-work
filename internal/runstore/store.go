@@ -101,6 +101,8 @@ type Store struct {
 	logRoot      string
 	mu           sync.Mutex
 	active       map[string]struct{}
+	// retention is zero until RecordRetention.
+	retention time.Duration
 }
 
 // RecentRun is a valid ledger entry with cumulative scan accounting through it.
@@ -167,13 +169,20 @@ func NewForWorktree(home, root, worktreeRoot string) (*Store, error) {
 			canonicalWorktreeRoot,
 		)
 	}
-	stateRoot, err := makeTreeDir(absHome, absRoot)
+	var stateRoot, logRoot string
+	err = inTree(func() error {
+		var makeErr error
+		if stateRoot, makeErr = makeTreeDir(absHome, absRoot); makeErr != nil {
+			return makeErr
+		}
+		logRoot = filepath.Join(stateRoot, logDirName)
+		if makeErr = makeSafeDir(logRoot); makeErr != nil {
+			return fmt.Errorf("create log root: %w", makeErr)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	logRoot := filepath.Join(stateRoot, logDirName)
-	if makeErr := makeSafeDir(logRoot); makeErr != nil {
-		return nil, fmt.Errorf("create log root: %w", makeErr)
 	}
 	return &Store{
 		home:         absHome,
@@ -240,16 +249,16 @@ func (s *Store) Begin(meta Meta) (*Handle, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve run directory: %w", err)
 	}
-	// The cleanup of another tree's server removes the directories of a tree
-	// that has recorded nothing for the whole retention time.
-	if err := makeSafeDir(s.stateRoot); err != nil {
-		return nil, fmt.Errorf("restore state root: %w", err)
-	}
-	if err := makeSafeDir(s.logRoot); err != nil {
-		return nil, fmt.Errorf("restore log root: %w", err)
-	}
-	if err := s.createActiveRunDir(meta.RunID, dir); err != nil {
-		return nil, fmt.Errorf("create run directory: %w", err)
+	if err := inTree(func() error {
+		if err := s.restoreTree(); err != nil {
+			return err
+		}
+		if err := s.createActiveRunDir(meta.RunID, dir); err != nil {
+			return fmt.Errorf("create run directory: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	// #nosec G304 -- dir is derived from a validated UUIDv7 below the store root.
 	stdout, err := os.OpenFile(
@@ -589,10 +598,12 @@ func safeRegularFile(path string) (os.FileInfo, error) {
 	return info, nil
 }
 
-// Cleanup deletes safely-contained, terminal runs older than retention in the
-// ledger of every tree below the state home: a removed worktree leaves no server
-// of its own to do it. Servers clean the same ledgers at the same time, so a run
-// that disappears on the way is not an error.
+// Cleanup deletes safely-contained, terminal runs that have expired in the ledger
+// of every tree below the state home: a removed worktree leaves no server of its
+// own to do it. This tree keeps its runs for retention and any other one for the
+// time recorded there; a tree without a record is reported and left alone.
+// Servers clean the same ledgers at the same time, so what disappears on the way
+// is not an error.
 func (s *Store) Cleanup(retention time.Duration) error {
 	if retention <= 0 {
 		return nil
@@ -601,15 +612,25 @@ func (s *Store) Cleanup(retention time.Duration) error {
 	if err != nil {
 		return err
 	}
-	deadline := time.Now().UTC().Add(-retention)
 	var result error
 	for _, tree := range trees {
-		result = errors.Join(result, s.cleanupTree(tree, deadline))
+		if tree == s.stateRoot {
+			result = errors.Join(result, s.cleanupTree(tree, retention))
+			continue
+		}
+		recorded, err := readRetention(tree)
+		if err == nil {
+			err = s.cleanupTree(tree, recorded)
+		}
+		if _, statErr := os.Lstat(tree); !errors.Is(statErr, os.ErrNotExist) {
+			result = errors.Join(result, err)
+		}
 	}
 	return result
 }
 
-func (s *Store) cleanupTree(tree string, deadline time.Time) error {
+func (s *Store) cleanupTree(tree string, retention time.Duration) error {
+	deadline := time.Now().UTC().Add(-retention)
 	logRoot := filepath.Join(tree, logDirName)
 	entries, err := os.ReadDir(logRoot)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -627,7 +648,7 @@ func (s *Store) cleanupTree(tree string, deadline time.Time) error {
 		}
 	}
 	if tree != s.stateRoot {
-		result = errors.Join(result, removeIdleTree(tree, deadline))
+		result = errors.Join(result, removeIdleTree(tree, retention))
 	}
 	return result
 }

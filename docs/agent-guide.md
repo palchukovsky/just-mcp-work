@@ -1223,7 +1223,7 @@ The operator sets these; an agent cannot change them at runtime.
 | `--ai` | - | None | Family: `codex`, `claude`, `antigravity`, or `cursor`. |
 | `--timeout` | `JMW_TIMEOUT` | `15m` | Default timeout; `0` disables it. |
 | `--sync-deadline` | `JMW_SYNC_DEADLINE` | `1m` | Default wait, up to 110 s. |
-| `--retention` | `JMW_RETENTION` | `72h` | Run-log retention. |
+| `--retention` | `JMW_RETENTION` | `72h` | Run-log retention of this root. |
 | `--exclude` | - | none | Directories to skip on top of the policy. |
 
 `just-mcp-work init` writes the managed instruction block and the MCP
@@ -1244,6 +1244,7 @@ or environment variable; see [Shell mode](setup.md#shell-mode).
 ├── version.json                  update-check state
 └── <root name>-<digest>/         one directory per served root
     ├── startup-error.json        latest serve startup refusal
+    ├── retention                 how long this root keeps its runs
     └── log/
         └── <run_id>/
             ├── meta.json         status, exit code, timings, PIDs
@@ -1259,9 +1260,12 @@ refuse to start until `init` writes it. The repository ignore rule covers the
 `.just-mcp-work/` directory, not `.just-mcp-work.json`.
 
 This ledger is the source of truth for `get_run`, `search_run_logs`,
-`get_run_logs`, `list_runs`, and the duration statistics. Later runs prune it
-according to `--retention`: every server prunes the runs of all roots, removed
-worktrees included, so the shortest `--retention` among your servers wins. Treat
-the logs as build output that may contain whatever a task echoed, including
-secrets. A `.just-mcp-work/log/` left in a workspace by release 1.1 or earlier
-is neither read nor pruned; delete it when you no longer need its runs.
+`get_run_logs`, `list_runs`, and the duration statistics. Later runs prune it:
+every server prunes the runs of all roots, removed worktrees included, each root
+by the `--retention` its own server recorded in `retention`. Only servers of one
+root share its runs, and there the shortest value wins. The runs of a root
+without a readable `retention` are left alone, and the server that met it says
+so in its log. Treat the logs as build output that may contain whatever a task
+echoed, including secrets. A `.just-mcp-work/log/` left in a workspace by
+release 1.1 or earlier is neither read nor pruned; delete it when you no longer
+need its runs.

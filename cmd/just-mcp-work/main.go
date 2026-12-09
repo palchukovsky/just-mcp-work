@@ -279,13 +279,14 @@ func serveWithConstructor(args []string, construct serverConstructor) error {
 
 func writeStartupFailure(args []string, options serveOptions, root string, err error) {
 	failure := runstore.StartupFailure{
-		Time:    time.Now().UTC(),
-		Version: version.Current().Display(),
-		Commit:  version.Commit,
-		Args:    append([]string(nil), args...),
-		Root:    root,
-		Options: options.startupFailureOptions(),
-		Error:   err.Error(),
+		Time:      time.Now().UTC(),
+		Version:   version.Current().Display(),
+		Commit:    version.Commit,
+		Args:      append([]string(nil), args...),
+		Root:      root,
+		Options:   options.startupFailureOptions(),
+		Error:     err.Error(),
+		Retention: options.Retention,
 	}
 	home, writeErr := runstore.UserHome()
 	if writeErr == nil {

@@ -113,12 +113,65 @@ func (s *Store) treeDirs() ([]string, error) {
 	return trees, nil
 }
 
-// removeIdleTree removes the state directory of a tree that holds no run and has
-// recorded nothing since deadline. A server still serving that tree restores it
-// with its next run.
-func removeIdleTree(tree string, deadline time.Time) error {
+// inTree runs create, which makes directories of a tree and something inside
+// them, until it succeeds. The cleanup of another tree's server removes an idle
+// tree and may have judged this one just before create touched it. It then takes a
+// directory away twice at most, the log directory and the tree, so an error that
+// outlives a few attempts has another cause and is returned. Systems name a
+// directory removed under a call differently, macOS as an invalid argument, so no
+// error is told apart.
+func inTree(create func() error) error {
+	const attempts = 10
+	var err error
+	for range attempts {
+		if err = create(); err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
+// publishFile atomically replaces the file at path, readable by its owner alone.
+func publishFile(path string, data []byte) error {
+	name := filepath.Base(path)
+	temporary, err := os.CreateTemp(filepath.Dir(path), "."+name+"-*")
+	if err != nil {
+		return fmt.Errorf("create temporary %s: %w", name, err)
+	}
+	temporaryName := temporary.Name()
+	defer func() {
+		//nolint:errcheck // Best-effort cleanup after a failed publish.
+		// nosemgrep: discarded-error
+		_ = os.Remove(temporaryName)
+	}()
+	if err := temporary.Chmod(0o600); err != nil {
+		//nolint:errcheck // The chmod failure remains the actionable error.
+		_ = temporary.Close()
+		return fmt.Errorf("set temporary %s mode: %w", name, err)
+	}
+	if _, err := temporary.Write(data); err != nil {
+		//nolint:errcheck // The write failure remains the actionable error.
+		_ = temporary.Close()
+		return fmt.Errorf("write temporary %s: %w", name, err)
+	}
+	if err := temporary.Close(); err != nil {
+		return fmt.Errorf("close temporary %s: %w", name, err)
+	}
+	if err := os.Rename(temporaryName, path); err != nil {
+		return fmt.Errorf("publish %s: %w", name, err)
+	}
+	return nil
+}
+
+// removeIdleTree removes the state directory of a tree that holds no run and in
+// which nothing has changed for its retention: a directory's time moves with every
+// entry it gains or loses, so that of the tree also covers a server that has not
+// made the log directory yet. A server still serving the tree restores it with
+// its next run, and a removal that finds something new in the tree stops there.
+func removeIdleTree(tree string, retention time.Duration) error {
+	deadline := time.Now().Add(-retention)
 	logRoot := filepath.Join(tree, logDirName)
-	for _, path := range []string{logRoot, filepath.Join(tree, startupFailureName)} {
+	for _, path := range []string{tree, logRoot} {
 		info, err := os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -137,8 +190,22 @@ func removeIdleTree(tree string, deadline time.Time) error {
 	if len(entries) > 0 {
 		return nil
 	}
-	for _, path := range []string{logRoot, filepath.Join(tree, startupFailureName), tree} {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	for _, path := range []string{
+		logRoot,
+		filepath.Join(tree, startupFailureName),
+		filepath.Join(tree, retentionName),
+		tree,
+	} {
+		err := os.Remove(path)
+		if errors.Is(err, os.ErrExist) {
+			// The directory is not empty. The tree must not stay without the
+			// retention removed a moment ago.
+			if _, err = readRetention(tree); errors.Is(err, os.ErrNotExist) {
+				return recordRetention(tree, retention)
+			}
+			return nil
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove idle tree state: %w", err)
 		}
 	}

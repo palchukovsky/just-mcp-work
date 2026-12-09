@@ -216,6 +216,10 @@ func New(
 			},
 		)
 	}
+	// The servers of other trees clean this one by the recorded value.
+	if err := store.RecordRetention(config.Retention); err != nil {
+		return nil, fmt.Errorf("record Config.Retention: %w", err)
+	}
 	stats := runstats.New(store)
 	return &Server{
 		workspace:            workspaceRegistry,

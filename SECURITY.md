@@ -587,9 +587,10 @@ Lifecycle controls are separate from runner authorization. They bound
 
 `stdout`/`stderr` are persisted to disk outside the workspace, under
 `~/.local/state/just-mcp-work/` (`%LocalAppData%\just-mcp-work\` on Windows),
-readable by your user alone and subject to retention. Every server you run reads
-the runs of all your workspaces there by `run_id`. Treat those logs as you would
-any build output that may contain secrets a task echoed.
+readable by your user alone and subject to the retention of the root they were
+recorded for. Every server you run reads the runs of all your workspaces there
+by `run_id` and removes the expired ones. Treat those logs as you would any
+build output that may contain secrets a task echoed.
 
 ## If you need real isolation
 

@@ -27,49 +27,32 @@ type StartupFailure struct {
 	Root    string            `json:"root"`
 	Options map[string]string `json:"options,omitempty"`
 	Error   string            `json:"error"`
+	// Retention is how long serve was told to keep what it records, zero when its
+	// arguments did not say. It is recorded for the tree, not in this record.
+	Retention time.Duration `json:"-"`
 }
 
 // WriteStartupFailure atomically replaces the startup failure of the tree rooted
-// at root, in its state directory below home. It writes nothing into the tree.
+// at root, in its state directory below home, and records its retention when it
+// is known. It writes nothing into the tree.
 func WriteStartupFailure(home, root string, failure StartupFailure) error {
-	stateRoot, err := makeTreeDir(home, root)
-	if err != nil {
-		return err
-	}
 	data, err := json.Marshal(failure)
 	if err != nil {
 		return fmt.Errorf("encode startup failure: %w", err)
 	}
-	temporary, err := os.CreateTemp(stateRoot, ".startup-error-*.json")
-	if err != nil {
-		return fmt.Errorf("create temporary startup failure: %w", err)
-	}
-	temporaryName := temporary.Name()
-	defer func() {
-		//nolint:errcheck // Best-effort cleanup after a failed publish.
-		// nosemgrep: discarded-error
-		_ = os.Remove(temporaryName)
-	}()
-	if err := temporary.Chmod(0o600); err != nil {
-		//nolint:errcheck // The chmod failure remains the actionable error.
-		_ = temporary.Close()
-		return fmt.Errorf("set temporary startup failure mode: %w", err)
-	}
-	if _, err := temporary.Write(data); err != nil {
-		//nolint:errcheck // The write failure remains the actionable error.
-		_ = temporary.Close()
-		return fmt.Errorf("write temporary startup failure: %w", err)
-	}
-	if err := temporary.Close(); err != nil {
-		return fmt.Errorf("close temporary startup failure: %w", err)
-	}
-	if err := os.Rename(
-		temporaryName,
-		filepath.Join(stateRoot, startupFailureName),
-	); err != nil {
-		return fmt.Errorf("publish startup failure: %w", err)
-	}
-	return nil
+	return inTree(func() error {
+		tree, err := makeTreeDir(home, root)
+		if err != nil {
+			return err
+		}
+		if err := publishFile(filepath.Join(tree, startupFailureName), data); err != nil {
+			return err
+		}
+		if failure.Retention <= 0 {
+			return nil
+		}
+		return recordRetention(tree, failure.Retention)
+	})
 }
 
 // RemoveStartupFailure removes the startup failure if it exists.

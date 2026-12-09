@@ -190,6 +190,38 @@ func TestServeIgnoresTheGitEntryBesideThePolicy(t *testing.T) {
 	}
 }
 
+// TestServeRecordsItsRetention starts servers that record no run: the servers of
+// other trees clean what a start leaves by the retention it was given.
+func TestServeRecordsItsRetention(t *testing.T) {
+	t.Setenv("JMW_TEST_SERVE_EXTRA_ARGS", `["--retention","720h"]`)
+	for _, testCase := range []struct {
+		name string
+		init func(t *testing.T, root string)
+		want mcpserver.RefusalCode
+	}{
+		{name: "started", init: writeStartupPolicy},
+		{
+			name: "refused",
+			init: func(*testing.T, string) {},
+			want: mcpserver.PolicyNotFound,
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			root := t.TempDir()
+			testCase.init(t, root)
+			if testCase.want == "" {
+				listedProjects(t, root, "", ".")
+			} else if status := serveRefusal(t, root); status.Code != testCase.want {
+				t.Fatalf("startup code = %s, want %s", status.Code, testCase.want)
+			}
+			record := filepath.Join(filepath.Dir(startupFailurePath(t, root)), "retention")
+			if got, err := os.ReadFile(record); err != nil || string(got) != "720h0m0s\n" {
+				t.Errorf("recorded retention = %q, %v, want 720h0m0s", got, err)
+			}
+		})
+	}
+}
+
 type projectListing struct {
 	Root            string `json:"root"`
 	RestOfWorkspace string `json:"rest_of_workspace"`
