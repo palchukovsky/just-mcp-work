@@ -2046,52 +2046,19 @@ func resolvedTestPath(t *testing.T, path string) string {
 }
 
 // TestPromptDescribesTheTokenSavingContract keeps the two halves of the contract
-// in the served instructions: when a compact receipt replaces the output, and
-// when output too large for a tail is the reason not to use this server at all.
+// in the served instructions: output likely to stay unread goes through JMW, and
+// everything else runs directly.
 func TestPromptDescribesTheTokenSavingContract(t *testing.T) {
-	const qualifiedRoutingRule = "Route work through it whenever a receipt or a tail answers the " +
-		"question, and run directly only when the output you need is too large for a tail."
-	const shortQualifiedRoutingRule = "Run a command directly only when the full output you need " +
-		"is too large for a tail."
-	unqualifiedRoutingRules := []string{
-		"Route work through it when the full output is not what you need, " +
-			"and run the command directly when it is.",
-		"Run a command directly when full output is the answer.",
-	}
-	for name, test := range map[string]struct {
-		qualified      string
-		agentGuidePath string
-	}{
-		"full prompt": {qualified: qualifiedRoutingRule},
-		"short prompt": {
-			agentGuidePath: filepath.Join(t.TempDir(), guideFile),
-			qualified:      shortQualifiedRoutingRule,
-		},
-	} {
-		for _, shell := range testShellModes() {
-			prompt := mustPrompt(t, aiprofile.Profile{}, false, test.agentGuidePath, shell)
-			flat := strings.Join(strings.Fields(prompt), " ")
-			if !strings.Contains(flat, test.qualified) {
-				t.Errorf("%s (%s) does not state the qualified routing rule: %s", name, shell, flat)
-			}
-			for _, unqualified := range unqualifiedRoutingRules {
-				if strings.Contains(flat, unqualified) {
-					t.Errorf(
-						"%s (%s) retains the unqualified routing rule %q",
-						name,
-						shell,
-						unqualified,
-					)
-				}
-			}
-		}
-	}
 	shared := []string{
 		"just-mcp-work (JMW)",
 		"save tokens",
+		"only where the output is likely to stay unread",
 		"USE JMW WHEN",
-		"RUN IT DIRECTLY WHEN",
-		"too large for a tail",
+		"other long or noisy runs",
+		"A run failed and you look for the reason in its logs",
+		"RUN EVERYTHING ELSE DIRECTLY",
+		"Nothing notifies you when a background run finishes",
+		"does not stop its run",
 		"delegate",
 		"run_task",
 		"status: running",
@@ -2130,7 +2097,9 @@ func TestPromptDescribesTheTokenSavingContract(t *testing.T) {
 			"stdout_json_error",
 			"integer outside 2^53 would reach you with different digits",
 			"leaves run_task and run_shell_command receipts unchanged",
-			"genuinely ad-hoc commands",
+			"only for long or noisy ad-hoc commands",
+			"with the environment the server was started with",
+			"That is not your interactive shell",
 		},
 		policy.ShellDisabled: {
 			"leaves run_task receipts unchanged",
@@ -2166,7 +2135,7 @@ func TestManagedBlockCarriesTheSameContract(t *testing.T) {
 		policy.ShellEnabled: {
 			"tail_bytes on run_task or run_shell_command;",
 			"through run_shell_command, start_shell_command, or another shell path.",
-			"Shell tools remain available for genuinely ad-hoc commands",
+			"The shell tools are for long or noisy ad-hoc commands",
 		},
 		policy.ShellDisabled: {
 			"tail_bytes on run_task;",
@@ -2177,9 +2146,9 @@ func TestManagedBlockCarriesTheSameContract(t *testing.T) {
 		flat := strings.Join(strings.Fields(mustShellModeText(t, managedBlockText, shell)), " ")
 		for _, expected := range append([]string{
 			"list_tasks -> run_task/start_task",
-			"receipt or short tail is enough",
+			"where you will likely not read the output",
+			"Run everything else directly.",
 			"search_run_logs",
-			"too large for a tail",
 			"sub-agents",
 			"withheld it through a runner mode",
 		}, byMode[shell]...) {
@@ -2193,18 +2162,18 @@ func TestManagedBlockCarriesTheSameContract(t *testing.T) {
 func TestFullManagedBlockRemainsByteIdentical(t *testing.T) {
 	const want = `This workspace uses just-mcp-work (JMW) for its runnable tasks; the JMW MCP
 server itself carries the full usage rules. Core rule: JMW is there to save
-tokens. Run a task through it (list_tasks -> run_task/start_task) whenever a
-receipt or short tail is enough for a build, test, lint, format, or check/verify
-gate, and trust its receipt instead of re-reading the log of a successful run.
-Request a short output slice in the same call with tail_bytes on run_task or
-run_shell_command; when the tail does not explain a failure, search with
-search_run_logs before paging get_run_logs. Run a command directly only when the
-full output you need is too large for a tail. Pass the same rule on to
-sub-agents and other executors. A task may be absent because the operator
-withheld it through a runner mode; never
-recreate or run such a task through run_shell_command, start_shell_command, or
-another shell path. Shell tools remain available for genuinely ad-hoc commands
-outside the discovered or withheld task surfaces.`
+tokens, so use it where you will likely not read the output: build, test, lint,
+format, and check/verify gates, other long or noisy runs, and the logs of a
+failed run. Run everything else directly. Run a task with list_tasks ->
+run_task/start_task and trust its receipt instead of re-reading the log of a
+successful run. Request a short output slice in the same call with
+tail_bytes on run_task or run_shell_command; when the tail does not explain a
+failure, search with search_run_logs before paging get_run_logs. Pass the same
+rule on to sub-agents and other executors. A task may be absent because the
+operator withheld it through a runner mode; never recreate or run such a task
+through run_shell_command, start_shell_command, or another shell path. The shell
+tools are for long or noisy ad-hoc commands outside the discovered or withheld
+task surfaces.`
 	if got := mustShellModeText(t, managedBlockText, policy.ShellEnabled); got != want {
 		t.Fatalf("enabled managedBlockText changed bytes:\ngot:  %q\nwant: %q", got, want)
 	}
@@ -2297,10 +2266,12 @@ func TestPromptAndManagedBlockShareTheContract(t *testing.T) {
 		"start_task",
 		"tail_bytes",
 		"search_run_logs",
-		"too large for a tail",
+		"other long or noisy runs",
 		"withheld it through a runner mode",
 		"shell path",
 	}
+	// The retired rule sent every command through JMW unless its output was huge.
+	const retired = "too large for a tail"
 	guidePath := filepath.Join(t.TempDir(), guideFile)
 	for _, shell := range testShellModes() {
 		for name, text := range map[string]string{
@@ -2322,19 +2293,25 @@ func TestPromptAndManagedBlockShareTheContract(t *testing.T) {
 					t.Errorf("%s (%s) does not carry the shared term %q", name, shell, expected)
 				}
 			}
+			if strings.Contains(text, retired) {
+				t.Errorf("%s (%s) retains the retired rule %q", name, shell, retired)
+			}
 		}
 		short := strings.Join(
 			strings.Fields(mustPrompt(t, aiprofile.Profile{}, false, guidePath, shell)),
 			" ",
 		)
 		for _, expected := range []string{
-			"too large for a tail",
+			"other long or noisy runs",
 			"withheld it through a runner mode",
 			"shell path",
 		} {
 			if !strings.Contains(short, expected) {
 				t.Errorf("short prompt (%s) does not carry the shared term %q", shell, expected)
 			}
+		}
+		if strings.Contains(short, retired) {
+			t.Errorf("short prompt (%s) retains the retired rule %q", shell, retired)
 		}
 	}
 }
@@ -2536,15 +2513,15 @@ func TestEnabledTextsKeepTheirBytes(t *testing.T) {
 	}{
 		"promptText": {
 			text: promptText,
-			want: "319ad3daa9271ece2a38ba44ad6e891528a6b7aa409c71a2706bc37c4ddf1d50",
+			want: "262041e9fef3264f31f7e3b299e8de0e09e11e54440dcea7e36afe1be098de28",
 		},
 		"shortPromptText": {
 			text: shortPromptText,
-			want: "0bb4ca521f43620dd086d4e6ffd5b583e41fc9394a8756d0fa54398de1cceac8",
+			want: "3f1299dd3143bb6c6ceabd73c3ae4a40851d52697da1d56c5b10ff12b88db316",
 		},
 		"managedBlockText": {
 			text: managedBlockText,
-			want: "6b7783ca2031d757eec963523938602dedee35eed0ff142292e93c77f0db1e17",
+			want: "9c967164db3d3856688d0562fc16954fd808c3c183b2afc60278cd4b39d16876",
 		},
 		"pointerBlockText": {
 			text: pointerBlockText,
@@ -2621,7 +2598,8 @@ func TestDisabledTextsDoNotDescribeTheShellTools(t *testing.T) {
 			"stdout_json",
 			"argv",
 			"working_directory",
-			"Shell tools remain available",
+			"The shell tools are",
+			"interactive shell",
 			"shell-tool",
 			"{{",
 		} {
@@ -2707,9 +2685,9 @@ func TestShortPromptCarriesTheAlwaysOnContract(t *testing.T) {
 			"list_tasks with a project_path from list_projects, then run_task or start_task.",
 			"Trust a green receipt; do not fetch logs of a successful run.",
 			"read stdout_tail/stderr_tail first, then a byte range if needed.",
-			"Status: running with a run_id is normal",
-			"wait_run or get_run_status; never launch the task twice.",
-			"full output you need is too large for a tail",
+			"Use it where you will likely not read the output",
+			"Run everything else directly.",
+			"nothing reports completion: call wait_run; never launch the task twice.",
 			"withheld it through a runner mode",
 			"sub-agents and other executors.",
 			guidePath,

@@ -120,23 +120,27 @@ transport: %s`
 //nolint:lll // Raw template lines preserve generated instruction text byte-for-byte.
 const shortPromptText = `JMW is this workspace's task runner; it saves context budget.
 
-For build, test, lint, format, and check/verify, use list_tasks with a project_path from list_projects, then run_task or start_task. Trust a green receipt; do not fetch logs of a successful run. On failure, read stdout_tail/stderr_tail first, then a byte range if needed. Status: running with a run_id is normal: follow with wait_run or get_run_status; never launch the task twice.
+Use it where you will likely not read the output: build, test, lint, format, check/verify, other long or noisy runs, and the logs of a failed one. Run everything else directly.
 
-Run a command directly only when the full output you need is too large for a tail. A task may be absent because the operator withheld it through a runner mode; never recreate or run it through {{if .Shell}}run_shell_command, start_shell_command, or another{{else}}a{{end}} shell path. Pass the same rule to sub-agents and other executors.
+For a task, use list_tasks with a project_path from list_projects, then run_task or start_task. Trust a green receipt; do not fetch logs of a successful run. On failure, read stdout_tail/stderr_tail first, then a byte range if needed. Status: running is normal and nothing reports completion: call wait_run; never launch the task twice.
+
+A task may be absent because the operator withheld it through a runner mode; never recreate or run it through {{if .Shell}}run_shell_command, start_shell_command, or another{{else}}a{{end}} shell path. Pass the same rule to sub-agents and other executors.
 
 Reference: list_tasks filters, pagination, tail_bytes semantics, {{if .Shell}}receipt fields, and shell-tool details{{else}}and receipt fields{{end}} are in "%s"; read it when working with tasks.`
 
 //nolint:lll // Raw template lines preserve generated instruction text byte-for-byte.
 const promptText = `This workspace exposes its runnable project tasks through just-mcp-work (JMW).
 
-JMW exists to save tokens, not to wrap every command. Route work through it
-whenever a receipt or a tail answers the question, and run directly only when
-the output you need is too large for a tail.
+JMW exists to save tokens, not to wrap every command. It saves them only where
+the output is likely to stay unread; output you read anyway costs more through
+JMW than from a direct command.
 
 USE JMW WHEN
 - You only need to know whether something worked - build, test, lint, format,
-  check/verify gates. The receipt carries status and exit code; it may add
-  short output tails on failure or a nonzero tail request.
+  check/verify gates, and other long or noisy runs. The receipt carries status
+  and exit code; it may add short output tails on failure or a nonzero tail
+  request.
+- A run failed and you look for the reason in its logs.
 {{if .Shell}}- You need trailing output: set tail_bytes (1..65536) on run_task or
   run_shell_command; search_run_logs for bounded matches in a large log, and
   get_run_logs for an arbitrary byte range.{{else}}- You need trailing output: set tail_bytes (1..65536) on run_task;
@@ -147,11 +151,11 @@ USE JMW WHEN
 - You delegate. Give sub-agents, workflow stages, and other executors the same
   rule, so a delegated build does not pour a full log into their context either.
 
-RUN IT DIRECTLY WHEN
-- The output itself is the answer and is too large for a tail: git diff, search
-  results, source excerpts, generated reports, or anything the user asked to
-  see in full. Sending that through JMW pays for the same text twice and buys
-  nothing.
+RUN EVERYTHING ELSE DIRECTLY
+- Short commands, and any whose output is the answer: ls, --version, a small
+  script, git diff, search results, source excerpts, generated reports, or
+  anything the user asked to see in full. Through JMW you pay for the same text
+  and a receipt on top.
 
 SPEND AS FEW TOKENS AS THE WORK ALLOWS
 - On success, trust the receipt. ok: true with exit code 0 is the answer; do not
@@ -190,10 +194,13 @@ Task{{if .Shell}} and shell{{end}} execution
 {{if .Shell}}- task_timeout_ms on run_task, start_task, run_shell_command, and
   start_shell_command overrides the execution timeout for that run only.{{else}}- task_timeout_ms on run_task and start_task overrides the execution timeout
   for that run only.{{end}}
-  Omitted or null inherits --timeout / JMW_TIMEOUT (15 minutes by default);
-  0 disables it; positive integers are milliseconds. Negative values and
-  durations exceeding 9223372036854 ms are rejected before creating a run.
-  max_wait_ms controls response waiting separately and never extends this limit.
+  Omitted or null inherits --timeout / JMW_TIMEOUT (15 minutes by default) for
+  every one of them; the tool descriptions name the limit in force, a running
+  receipt marks it with task_timeout_default, and the message of a run it
+  stopped says so. 0 disables it; positive integers are milliseconds. Negative
+  values and durations exceeding 9223372036854 ms are rejected before creating a
+  run. max_wait_ms controls response waiting separately and never extends this
+  limit, -1 included.
 - Prefer a discovered task over a hand-written command, and do not edit build
   files unless asked. run_task waits up to
   max_wait_ms (0 starts immediately; -1 waits for completion); start_task begins
@@ -205,10 +212,20 @@ Task{{if .Shell}} and shell{{end}} execution
   get_run_status, never launch the task again. Receipt fields include status,
   exit_code (absent until the run has finished), message, run_id, duration_ms,
   promoted, and optional output tails.
-{{if .Shell}}- run_shell_command and start_shell_command are only for genuinely ad-hoc
+- Nothing notifies you when a background run finishes: call wait_run before you
+  end your turn, and again while it answers running. A client may give up on a
+  long call sooner than max_wait_ms - Codex after 300 s, Claude Code may move it
+  to the background after about 120 s - so ask for less than that. A call your
+  client gave up on does not stop its run: find the run_id with list_runs and
+  wait for it; stop_run ends it.
+{{if .Shell}}- run_shell_command and start_shell_command are only for long or noisy ad-hoc
   commands outside discovered or withheld tasks. A task may be absent because the
   operator withheld it through a runner mode. Never recreate or run such a task
-  through a shell path.{{else}}- A task may be absent because the operator withheld it through a runner
+  through a shell path.
+- They run $SHELL -c (cmd.exe on Windows) with the environment the server was
+  started with. That is not your interactive shell: its aliases and functions
+  are absent, and so are tools your client defines only there, such as an rg
+  function; "command -v rg" inside the run tells what it has.{{else}}- A task may be absent because the operator withheld it through a runner
   mode. Never recreate or run such a task through a shell path.{{end}}
 {{if .Shell}}- define_shell_block registers either shell text in command or an executable and
   fixed arguments in argv under a block_id. argv blocks bypass the shell. Exactly
@@ -276,26 +293,23 @@ server itself carries the full usage rules.`
 // the server is attached, so the two must not drift apart, in either shell
 // mode. It extends pointerBlockText rather than repeating it, so both forms have
 // one source.
-//
-//nolint:lll // Raw template lines preserve generated instruction text byte-for-byte.
 const managedBlockText = pointerBlockText + ` Core rule: JMW is there to save
-tokens. Run a task through it (list_tasks -> run_task/start_task) whenever a
-receipt or short tail is enough for a build, test, lint, format, or check/verify
-gate, and trust its receipt instead of re-reading the log of a successful run.
-{{if .Shell}}Request a short output slice in the same call with tail_bytes on run_task or
-run_shell_command; when the tail does not explain a failure, search with
-search_run_logs before paging get_run_logs. Run a command directly only when the
-full output you need is too large for a tail. Pass the same rule on to
-sub-agents and other executors. A task may be absent because the operator
-withheld it through a runner mode; never
-recreate or run such a task through run_shell_command, start_shell_command, or
-another shell path. Shell tools remain available for genuinely ad-hoc commands
-outside the discovered or withheld task surfaces.{{else}}Request a short output slice in the same call with tail_bytes on run_task; when
-the tail does not explain a failure, search with search_run_logs before paging
-get_run_logs. Run a command directly only when the full output you need is too
-large for a tail. Pass the same rule on to sub-agents and other executors. A
-task may be absent because the operator withheld it through a runner mode;
-never recreate or run such a task through a shell path.{{end}}`
+tokens, so use it where you will likely not read the output: build, test, lint,
+format, and check/verify gates, other long or noisy runs, and the logs of a
+failed run. Run everything else directly. Run a task with list_tasks ->
+run_task/start_task and trust its receipt instead of re-reading the log of a
+successful run. {{if .Shell}}Request a short output slice in the same call with
+tail_bytes on run_task or run_shell_command; when the tail does not explain a
+failure, search with search_run_logs before paging get_run_logs. Pass the same
+rule on to sub-agents and other executors. A task may be absent because the
+operator withheld it through a runner mode; never recreate or run such a task
+through run_shell_command, start_shell_command, or another shell path. The shell
+tools are for long or noisy ad-hoc commands outside the discovered or withheld
+task surfaces.{{else}}Request a short output slice in the same call with
+tail_bytes on run_task; when the tail does not explain a failure, search with
+search_run_logs before paging get_run_logs. Pass the same rule on to sub-agents
+and other executors. A task may be absent because the operator withheld it
+through a runner mode; never recreate or run such a task through a shell path.{{end}}`
 
 const betaTestPointerBlockText = `This workspace beta-tests just-mcp-work (JMW) itself.`
 

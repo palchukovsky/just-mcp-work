@@ -42,9 +42,10 @@ JMW removes both costs.
   that can be polled, waited on, or stopped, so a check gate never blocks the
   turn.
 
-Route a command through JMW whenever a receipt or tail answers the question;
-use a normal shell only when the output you need is too large for a tail.
-Sending text you must read in full through JMW pays twice.
+Route a run through JMW when you will likely not read its output: build, test,
+lint, format, and check gates, other long or noisy commands, and the logs of a
+failed run. Run everything else directly. Output you read anyway, `ls` or a
+small script, costs more through JMW: you pay for the text and for a receipt.
 
 ## The object model
 
@@ -556,6 +557,17 @@ timeout.
 it for `check`, `verify`, and CI-style gates, and for any task whose `stats`
 report a long average duration.
 
+Nothing reports the completion of a background run: MCP gives a server no way
+to wake an agent whose turn is over. Call `wait_run` before you end the turn,
+and again while it answers `running`. Ask for less than your client waits for
+one call: Codex gives up after 300 seconds, and Claude Code may move a call to
+the background after about 120.
+
+A call the client gives up on, or cancels, does not stop its run. The answer
+with the `run_id` is lost then: `list_runs` with `status: ["running"]` names the
+run, `wait_run` gets its result, and `stop_run` ends it. Only a call cancelled
+before the process starts leaves nothing running.
+
 ### Statuses
 
 | Status | Meaning | `ok` |
@@ -667,8 +679,12 @@ same task with any arguments. Both report `runs`, `measured_runs`, `last`,
   `9223372036854` ms (the largest representable duration) are rejected before
   creating a run. For example, `"task_timeout_ms": 3600000` allows one hour.
   This does not change other runs, and `max_wait_ms` only controls how long
-  the caller waits for a response. Status views and persisted metadata carry
-  the selected limit; unlimited runs omit the timeout and countdown fields.
+  the caller waits for a response: `-1` does not lift the limit either. Status
+  views, running receipts, and persisted metadata carry the selected limit;
+  `task_timeout_default: true` beside it says the call set none, so the server's
+  applies. Unlimited runs omit the timeout and countdown fields. The four tool
+  descriptions name the server's limit, and the message of a run stopped at a
+  limit says whether the call or the server set it.
 - On timeout or cancellation the whole child process tree is terminated,
   best-effort. A task that deliberately daemonizes can survive.
 - Runner project detection and each runner subprocess call before a task starts
@@ -796,8 +812,9 @@ Execution:
 - **`run_task`** - run a discovered task and wait a bounded time. Inputs:
   `project_path`, `task_id`, `arguments`, `write_scope`, `task_timeout_ms`, `max_wait_ms`,
   `tail_bytes`.
-- **`start_task`** - background; returns a `run_id`. Inputs: `project_path`,
-  `task_id`, `arguments`, `write_scope`, `task_timeout_ms`.
+- **`start_task`** - background; returns a `run_id` and reports nothing more, so
+  follow it with `wait_run`. Inputs: `project_path`, `task_id`, `arguments`,
+  `write_scope`, `task_timeout_ms`.
 - **`define_shell_block`** - only with shell mode enabled; define an ad-hoc
   shell block for this session.
   Inputs: `command`, `argv`, `working_directory`. Exactly one of `command` and
@@ -938,11 +955,11 @@ usually waiting on something, not hung.
 
 **Run something that has no task.** When the workspace policy enables shell
 tools, use `run_shell_command` with a `working_directory` relative to the server
-root or absolute inside it, default `.`, and only when a compact receipt or a
-`tail_bytes` output slice is worth more than the full output. Shell runs land in
-the same ledger under the task ID `shell:command`, so `list_runs`,
-`search_run_logs`, and `get_run_logs` work on them too. This is for genuinely
-ad-hoc work, not a task hidden by a runner mode; do not edit a build file to
+root or absolute inside it, default `.`, and only for a long or noisy command
+whose output you will likely not read; run any other directly. Shell runs land
+in the same ledger under the task ID `shell:command`, so `list_runs`,
+`search_run_logs`, and `get_run_logs` work on them too. This is for ad-hoc work,
+not a task hidden by a runner mode; do not edit a build file to
 expose or recreate such a task. Set `stdout_format: "json"` when a synchronous
 command emits one bounded JSON value that you want directly in the receipt.
 
@@ -962,9 +979,10 @@ parses the command line by its own rules, so a value carrying quotes or spaces
 can arrive there with a different shape. Blocks live only for that server
 session, and an unknown `block_id` is an error, not a fresh run.
 
-**Do not route through JMW** output you must read or quote when it is too large
-for a tail: `git diff`, `git log`, searches, source excerpts, generated reports,
-or output the user asked to see. Use a normal shell or a read tool for those.
+**Do not route through JMW** short commands, or output you must read or quote:
+`ls`, `--version`, `git diff`, `git log`, searches, source excerpts, generated
+reports, or output the user asked to see. Use a normal shell or a read tool for
+those.
 
 **When you delegate**, carry these rules into the sub-agent's prompt. A
 delegated build that pours a full log into its own context defeats the purpose.
