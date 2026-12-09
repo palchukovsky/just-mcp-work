@@ -20,7 +20,7 @@ import (
 //nolint:gocyclo // One asynchronous lifecycle is clearer asserted as a single sequence.
 func TestStartObservesAndStopsWithoutARequestContext(t *testing.T) {
 	root := t.TempDir()
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestStartObservesAndStopsWithoutARequestContext(t *testing.T) {
 
 func TestSnapshotPreservesStopReason(t *testing.T) {
 	root := t.TempDir()
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestSnapshotPreservesStopReason(t *testing.T) {
 
 func TestSnapshotPreservesNonzeroReason(t *testing.T) {
 	root := t.TempDir()
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestStartKeepsProcessAfterMetadataPublishFailure(t *testing.T) {
 		t.Skip("root ignores directory write permissions")
 	}
 	root := t.TempDir()
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestStartKeepsProcessAfterMetadataPublishFailure(t *testing.T) {
 
 func TestStartUnlimitedTimeoutDoesNotCreateDeadline(t *testing.T) {
 	root := t.TempDir()
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +255,7 @@ func TestTimeoutDiagnosticNamesTheLimitAndWhoSetIt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			store, err := runstore.NewForWorktree(root, root)
+			store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 			if err != nil {
 				t.Fatal(err)
 			}

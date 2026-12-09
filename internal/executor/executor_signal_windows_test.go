@@ -37,7 +37,7 @@ func TestPrepareStartsWindowsProcessSuspended(t *testing.T) {
 
 func TestExecuteCancellationKillsWindowsJob(t *testing.T) {
 	root := t.TempDir()
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}

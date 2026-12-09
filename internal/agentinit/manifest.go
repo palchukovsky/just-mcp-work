@@ -1572,13 +1572,13 @@ func generatedClaudeSettingsSurface(
 	shellPermission ShellPermission,
 	recorded manifestSurface,
 ) (manifestSurface, error) {
-	permissions, err := ClaudeManagedTools(shell, shellPermission)
+	lists, err := claudeRefillLists(shell, shellPermission)
 	if err != nil {
 		return manifestSurface{}, err
 	}
-	managed := map[string][]string{"allow": permissions.Allow}
-	if len(permissions.Ask) > 0 {
-		managed["ask"] = permissions.Ask
+	managed := make(map[string][]string, len(lists))
+	for _, list := range lists {
+		managed[list.key] = list.tools
 	}
 	fragment, err := marshalManagedPermissionFragment(managed)
 	if err != nil {

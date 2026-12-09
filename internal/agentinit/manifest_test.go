@@ -708,7 +708,7 @@ func TestApplyRefusesShellModeChangeWithCarriedClaudeSettingsBeforeWriting(t *te
 				t.Fatal(err)
 			}
 			allow, ask := readClaudePermissions(t, claudeSettingsPath(t, dir))
-			if !slices.Equal(allow, want.Allow) || !slices.Equal(ask, want.Ask) {
+			if !slices.Equal(allow, claudeSettingsAllow(want.Allow)) || !slices.Equal(ask, want.Ask) {
 				t.Fatalf(
 					"Claude settings after the mode change: allow = %#v, ask = %#v; want %#v",
 					allow,
@@ -2854,7 +2854,7 @@ func TestVerifyManagedSurfacesRejectsEditedMissingAndDeletedContent(t *testing.T
 				}
 				for index, entry := range allow {
 					value, isString := entry.(string)
-					if !isString || !isManagedClaudeTool(value) {
+					if !isString || !isManagedClaudeRule(value) {
 						continue
 					}
 					permissions["allow"] = append(allow[:index:index], allow[index+1:]...)

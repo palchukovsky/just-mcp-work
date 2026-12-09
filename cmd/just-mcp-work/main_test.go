@@ -36,6 +36,31 @@ import (
 	"github.com/palchukovsky/just-mcp-work/internal/workspace"
 )
 
+// TestMain gives the tests, and the servers they start from this binary, a user
+// home of their own: serve keeps its state there.
+func TestMain(m *testing.M) {
+	if os.Getenv("JMW_TEST_HELPER_PROCESS") != "" {
+		os.Exit(m.Run())
+	}
+	home, err := os.MkdirTemp("", "jmw-test-home-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "create the test home:", err)
+		os.Exit(2)
+	}
+	for _, name := range []string{"HOME", "USERPROFILE", "LocalAppData"} {
+		if err := os.Setenv(name, home); err != nil {
+			fmt.Fprintln(os.Stderr, "set the test home:", err)
+			os.Exit(2)
+		}
+	}
+	code := m.Run()
+	if err := os.RemoveAll(home); err != nil {
+		fmt.Fprintln(os.Stderr, "remove the test home:", err)
+		code = 2
+	}
+	os.Exit(code)
+}
+
 func TestRunPrintsVersionWithFlagAlias(t *testing.T) {
 	output := captureStdout(t, func() {
 		if runErr := run([]string{"--version"}); runErr != nil {
@@ -441,8 +466,9 @@ func assertRecordedShellPermissions(t *testing.T, staging string, shell policy.S
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(settings.Permissions.Allow, want.Allow) || len(settings.Permissions.Ask) != 0 {
-		t.Fatalf("Claude permissions = %#v, want allow = %v and no ask", settings, want.Allow)
+	wantAllow := append(slices.Clone(want.Allow), "Read("+runstore.UserHomePattern()+"/**)")
+	if !slices.Equal(settings.Permissions.Allow, wantAllow) || len(settings.Permissions.Ask) != 0 {
+		t.Fatalf("Claude permissions = %#v, want allow = %v and no ask", settings, wantAllow)
 	}
 	if _, err = agentinit.VerifyManagedSurfaces(staging, shell); err != nil {
 		t.Fatalf("written settings do not verify: %v", err)
@@ -780,13 +806,7 @@ func TestServeUsesVerifiedAgentGuideForInstructions(t *testing.T) {
 			if gotGuide != test.agentGuide {
 				t.Fatalf("served guide pointer = %t, want %t: %s", gotGuide, test.agentGuide, instructions)
 			}
-			startupFailurePath := filepath.Join(
-				root,
-				".just-mcp-work",
-				"log",
-				"startup-error.json",
-			)
-			if _, err := os.Stat(startupFailurePath); !errors.Is(err, os.ErrNotExist) {
+			if _, err := os.Stat(startupFailurePath(t, root)); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("successful serve left startup failure: %v", err)
 			}
 			assertServeProfileDiagnostics(t, test.ai, stderr, instructions)
@@ -994,7 +1014,7 @@ esac
 				case <-time.After(10 * time.Millisecond):
 				}
 			}
-			store, err := runstore.NewForWorktree(root, root)
+			store, err := runstore.NewForWorktree(stateHome(t), root, root)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1019,19 +1039,11 @@ esac
 func TestServeContinuesWhenStartupFailureRemovalFails(t *testing.T) {
 	root := t.TempDir()
 	initializeWorkspaceMode(t, root, false)
-	startupFailurePath := filepath.Join(
-		root,
-		".just-mcp-work",
-		"log",
-		"startup-error.json",
-	)
-	if err := os.MkdirAll(filepath.Dir(startupFailurePath), 0o750); err != nil {
+	recordPath := startupFailurePath(t, root)
+	if err := os.MkdirAll(recordPath, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(startupFailurePath, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	keepPath := filepath.Join(startupFailurePath, "keep")
+	keepPath := filepath.Join(recordPath, "keep")
 	if err := os.WriteFile(keepPath, []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -3783,8 +3795,7 @@ func TestServeWritesStartupFailureForFlagParseError(t *testing.T) {
 	if failure.Options != nil {
 		t.Fatalf("flag-parse failure options = %#v, want nil", failure.Options)
 	}
-	path := filepath.Join(root, ".just-mcp-work", "log", "startup-error.json")
-	data, readErr := os.ReadFile(path)
+	data, readErr := os.ReadFile(startupFailurePath(t, root))
 	if readErr != nil {
 		t.Fatal(readErr)
 	}
@@ -3819,13 +3830,32 @@ func TestServeHelpDoesNotWriteStartupFailure(t *testing.T) {
 	if err := serve([]string{"--root", root, "--help"}); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(root, ".just-mcp-work", "log", "startup-error.json")
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("serve --help wrote a startup failure: %v", err)
+	stateDir := filepath.Dir(startupFailurePath(t, root))
+	if _, err := os.Stat(stateDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("serve --help created the state directory: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(root, ".just-mcp-work")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("serve --help created state directories: %v", err)
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+		t.Fatalf("serve --help left %v in the root, %v", entries, err)
 	}
+}
+
+// stateHome returns the state home serve uses inside these tests.
+func stateHome(t *testing.T) string {
+	t.Helper()
+	home, err := runstore.UserHome()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
+func startupFailurePath(t *testing.T, root string) string {
+	t.Helper()
+	tree, err := runstore.TreeStateDir(stateHome(t), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(tree, "startup-error.json")
 }
 
 func TestServeRecordWriteFailureDoesNotMaskStartupError(t *testing.T) {
@@ -3834,7 +3864,11 @@ func TestServeRecordWriteFailureDoesNotMaskStartupError(t *testing.T) {
 	}
 	root := t.TempDir()
 	target := t.TempDir()
-	if err := os.Symlink(target, filepath.Join(root, ".just-mcp-work")); err != nil {
+	stateDir := filepath.Dir(startupFailurePath(t, root))
+	if err := os.MkdirAll(filepath.Dir(stateDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, stateDir); err != nil {
 		t.Fatal(err)
 	}
 	want := "parse serve flags: invalid value \"just=all\" for flag -runner-mode: " +
@@ -3851,18 +3885,14 @@ func TestServeRecordWriteFailureDoesNotMaskStartupError(t *testing.T) {
 	if !strings.Contains(output, "just-mcp-work: could not write startup failure record:") {
 		t.Fatalf("record-write diagnostic missing from stderr: %q", output)
 	}
-	if _, err := os.Stat(filepath.Join(target, "log", "startup-error.json")); !errors.Is(
-		err,
-		os.ErrNotExist,
-	) {
-		t.Fatalf("startup failure was written through symlink: %v", err)
+	if entries, err := os.ReadDir(target); err != nil || len(entries) != 0 {
+		t.Fatalf("startup failure was written through symlink: %v, %v", entries, err)
 	}
 }
 
 func readStartupFailureRecord(t *testing.T, root string) runstore.StartupFailure {
 	t.Helper()
-	path := filepath.Join(root, ".just-mcp-work", "log", "startup-error.json")
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(startupFailurePath(t, root))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3876,6 +3906,7 @@ func readStartupFailureRecord(t *testing.T, root string) runstore.StartupFailure
 func writeStaleStartupFailure(t *testing.T, root string) {
 	t.Helper()
 	if err := runstore.WriteStartupFailure(
+		stateHome(t),
 		root,
 		runstore.StartupFailure{Error: "stale refusal"},
 	); err != nil {
@@ -6128,8 +6159,9 @@ func TestServePolicyScopeKeepsDiscoveryAndRunStoreAtServedRoot(t *testing.T) {
 			if !slices.Equal(paths, []string{".", "keep"}) {
 				t.Fatalf("mapped discovery projects = %q, want [\".\" \"keep\"]", paths)
 			}
-			if _, err := os.Stat(filepath.Join(served, ".just-mcp-work", "log")); err != nil {
-				t.Fatalf("run store is not at served root %s: %v", served, err)
+			logRoot := filepath.Join(filepath.Dir(startupFailurePath(t, served)), "log")
+			if _, err := os.Stat(logRoot); err != nil {
+				t.Fatalf("run store is not that of served root %s: %v", served, err)
 			}
 			if !strings.Contains(diagnostics, "state_root="+scope) {
 				t.Fatalf("serve did not report policy scope %s: %s", scope, diagnostics)
@@ -6365,8 +6397,8 @@ func TestServeRefusalStopsOnSignal(t *testing.T) {
 func TestServeRefusalOnRunStoreFailure(t *testing.T) {
 	root := t.TempDir()
 	writeStartupPolicy(t, root)
-	stateDir := filepath.Join(root, ".just-mcp-work")
-	if err := os.Mkdir(stateDir, 0o750); err != nil {
+	stateDir := filepath.Dir(startupFailurePath(t, root))
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(

@@ -124,7 +124,8 @@ Cline CLI, [register the server in Cline](llms-install.md#register-in-cline).
 `--sync-deadline` and `--retention` must be positive, including when set through
 their environment variables.
 
-Run data is kept under `.just-mcp-work/log/` in the selected workspace.
+Run data is kept outside the workspace, under `~/.local/state/just-mcp-work/`
+(`%LocalAppData%\just-mcp-work\` on Windows).
 
 `just-mcp-work doctor [--dir <path>]` prints which `.just-mcp-work.json`
 `serve` would use from that directory and whether its startup checks pass. When

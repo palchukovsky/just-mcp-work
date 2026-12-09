@@ -14,7 +14,7 @@ import (
 //nolint:gocyclo // This test pins the aggregate rules in one readable scenario.
 func TestCollectorExcludesAbortedDurationsAndOmitsShellTaskAggregate(t *testing.T) {
 	root := t.TempDir()
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestAggregateOmitsDurationsWhenOnlyAbortedRunsMatch(t *testing.T) {
 
 func TestCollectorTreatsOmittedAndEmptyArgumentsAsOneKey(t *testing.T) {
 	root := t.TempDir()
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}

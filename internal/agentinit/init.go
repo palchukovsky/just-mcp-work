@@ -23,6 +23,7 @@ import (
 	"github.com/palchukovsky/just-mcp-work/internal/aiprofile"
 	"github.com/palchukovsky/just-mcp-work/internal/policy"
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
+	"github.com/palchukovsky/just-mcp-work/internal/runstore"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -270,7 +271,13 @@ Run data
 {{end}}- Completed synchronous receipts and completed status views set
   stdout_truncated or stderr_truncated when the corresponding in-memory tail
   exceeded its limit.
-- get_run reads persisted metadata. search_run_logs returns bounded matches whose
+- Runs and their logs live in the user's home, outside the workspace, until the
+  retention time passes. A run_id works on any of the user's servers, whichever
+  worktree recorded the run; list_runs shows only this server's runs.
+- get_run returns everything recorded about a run, with stdout_path and
+  stderr_path: the absolute paths of the complete logs, for your own tools. The
+  files do not change once the run has finished.
+- search_run_logs returns bounded matches whose
   offsets go straight to get_run_logs. get_run_logs reads stdout or stderr by raw
   byte offset (default 0), with a default limit of 65536 bytes and a maximum of
   1048576 bytes, as utf8 (default) or base64.
@@ -2204,7 +2211,7 @@ func claudePermissionFile() permissionFile {
 	return permissionFile{
 		path:          claudeSettings,
 		keys:          keys[:],
-		owns:          isManagedClaudeTool,
+		owns:          isManagedClaudeRule,
 		sweepAllLists: true,
 	}
 }
@@ -2396,6 +2403,12 @@ func claudePermissionListKeys() [2]string {
 	return [2]string{"allow", "ask"}
 }
 
+// claudeLogRule lets Claude Code read run logs with its own tools: receipts name
+// their paths, and the state home lies outside every workspace.
+func claudeLogRule() string {
+	return "Read(" + runstore.UserHomePattern() + "/**)"
+}
+
 // claudeRefillLists reports only the permission lists populated by the current
 // choice. An omitted list remains eligible for the sweep and is never created.
 func claudeRefillLists(
@@ -2407,7 +2420,7 @@ func claudeRefillLists(
 		return nil, err
 	}
 	toolsByKey := map[string][]string{
-		"allow": managed.Allow,
+		"allow": append(managed.Allow, claudeLogRule()),
 		"ask":   managed.Ask,
 	}
 	keys := claudePermissionListKeys()
@@ -2552,11 +2565,13 @@ func (file permissionFile) editList(data []byte, key string, add []string) ([]by
 	return edited, nil
 }
 
-// isManagedClaudeTool reports whether the permission entry addresses this MCP
-// server. Another server whose name only starts with the same text is kept.
-func isManagedClaudeTool(entry string) bool {
+// isManagedClaudeRule reports whether the permission entry addresses this MCP
+// server or its run logs. Another server whose name only starts with the same
+// text is kept.
+func isManagedClaudeRule(entry string) bool {
 	entry = strings.TrimSpace(entry)
-	return entry == claudeServerRule || strings.HasPrefix(entry, claudeServerRule+"__")
+	return entry == claudeServerRule || strings.HasPrefix(entry, claudeServerRule+"__") ||
+		entry == claudeLogRule()
 }
 
 func mergeCodexConfig(

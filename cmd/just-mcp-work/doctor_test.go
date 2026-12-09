@@ -83,10 +83,23 @@ func TestDoctorExitAndReport(t *testing.T) {
 					t.Fatalf("doctor omitted scope trace: %s", output)
 				}
 			}
-			if _, err := os.Stat(filepath.Join(root, ".just-mcp-work")); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("doctor created runtime state: %v", err)
-			}
+			assertDoctorNamesStateOnly(t, root, output)
 		})
+	}
+}
+
+// assertDoctorNamesStateOnly requires the state directory of root to be named
+// and nothing to be created there or in root.
+func assertDoctorNamesStateOnly(t *testing.T, root, output string) {
+	t.Helper()
+	stateDir := filepath.Dir(startupFailurePath(t, root))
+	if !strings.Contains(output, "\nState directory: "+stateDir+"\n") {
+		t.Fatalf("doctor omitted the state directory %s: %s", stateDir, output)
+	}
+	for _, path := range []string{stateDir, filepath.Join(root, ".just-mcp-work")} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("doctor created runtime state %s: %v", path, err)
+		}
 	}
 }
 

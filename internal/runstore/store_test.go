@@ -5,10 +5,13 @@
 package runstore
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -29,7 +32,7 @@ func TestBeginFinishMetadataAndPagedLogs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := NewForWorktree(t.TempDir(), worktreeRoot)
+	store, err := NewForWorktree(t.TempDir(), t.TempDir(), worktreeRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +100,7 @@ func TestBeginFinishMetadataAndPagedLogs(t *testing.T) {
 
 func TestBeginCopiesSliceMetadata(t *testing.T) {
 	root := t.TempDir()
-	store, err := NewForWorktree(root, root)
+	store, err := NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +128,7 @@ func TestBeginCopiesSliceMetadata(t *testing.T) {
 }
 
 func TestBeginPersistsOnlyCanonicalAIProfile(t *testing.T) {
-	store, err := NewForWorktree(t.TempDir(), t.TempDir())
+	store, err := NewForWorktree(t.TempDir(), t.TempDir(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +163,7 @@ func TestBeginPersistsOnlyCanonicalAIProfile(t *testing.T) {
 // it back, alone or in a listing, does not invent a profile.
 func TestStoreKeepsAnUndeclaredAIProfileAbsent(t *testing.T) {
 	root := t.TempDir()
-	store, err := NewForWorktree(root, root)
+	store, err := NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +201,7 @@ func TestStoreKeepsAnUndeclaredAIProfileAbsent(t *testing.T) {
 // family reaches no receipt while the record sits out its retention.
 func TestStoreReadsARecordedUnknownAIProfileAsAbsent(t *testing.T) {
 	root := t.TempDir()
-	store, err := NewForWorktree(root, root)
+	store, err := NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +241,7 @@ func TestStoreReadsARecordedUnknownAIProfileAsAbsent(t *testing.T) {
 //nolint:gocyclo // The regression covers every read and cleanup path for one stored run.
 func TestStoreReadsAndCleansUpCompletedStaleRunWithFutureAIProfile(t *testing.T) {
 	root := t.TempDir()
-	store, err := NewForWorktree(root, root)
+	store, err := NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +336,7 @@ func TestStoreRequiresMatchingPersistedWorktreeIdentity(t *testing.T) {
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			root := t.TempDir()
-			store, err := NewForWorktree(root, root)
+			store, err := NewForWorktree(t.TempDir(), root, root)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -428,21 +431,15 @@ func TestStoreRequiresMatchingPersistedWorktreeIdentity(t *testing.T) {
 	}
 }
 
-func TestNewKeepsMainAndWorktreeStateRootsSeparate(t *testing.T) {
-	base := t.TempDir()
+func TestTreesKeepSeparateLedgersAndReadEachOthersRuns(t *testing.T) {
+	base, home := t.TempDir(), t.TempDir()
 	mainRoot := filepath.Join(base, "main")
 	worktreeRoot := filepath.Join(mainRoot, ".wt", "feature")
 	if err := os.MkdirAll(worktreeRoot, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	mainStore, err := NewForWorktree(mainRoot, mainRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	worktreeStore, err := NewForWorktree(worktreeRoot, worktreeRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mainStore, mainRun := storeWithRun(t, home, mainRoot, "from the main checkout\n")
+	worktreeStore, worktreeRun := storeWithRun(t, home, worktreeRoot, "from the worktree\n")
 	if mainStore.StateRoot() == worktreeStore.StateRoot() ||
 		mainStore.LogRoot() == worktreeStore.LogRoot() {
 		t.Fatalf(
@@ -453,33 +450,183 @@ func TestNewKeepsMainAndWorktreeStateRootsSeparate(t *testing.T) {
 			worktreeStore.LogRoot(),
 		)
 	}
-	mainRun, err := mainStore.Begin(Meta{WorktreeRoot: mainRoot, TaskID: "just:test"})
+	for _, store := range []*Store{mainStore, worktreeStore} {
+		page, err := store.ListRecent(10)
+		if err != nil || len(page.Runs) != 1 {
+			t.Fatalf("ledger of %s = %#v, %v, want its own run alone", store.Root(), page, err)
+		}
+	}
+	meta, err := worktreeStore.Get(mainRun)
+	if err != nil || meta.WorktreeRoot != mainStore.WorktreeRoot() {
+		t.Fatalf("main run read from the worktree store = %#v, %v", meta, err)
+	}
+	assertForeignLog(t, mainStore, worktreeRun, "from the worktree\n")
+}
+
+// storeWithRun opens the store of root and leaves one finished run in it.
+func storeWithRun(t *testing.T, home, root, output string) (*Store, string) {
+	t.Helper()
+	store, err := NewForWorktree(home, root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	worktreeRun, err := worktreeStore.Begin(
-		Meta{WorktreeRoot: worktreeRoot, TaskID: "just:test"},
+	handle, err := store.Begin(Meta{TaskID: "just:test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = io.WriteString(handle.Stdout(), output); err != nil {
+		t.Fatal(err)
+	}
+	if err = handle.Finish(StatusOK, 0, "", false, false); err != nil {
+		t.Fatal(err)
+	}
+	return store, handle.Meta.RunID
+}
+
+// assertForeignLog reads want as the stdout of a run that another store keeps:
+// as a page, by a search and from the path the store gives.
+func assertForeignLog(t *testing.T, store *Store, runID, want string) {
+	t.Helper()
+	log, err := store.ReadLog(runID, "stdout", 0, 64)
+	if err != nil || string(log) != want {
+		t.Fatalf("foreign run log = %q, %v, want %q", log, err, want)
+	}
+	found, err := store.SearchLog(
+		context.Background(),
+		runID,
+		"stdout",
+		0,
+		regexp.MustCompile("from"),
+		LogSearchOptions{MaxMatches: 1, TextBudget: 64},
 	)
+	if err != nil || len(found.Matches) != 1 {
+		t.Fatalf("foreign run search = %#v, %v", found, err)
+	}
+	stdoutPath, _, err := store.LogPaths(runID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := worktreeStore.Get(mainRun.Meta.RunID); err == nil {
-		t.Fatal("worktree store read a main-checkout run")
+	// #nosec G304 -- the path is created by this test's store.
+	data, err := os.ReadFile(stdoutPath)
+	if err != nil || !filepath.IsAbs(stdoutPath) || string(data) != want {
+		t.Fatalf("log path %q holds %q, %v, want %q", stdoutPath, data, err, want)
 	}
-	if _, err := mainStore.Get(worktreeRun.Meta.RunID); err == nil {
-		t.Fatal("main-checkout store read a worktree run")
-	}
-	if err := mainRun.Finish(StatusOK, 0, "", false, false); err != nil {
+}
+
+func TestUnknownRunNamesTheSearchedLedgers(t *testing.T) {
+	root := t.TempDir()
+	store, err := NewForWorktree(t.TempDir(), root, root)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := worktreeRun.Finish(StatusOK, 0, "", false, false); err != nil {
+	runID := uuid.Must(uuid.NewV7()).String()
+	_, err = store.Get(runID)
+	if err == nil {
+		t.Fatal("unknown run was found")
+	}
+	for _, want := range []string{runID, store.LogRoot(), store.Home()} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("unknown run error = %v, want it to name %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), "lstat") {
+		t.Errorf("unknown run error leaks a file system call: %v", err)
+	}
+}
+
+func TestStoreAndRefusalWriteNothingIntoTheTree(t *testing.T) {
+	root := t.TempDir()
+	home := t.TempDir()
+	if err := WriteStartupFailure(home, root, StartupFailure{Error: "refusal"}); err != nil {
+		t.Fatal(err)
+	}
+	storeWithRun(t, home, root, "output\n")
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("tree entries = %v, %v, want none", entries, err)
+	}
+}
+
+//nolint:gocyclo // One scenario follows a removed tree from its last run to its removal.
+func TestCleanupCoversEveryTree(t *testing.T) {
+	home, root, removed := t.TempDir(), t.TempDir(), t.TempDir()
+	store, err := NewForWorktree(home, root, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := NewForWorktree(home, removed, removed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().UTC().Add(-2 * time.Hour)
+	expired, err := other.Begin(Meta{TaskID: "just:expired"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := other.Begin(Meta{TaskID: "just:fresh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, handle := range []*Handle{expired, fresh} {
+		if finishErr := handle.Finish(StatusOK, 0, "", false, false); finishErr != nil {
+			t.Fatal(finishErr)
+		}
+	}
+	expired.Meta.EndedAt = old
+	if writeErr := other.writeMeta(expired.dir, expired.Meta); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if cleanupErr := store.Cleanup(time.Hour); cleanupErr != nil {
+		t.Fatal(cleanupErr)
+	}
+	if _, statErr := os.Stat(expired.dir); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expired run of another tree still exists: %v", statErr)
+	}
+	if _, statErr := os.Stat(fresh.dir); statErr != nil {
+		t.Fatalf("fresh run of another tree was removed: %v", statErr)
+	}
+
+	fresh.Meta.EndedAt = old
+	if writeErr := other.writeMeta(fresh.dir, fresh.Meta); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if cleanupErr := store.Cleanup(time.Hour); cleanupErr != nil {
+		t.Fatal(cleanupErr)
+	}
+	if _, statErr := os.Stat(other.StateRoot()); statErr != nil {
+		t.Fatalf("a tree that lost its last run just now was removed: %v", statErr)
+	}
+	if timeErr := os.Chtimes(other.LogRoot(), old, old); timeErr != nil {
+		t.Fatal(timeErr)
+	}
+	if timeErr := os.Chtimes(store.LogRoot(), old, old); timeErr != nil {
+		t.Fatal(timeErr)
+	}
+	if cleanupErr := store.Cleanup(time.Hour); cleanupErr != nil {
+		t.Fatal(cleanupErr)
+	}
+	if _, statErr := os.Stat(other.StateRoot()); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("idle tree still exists: %v", statErr)
+	}
+	if _, statErr := os.Stat(store.LogRoot()); statErr != nil {
+		t.Fatalf("cleanup removed the ledger of its own tree: %v", statErr)
+	}
+
+	if page, listErr := other.ListRecent(1); listErr != nil || len(page.Runs) != 0 {
+		t.Fatalf("list of a removed ledger = %#v, %v, want none", page, listErr)
+	}
+	restored, err := other.Begin(Meta{TaskID: "just:restored"})
+	if err != nil {
+		t.Fatalf("begin after the ledger was removed: %v", err)
+	}
+	if err := restored.Finish(StatusOK, 0, "", false, false); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestCleanupSkipsRunningRunOwnedByAnotherLiveStore(t *testing.T) {
-	root := t.TempDir()
-	store, err := NewForWorktree(root, root)
+	home, root := t.TempDir(), t.TempDir()
+	store, err := NewForWorktree(home, root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,7 +639,7 @@ func TestCleanupSkipsRunningRunOwnedByAnotherLiveStore(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	otherStore, err := NewForWorktree(root, root)
+	otherStore, err := NewForWorktree(home, root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -509,7 +656,7 @@ func TestCleanupSkipsRunningRunOwnedByAnotherLiveStore(t *testing.T) {
 
 func TestReadLogValidatesPagingAndPath(t *testing.T) {
 	root := t.TempDir()
-	store, err := NewForWorktree(root, root)
+	store, err := NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -529,7 +676,7 @@ func TestReadLogValidatesPagingAndPath(t *testing.T) {
 
 func TestReadLogAppliesDefaultAndMaximumPageSizes(t *testing.T) {
 	root := t.TempDir()
-	store, err := NewForWorktree(root, root)
+	store, err := NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -560,7 +707,7 @@ func TestReadLogAppliesDefaultAndMaximumPageSizes(t *testing.T) {
 
 func TestReadLogTailAndLogState(t *testing.T) {
 	root := t.TempDir()
-	store, err := NewForWorktree(root, root)
+	store, err := NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -589,7 +736,7 @@ func TestReadLogTailAndLogState(t *testing.T) {
 
 func TestListRecentSkipsInvalidNewerEntries(t *testing.T) {
 	root := t.TempDir()
-	store, err := NewForWorktree(root, root)
+	store, err := NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -619,7 +766,7 @@ func TestListRecentSkipsInvalidNewerEntries(t *testing.T) {
 //nolint:gocyclo // The two pages and identity skip form one pagination scenario.
 func TestListRecentPageUsesExclusiveCursor(t *testing.T) {
 	root := t.TempDir()
-	store, err := NewForWorktree(root, root)
+	store, err := NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -661,7 +808,7 @@ func TestListRecentPageUsesExclusiveCursor(t *testing.T) {
 
 func TestListRecentPageIncludesTrailingSkipsWithoutMore(t *testing.T) {
 	root := t.TempDir()
-	store, err := NewForWorktree(root, root)
+	store, err := NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -703,7 +850,7 @@ func TestListRecentPageIncludesTrailingSkipsWithoutMore(t *testing.T) {
 
 func TestCleanupSkipsActiveAndDeletesFinishedStaleRun(t *testing.T) {
 	root := t.TempDir()
-	store, err := NewForWorktree(root, root)
+	store, err := NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -739,8 +886,8 @@ func TestCleanupSkipsActiveAndDeletesFinishedStaleRun(t *testing.T) {
 }
 
 func TestCleanupDeletesStaleRunningRunAfterRestart(t *testing.T) {
-	root := t.TempDir()
-	store, err := NewForWorktree(root, root)
+	home, root := t.TempDir(), t.TempDir()
+	store, err := NewForWorktree(home, root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -765,7 +912,7 @@ func TestCleanupDeletesStaleRunningRunAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	restarted, err := NewForWorktree(root, root)
+	restarted, err := NewForWorktree(home, root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -780,7 +927,7 @@ func TestCleanupDeletesStaleRunningRunAfterRestart(t *testing.T) {
 //nolint:govet // This test keeps cleanup setup and assertions together.
 func TestCleanupDoesNotFollowSymlinks(t *testing.T) {
 	root := t.TempDir()
-	store, err := NewForWorktree(root, root)
+	store, err := NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -821,7 +968,7 @@ func TestCleanupDoesNotFollowSymlinks(t *testing.T) {
 
 func TestCleanupReportsUnreadableMetadataWithoutDeletingRun(t *testing.T) {
 	root := t.TempDir()
-	store, err := NewForWorktree(root, root)
+	store, err := NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -847,7 +994,7 @@ func TestCleanupReportsUnreadableMetadataWithoutDeletingRun(t *testing.T) {
 
 func TestCleanupReportsOnlyStaleRunMissingMetadataWithoutDeletingRuns(t *testing.T) {
 	root := t.TempDir()
-	store, err := NewForWorktree(root, root)
+	store, err := NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -916,7 +1063,7 @@ func TestHasSymlinkTreatsWalkFailureAsUnsafe(t *testing.T) {
 
 func TestReadLogRefusesSymlinkedRunDirectory(t *testing.T) {
 	root := t.TempDir()
-	store, err := NewForWorktree(root, root)
+	store, err := NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -975,7 +1122,7 @@ func TestCleanupAppliesRetentionToPersistedWorktreeIdentityMismatch(t *testing.T
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			root := t.TempDir()
-			store, err := NewForWorktree(root, root)
+			store, err := NewForWorktree(t.TempDir(), root, root)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1018,7 +1165,7 @@ func TestCleanupAppliesRetentionToPersistedWorktreeIdentityMismatch(t *testing.T
 func TestHandleRejectsWorktreeIdentityMutation(t *testing.T) {
 	t.Run("running", func(t *testing.T) {
 		root := t.TempDir()
-		store, err := NewForWorktree(root, root)
+		store, err := NewForWorktree(t.TempDir(), root, root)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1046,7 +1193,7 @@ func TestHandleRejectsWorktreeIdentityMutation(t *testing.T) {
 
 	t.Run("terminal-republish", func(t *testing.T) {
 		root := t.TempDir()
-		store, err := NewForWorktree(root, root)
+		store, err := NewForWorktree(t.TempDir(), root, root)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1074,7 +1221,7 @@ func TestHandleRejectsWorktreeIdentityMutation(t *testing.T) {
 
 	t.Run("finish", func(t *testing.T) {
 		root := t.TempDir()
-		store, err := NewForWorktree(root, root)
+		store, err := NewForWorktree(t.TempDir(), root, root)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1117,18 +1264,17 @@ func TestNewForWorktreeValidatesIdentityBeforeCreatingState(t *testing.T) {
 		{name: "symlink", identity: symlinkIdentity},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			stateOwner := t.TempDir()
-			if _, err := NewForWorktree(stateOwner, testCase.identity); err == nil {
+			home := filepath.Join(t.TempDir(), "state")
+			if _, err := NewForWorktree(home, t.TempDir(), testCase.identity); err == nil {
 				t.Fatal("invalid worktree identity was accepted")
 			}
-			if _, err := os.Lstat(filepath.Join(stateOwner, stateDirName)); !errors.Is(err, os.ErrNotExist) {
+			if _, err := os.Lstat(home); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("state was created before identity validation: %v", err)
 			}
 		})
 	}
 
-	stateOwner := t.TempDir()
-	store, err := NewForWorktree(stateOwner, identityRoot)
+	store, err := NewForWorktree(t.TempDir(), t.TempDir(), identityRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1161,7 +1307,7 @@ func TestReadMetaRejectsFileAboveSizeLimit(t *testing.T) {
 
 func TestBeginRejectsMetadataAboveSizeLimitBeforePublishingRun(t *testing.T) {
 	root := t.TempDir()
-	store, err := NewForWorktree(root, root)
+	store, err := NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}

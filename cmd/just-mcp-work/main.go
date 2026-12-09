@@ -287,7 +287,11 @@ func writeStartupFailure(args []string, options serveOptions, root string, err e
 		Options: options.startupFailureOptions(),
 		Error:   err.Error(),
 	}
-	if writeErr := runstore.WriteStartupFailure(root, failure); writeErr != nil {
+	home, writeErr := runstore.UserHome()
+	if writeErr == nil {
+		writeErr = runstore.WriteStartupFailure(home, root, failure)
+	}
+	if writeErr != nil {
 		fmt.Fprintln(os.Stderr, "just-mcp-work: could not write startup failure record:", writeErr)
 	}
 }
@@ -352,10 +356,14 @@ func prepareStartup(
 		return state, nil
 	}
 
-	state.store, err = runstore.NewForWorktree(
-		workspaceRegistry.Root(),
-		workspaceRegistry.WorktreeRoot(),
-	)
+	home, err := runstore.UserHome()
+	if err == nil {
+		state.store, err = runstore.NewForWorktree(
+			home,
+			workspaceRegistry.Root(),
+			workspaceRegistry.WorktreeRoot(),
+		)
+	}
 	if err != nil {
 		return state, mcpserver.NewRefusal(
 			mcpserver.RunStoreFailed,

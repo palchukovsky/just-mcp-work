@@ -21,7 +21,7 @@ func TestAwaitKeepsZeroExitWhenDrainingOutputFails(t *testing.T) {
 		t.Skip("the fixture holds the pipe open with a POSIX background process")
 	}
 	root := t.TempDir()
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}

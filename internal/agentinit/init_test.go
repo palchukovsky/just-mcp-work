@@ -22,6 +22,7 @@ import (
 	"github.com/palchukovsky/just-mcp-work/internal/aiprofile"
 	"github.com/palchukovsky/just-mcp-work/internal/policy"
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
+	"github.com/palchukovsky/just-mcp-work/internal/runstore"
 )
 
 func TestApplyPersistsShell(t *testing.T) {
@@ -109,6 +110,12 @@ func testClaudeManagedTools(
 		t.Fatal(err)
 	}
 	return managed
+}
+
+// claudeSettingsAllow returns the managed entries of the Claude allow list: the
+// tools, then the rule that lets Claude read run logs by their paths.
+func claudeSettingsAllow(tools []string) []string {
+	return append(slices.Clone(tools), "Read("+runstore.UserHomePattern()+"/**)")
 }
 
 func validatedTestRunnerModes(
@@ -2513,7 +2520,7 @@ func TestEnabledTextsKeepTheirBytes(t *testing.T) {
 	}{
 		"promptText": {
 			text: promptText,
-			want: "262041e9fef3264f31f7e3b299e8de0e09e11e54440dcea7e36afe1be098de28",
+			want: "102428db1b3b388b051508d083a625c875203a2386d1288a700e1f6696098d9a",
 		},
 		"shortPromptText": {
 			text: shortPromptText,
@@ -4539,7 +4546,8 @@ func TestApplyClaudePermissionNoPreservesSafeSymlinkedClaudeSettingsFile(t *test
 	assertFileSymlink(t, path)
 	allow, ask := readClaudePermissions(t, target)
 	managedTools := testClaudeManagedTools(t, ShellPermissionAsk)
-	if !slices.Equal(allow, managedTools.Allow) || !slices.Equal(ask, managedTools.Ask) {
+	if !slices.Equal(allow, claudeSettingsAllow(managedTools.Allow)) ||
+		!slices.Equal(ask, managedTools.Ask) {
 		t.Fatalf("restored Claude permissions allow = %#v, ask = %#v", allow, ask)
 	}
 }
@@ -5362,7 +5370,7 @@ func TestApplyWritesClaudePermissionsWhenAccepted(t *testing.T) {
 	assertFileMode(t, path, 0o600)
 	allow, ask := readClaudePermissions(t, path)
 	managed := testClaudeManagedTools(t, ShellPermissionAsk)
-	if !slices.Equal(allow, managed.Allow) || !slices.Equal(ask, managed.Ask) {
+	if !slices.Equal(allow, claudeSettingsAllow(managed.Allow)) || !slices.Equal(ask, managed.Ask) {
 		t.Fatalf("permissions allow = %#v, ask = %#v", allow, ask)
 	}
 	second, err := Apply(options)
@@ -5414,7 +5422,10 @@ func TestApplyPlacesShellToolsInSelectedClaudeList(t *testing.T) {
 			}
 			allow, ask := readClaudePermissions(t, path)
 			managed := testClaudeManagedTools(t, testCase.shell)
-			if want := append([]string{"foreign-allow"}, managed.Allow...); !slices.Equal(allow, want) {
+			if want := append(
+				[]string{"foreign-allow"},
+				claudeSettingsAllow(managed.Allow)...,
+			); !slices.Equal(allow, want) {
 				t.Fatalf("shell permission %s wrote allow = %#v, want %#v", testCase.shell, allow, want)
 			}
 			if want := append([]string{"foreign-ask"}, managed.Ask...); !slices.Equal(ask, want) {
@@ -5494,7 +5505,10 @@ func TestApplyDisabledShellKeepsForeignClaudeEntries(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := append([]string{"foreign-allow"}, disabled.Allow...); !slices.Equal(allow, want) {
+			if want := append(
+				[]string{"foreign-allow"},
+				claudeSettingsAllow(disabled.Allow)...,
+			); !slices.Equal(allow, want) {
 				t.Fatalf("disabled run left allow = %#v, want %#v", allow, want)
 			}
 			if want := []string{"foreign-ask"}; !slices.Equal(ask, want) {
@@ -5541,7 +5555,7 @@ func TestApplyOmitsEmptyOwnedListAndMovesShellToolsOnRerun(t *testing.T) {
 	}
 	allow, ask := readClaudePermissions(t, path)
 	allowManaged := testClaudeManagedTools(t, ShellPermissionAllow)
-	if !slices.Equal(allow, allowManaged.Allow) || len(ask) != 0 {
+	if !slices.Equal(allow, claudeSettingsAllow(allowManaged.Allow)) || len(ask) != 0 {
 		t.Fatalf("allow choice wrote allow = %#v, ask = %#v", allow, ask)
 	}
 	second, err := Apply(options)
@@ -5567,7 +5581,8 @@ func TestApplyOmitsEmptyOwnedListAndMovesShellToolsOnRerun(t *testing.T) {
 	}
 	allow, ask = readClaudePermissions(t, path)
 	askManaged := testClaudeManagedTools(t, ShellPermissionAsk)
-	if !slices.Equal(allow, askManaged.Allow) || !slices.Equal(ask, askManaged.Ask) {
+	if !slices.Equal(allow, claudeSettingsAllow(askManaged.Allow)) ||
+		!slices.Equal(ask, askManaged.Ask) {
 		t.Fatalf("rerun with ask wrote allow = %#v, ask = %#v", allow, ask)
 	}
 	for _, shellRule := range allowManaged.Allow[len(askManaged.Allow):] {
@@ -5632,7 +5647,10 @@ func TestApplyReplacesEveryManagedClaudeEntry(t *testing.T) {
 	ask := stringList(t, permissions["ask"])
 	deny := stringList(t, permissions["deny"])
 	managed := testClaudeManagedTools(t, ShellPermissionAsk)
-	if !slices.Equal(allow, append([]string{"Bash(git status:*)"}, managed.Allow...)) {
+	if !slices.Equal(
+		allow,
+		append([]string{"Bash(git status:*)"}, claudeSettingsAllow(managed.Allow)...),
+	) {
 		t.Fatalf("allow = %#v", allow)
 	}
 	if !slices.Equal(ask, append([]string{"Bash(git add:*)"}, managed.Ask...)) {
@@ -5837,7 +5855,7 @@ func TestApplyWritesClaudePermissionsOverNullLists(t *testing.T) {
 	}
 	allow, ask := readClaudePermissions(t, path)
 	managed := testClaudeManagedTools(t, ShellPermissionAsk)
-	if !slices.Equal(allow, managed.Allow) || !slices.Equal(ask, managed.Ask) {
+	if !slices.Equal(allow, claudeSettingsAllow(managed.Allow)) || !slices.Equal(ask, managed.Ask) {
 		t.Fatalf("allow = %#v, ask = %#v", allow, ask)
 	}
 	second, err := Apply(options)
@@ -6165,8 +6183,8 @@ func assertNoShellPermissions(t *testing.T, dir string) {
 		t.Fatal(err)
 	}
 	allow, ask := readClaudePermissions(t, claudeSettingsPath(t, dir))
-	if !slices.Equal(allow, disabled.Allow) {
-		t.Fatalf("disabled Claude allow = %#v, want the task tools %#v", allow, disabled.Allow)
+	if want := claudeSettingsAllow(disabled.Allow); !slices.Equal(allow, want) {
+		t.Fatalf("disabled Claude allow = %#v, want the task tools %#v", allow, want)
 	}
 	if len(ask) != 0 {
 		t.Fatalf("disabled Claude ask = %#v, want empty", ask)
@@ -6519,7 +6537,7 @@ func TestClaudeManagedToolsUseTheServerPrefix(t *testing.T) {
 	managed := testClaudeManagedTools(t, ShellPermissionAsk)
 	seen := map[string]struct{}{}
 	for _, rule := range slices.Concat(managed.Allow, managed.Ask) {
-		if !strings.HasPrefix(rule, ClaudeToolPrefix) || !isManagedClaudeTool(rule) {
+		if !strings.HasPrefix(rule, ClaudeToolPrefix) || !isManagedClaudeRule(rule) {
 			t.Fatalf("managed rule %q is not addressed to this server", rule)
 		}
 		if _, exists := seen[rule]; exists {
@@ -6527,8 +6545,14 @@ func TestClaudeManagedToolsUseTheServerPrefix(t *testing.T) {
 		}
 		seen[rule] = struct{}{}
 	}
-	if isManagedClaudeTool("mcp__just-mcp-work-other__run_task") {
-		t.Fatal("another server's entry is treated as managed")
+	for _, foreign := range []string{
+		"mcp__just-mcp-work-other__run_task",
+		"Read(~/.local/state/other/**)",
+		"Read",
+	} {
+		if isManagedClaudeRule(foreign) {
+			t.Errorf("foreign entry %q is treated as managed", foreign)
+		}
 	}
 }
 

@@ -45,8 +45,10 @@ with a `just:hello` recipe over stdio. The image includes Just and GNU Make.
 Tasks run inside the container and use the tools installed there.
 
 For your own workspace, bind its directory to `/workspace`. JMW needs write
-access for setup, run logs, and outputs. In a new workspace on macOS or Linux,
-run the following from the directory you want to share:
+access for setup and outputs. Run logs stay in the container, under
+`/var/lib/jmw/.local/state/just-mcp-work`, and go away with it unless you mount
+a volume there. In a new workspace on macOS or Linux, run the following from the
+directory you want to share:
 
 ```sh
 docker run --rm -it --user "$(id -u):$(id -g)" \
@@ -395,7 +397,10 @@ managed client permissions.
 entries use `Mcp(just-mcp-work:<tool>)`. With `allow`, the three shell tools
 are in Cursor CLI's allow list; with `ask`, they are absent, so Cursor CLI
 prompts. The twelve task tools are always allowed. Cursor CLI's `deny` list
-is only created empty when absent, never otherwise touched.
+is only created empty when absent, never otherwise touched. The Claude Code list
+also gets `Read(~/.local/state/just-mcp-work/**)`
+(`Read(~/AppData/Local/just-mcp-work/**)` on Windows), so that Claude Code can
+open a log by the path `get_run` returns without asking.
 Pass `--shell-permission allow|ask` to answer it up front in a scripted run.
 Changing this answer with a narrower `--agents` selection requires selecting
 `claude` for recorded Claude settings and `cursor` for recorded Cursor CLI
@@ -470,12 +475,14 @@ and `/ . _ - ~ : + @ , =` (plus `\` on Windows, not at the end); otherwise the
 fix reads `none safe to print` and the path appears only in quotes above it.
 Its only tool is `startup_status`, which returns the same facts and the version;
 no task, shell or run tool is offered and nothing executes. After the fix,
-restart the MCP session. `serve` still writes the refusal to
-`.just-mcp-work/log/startup-error.json`. A command-line usage error, such as
-the retired `serve --runner-mode`, exits as before.
+restart the MCP session. `serve` also writes the refusal to
+`startup-error.json` in the state directory of the served root, which `doctor`
+prints, and leaves nothing in the root itself. A command-line usage error, such
+as the retired `serve --runner-mode`, exits as before.
 
 `just-mcp-work doctor [--dir <path>]` prints the same search trace for an
 implicit start in `--dir` (the current directory by default; `JMW_ROOT` is
-ignored) and ends with a verdict. Exit status 0 means `pre-start checks
-passed`; 1 means `refused`, with the refusal above. It does not create the run
-store or construct the server, and says so.
+ignored), names the state directory that `serve` would use for it, and ends with
+a verdict. Exit status 0 means `pre-start checks passed`; 1 means `refused`,
+with the refusal above. It does not create the run store or construct the
+server, and says so.

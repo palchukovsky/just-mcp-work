@@ -616,7 +616,7 @@ func TestNewRequiresAKnownShellMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -898,7 +898,7 @@ func TestListTasksExplainsAnEmptyRunner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -948,7 +948,7 @@ func TestDirectHandlerFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1076,7 +1076,7 @@ func TestListProjectsFilterDefaultsDoNotLimitTaskLookup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1106,7 +1106,7 @@ func TestListProjectsFilterDefaultsDoNotLimitTaskLookup(t *testing.T) {
 		Runners:         []string{},
 		IncludeHidden:   false,
 		DefaultsApplied: []string{"path", "max_depth", "runners", "include_hidden"},
-		Pruned:          workspace.Pruned{Depth: 1, Hidden: 1, Excluded: 1},
+		Pruned:          workspace.Pruned{Depth: 1, Hidden: 1},
 	}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("applied filter = %#v, want %#v", got, want)
 	}
@@ -1228,7 +1228,8 @@ func TestMCPServerHelperProcess(_ *testing.T) {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		store, err := runstore.NewForWorktree(root, root)
+		// os.Exit below skips test cleanup, so the parent's directory holds the state.
+		store, err := runstore.NewForWorktree(filepath.Join(root, "state-home"), root, root)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -1857,7 +1858,7 @@ func TestAgentWriteScopeComesFromRunner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2552,13 +2553,16 @@ func TestStartShellCommandReportsLedgerCreationFailureAsMCPError(t *testing.T) {
 	if err := os.RemoveAll(server.store.LogRoot()); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(server.store.LogRoot(), []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	result, output, err := server.startShellCommand(
 		context.Background(),
 		nil,
 		startShellCommandInput{Command: shellOutputCommand()},
 	)
 	if err != nil || result == nil || !result.IsError || output.Error == nil {
-		t.Fatalf("start after ledger removal = %#v, %#v, %v", result, output, err)
+		t.Fatalf("start without a ledger = %#v, %#v, %v", result, output, err)
 	}
 }
 
@@ -2907,7 +2911,7 @@ func TestNewRejectsSubMillisecondTaskTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2927,7 +2931,7 @@ func TestNewValidatesServeDurations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2989,6 +2993,11 @@ func setTestTempDir(t *testing.T, dir string) {
 
 func newShellTestServer(t testing.TB, root string, shell policy.Shell) *Server {
 	t.Helper()
+	return newShellTestServerAt(t, t.TempDir(), root, shell)
+}
+
+func newShellTestServerAt(t testing.TB, home, root string, shell policy.Shell) *Server {
+	t.Helper()
 	runners, err := runnertest.NewRegistry()
 	if err != nil {
 		t.Fatal(err)
@@ -2997,7 +3006,7 @@ func newShellTestServer(t testing.TB, root string, shell policy.Shell) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(home, root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3032,7 +3041,7 @@ func newRunnerTestServer(t *testing.T, root string, candidates ...runner.Runner)
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3059,7 +3068,7 @@ func TestNewRejectsRunStoreFromAnotherRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := runstore.NewForWorktree(storeRoot, storeRoot)
+	store, err := runstore.NewForWorktree(t.TempDir(), storeRoot, storeRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3084,7 +3093,7 @@ func TestNewRejectsRunStoreFromAnotherWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := runstore.NewForWorktree(root, t.TempDir())
+	store, err := runstore.NewForWorktree(t.TempDir(), root, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3154,7 +3163,7 @@ func TestUpdateNoticeKeepsPrimaryToolResultAndStatusIsFresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3217,7 +3226,7 @@ func TestGitHubFailureDoesNotBreakRegularTool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3321,7 +3330,7 @@ func TestListTasksRunnerFilterKeepsNonRunnerIssues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3530,7 +3539,7 @@ func TestListProjectsAnnotatesLinkedWorktreeOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}

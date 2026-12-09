@@ -15,8 +15,8 @@ import (
 
 const startupFailureName = "startup-error.json"
 
-// StartupFailure records why serve refused to start. Root is the directory the
-// record was written under.
+// StartupFailure records why serve refused to start. Root is the directory
+// serve was started for.
 //
 //nolint:govet // Field order follows the stable on-disk record shape.
 type StartupFailure struct {
@@ -29,21 +29,18 @@ type StartupFailure struct {
 	Error   string            `json:"error"`
 }
 
-// WriteStartupFailure atomically replaces the startup failure for root.
-func WriteStartupFailure(root string, failure StartupFailure) error {
-	stateRoot := filepath.Join(root, stateDirName)
-	if err := makeSafeDir(stateRoot); err != nil {
-		return fmt.Errorf("create startup-failure state root: %w", err)
-	}
-	logRoot := filepath.Join(stateRoot, logDirName)
-	if err := makeSafeDir(logRoot); err != nil {
-		return fmt.Errorf("create startup-failure log root: %w", err)
+// WriteStartupFailure atomically replaces the startup failure of the tree rooted
+// at root, in its state directory below home. It writes nothing into the tree.
+func WriteStartupFailure(home, root string, failure StartupFailure) error {
+	stateRoot, err := makeTreeDir(home, root)
+	if err != nil {
+		return err
 	}
 	data, err := json.Marshal(failure)
 	if err != nil {
 		return fmt.Errorf("encode startup failure: %w", err)
 	}
-	temporary, err := os.CreateTemp(logRoot, ".startup-error-*.json")
+	temporary, err := os.CreateTemp(stateRoot, ".startup-error-*.json")
 	if err != nil {
 		return fmt.Errorf("create temporary startup failure: %w", err)
 	}
@@ -68,7 +65,7 @@ func WriteStartupFailure(root string, failure StartupFailure) error {
 	}
 	if err := os.Rename(
 		temporaryName,
-		filepath.Join(logRoot, startupFailureName),
+		filepath.Join(stateRoot, startupFailureName),
 	); err != nil {
 		return fmt.Errorf("publish startup failure: %w", err)
 	}
@@ -77,7 +74,7 @@ func WriteStartupFailure(root string, failure StartupFailure) error {
 
 // RemoveStartupFailure removes the startup failure if it exists.
 func (s *Store) RemoveStartupFailure() error {
-	if err := os.Remove(filepath.Join(s.logRoot, startupFailureName)); err != nil &&
+	if err := os.Remove(filepath.Join(s.stateRoot, startupFailureName)); err != nil &&
 		!errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove startup failure: %w", err)
 	}

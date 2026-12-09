@@ -374,7 +374,7 @@ func newPermissionBoundaryServer(
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}

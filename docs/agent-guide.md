@@ -854,7 +854,8 @@ Observation:
 - **`stop_run`** - terminate a run this server owns. Inputs: `run_id`,
   `tail_bytes`.
 - **`get_run`** - the full persisted metadata of one run, including
-  `runner_version`, PIDs, byte counts, and truncation flags. Input: `run_id`.
+  `runner_version`, PIDs, byte counts, and truncation flags, and the absolute
+  paths of its complete logs, `stdout_path` and `stderr_path`. Input: `run_id`.
 - **`get_run_logs`** - a byte range of one stream. Inputs: `run_id`, `stream`,
   `offset`, `limit`, `encoding`.
 - **`search_run_logs`** - bounded matches in persisted streams. Inputs: `run_id`,
@@ -903,6 +904,10 @@ default `encoding: utf8` refuses a range that is not complete valid UTF-8 - move
 the range, or ask for `base64`. Reach for this tool only when the tails did not
 explain the failure.
 
+The same logs are plain files: `get_run` returns their paths, and your own file
+tools read them. A finished run's logs never change; they are removed once the
+retention time passes.
+
 `search_run_logs` finds lines by exactly one case-sensitive selector: literal
 `query` or RE2 `regex` (`(?i)` makes a regex case-insensitive); regexes that
 can match the empty string (for example, `.*`) are refused. Without `stream`, it
@@ -937,8 +942,13 @@ before starting a second copy of it.
 decoded. `skipped_identity` counts entries excluded because their
 `worktree_root` is missing or belongs to another worktree. Neither kind is
 returned by the listing. Identity-skipped entries age out under ordinary
-retention; a non-zero identity count on a workspace whose ledger predates the
-field is expected and is not data loss.
+retention.
+
+The listing covers the runs of the root this server serves, so a server started
+in a linked worktree lists that worktree's runs. A `run_id` has no such limit:
+`get_run_status`, `wait_run`, `get_run`, `get_run_logs`, and `search_run_logs`
+find a run recorded by any server of the same user, such as one a sub-agent
+started in another worktree. Only `stop_run` needs the server that owns the run.
 
 ## Choosing the right call
 
@@ -1104,11 +1114,11 @@ preflight refuses and names the files and the widened selection.
   `just-mcp-work doctor --dir "<root>"` shows the same trace outside a session.
 - The MCP client reports that the server closed the connection or exited during
   startup - `serve` rejected its command line or could not use its transport.
-  Read
-  `<root>/.just-mcp-work/log/startup-error.json`: `error` is the refusal, `args`
-  the arguments `serve` received, `root` the directory the record was written
-  under, and `time` when. Before `--root` is parsed, the record is under
-  `JMW_ROOT` or the server's working directory. A successful start from any
+  Read `startup-error.json` in the state directory of the root, which
+  `just-mcp-work doctor --dir "<root>"` prints: `error` is the refusal, `args`
+  the arguments `serve` received, `root` the directory it was started for, and
+  `time` when. Before `--root` is parsed, that directory is `JMW_ROOT` or the
+  server's working directory. A successful start from any
   client removes it; the next refusal writes it again. Arguments are recorded
   verbatim, so do not put secrets on `serve`'s command line.
 - `--runner-mode is no longer accepted by serve; the runner policy lives in the
@@ -1198,22 +1208,30 @@ or environment variable; see [Shell mode](setup.md#shell-mode).
 <workspace root>/.just-mcp-work.json  runner and shell policy
 <workspace root>/.just-mcp-work/
 ├── managed.json              init record checked when serve starts
-├── guide.txt                 generated agent reference
-├── version.json              update-check state
-└── log/
-    ├── startup-error.json    latest serve startup refusal
-    └── <run_id>/
-        ├── meta.json         status, exit code, timings, PIDs
-        ├── stdout.log        raw stream
-        └── stderr.log        raw stream
+└── guide.txt                 generated agent reference
+
+~/.local/state/just-mcp-work/         %LocalAppData%\just-mcp-work\ on Windows
+├── version.json                  update-check state
+└── <root name>-<digest>/         one directory per served root
+    ├── startup-error.json        latest serve startup refusal
+    └── log/
+        └── <run_id>/
+            ├── meta.json         status, exit code, timings, PIDs
+            ├── stdout.log        raw stream
+            └── stderr.log        raw stream
 ```
 
-JMW does not choose whether to share the policy. Commit it to share the team's
-runner and shell modes; otherwise keep it per-machine, and a fresh checkout
-without it makes `serve` refuse to start until `init` writes it. The repository
-ignore rule covers the `.just-mcp-work/` directory, not `.just-mcp-work.json`.
+`init` alone writes into the workspace; `serve` writes nothing there, so a
+linked worktree stays clean without an ignore rule. JMW does not choose whether
+to share the policy. Commit it to share the team's runner and shell modes;
+otherwise keep it per-machine, and a fresh checkout without it makes `serve`
+refuse to start until `init` writes it. The repository ignore rule covers the
+`.just-mcp-work/` directory, not `.just-mcp-work.json`.
 
 This ledger is the source of truth for `get_run`, `search_run_logs`,
 `get_run_logs`, `list_runs`, and the duration statistics. Later runs prune it
-according to `--retention`. Treat the logs as build output that may contain
-whatever a task echoed, including secrets.
+according to `--retention`: every server prunes the runs of all roots, removed
+worktrees included, so the shortest `--retention` among your servers wins. Treat
+the logs as build output that may contain whatever a task echoed, including
+secrets. A `.just-mcp-work/log/` left in a workspace by release 1.1 or earlier
+is neither read nor pruned; delete it when you no longer need its runs.

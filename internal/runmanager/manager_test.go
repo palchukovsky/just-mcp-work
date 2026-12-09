@@ -645,7 +645,7 @@ func TestManagerShutdownReturnsWhenContextExpires(t *testing.T) {
 func newStore(t *testing.T) *runstore.Store {
 	t.Helper()
 	root := t.TempDir()
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}

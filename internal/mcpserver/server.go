@@ -196,7 +196,8 @@ func New(
 	if config.Updates == nil {
 		config.Updates = updatecheck.New(
 			updatecheck.Config{
-				StatePath:      filepath.Join(store.StateRoot(), "version.json"),
+				// The version does not depend on the tree, so all of them share one check.
+				StatePath:      filepath.Join(store.Home(), "version.json"),
 				CurrentVersion: version.Current(),
 				Logger:         config.Logger,
 			},
@@ -428,7 +429,7 @@ func (s *Server) newMCPServer() (*mcp.Server, error) {
 	addTool(
 		parameters,
 		server,
-		&mcp.Tool{Name: "get_run", Description: "Get persisted metadata for one task run."},
+		&mcp.Tool{Name: "get_run", Description: "Get a run's full record and log file paths."},
 		recoverTool(withUpdateNotification(s, s.getRun)),
 	)
 	addTool(
@@ -2342,10 +2343,17 @@ type getRunInput struct {
 	RunID string `json:"run_id"`
 }
 
-//nolint:govet // Field order follows the stable MCP JSON response shape.
+// runRecord is everything the ledger holds about one run. The log paths are
+// absolute, so a client can read a whole log with its own tools.
+type runRecord struct {
+	runstore.Meta
+	StdoutPath string `json:"stdout_path"`
+	StderrPath string `json:"stderr_path"`
+}
+
 type getRunOutput struct {
-	Run   runstore.Meta `json:"run"`
-	Error *toolError    `json:"error,omitempty"`
+	Run   *runRecord `json:"run,omitempty"`
+	Error *toolError `json:"error,omitempty"`
 }
 
 func (s *Server) getRun(
@@ -2357,7 +2365,13 @@ func (s *Server) getRun(
 	if err != nil {
 		return toolErrorResult(err), getRunOutput{Error: newToolError(err)}, nil
 	}
-	return nil, getRunOutput{Run: meta}, nil
+	stdoutPath, stderrPath, err := s.store.LogPaths(meta.RunID)
+	if err != nil {
+		return toolErrorResult(err), getRunOutput{Error: newToolError(err)}, nil
+	}
+	return nil,
+		getRunOutput{Run: &runRecord{Meta: meta, StdoutPath: stdoutPath, StderrPath: stderrPath}},
+		nil
 }
 
 //nolint:govet // Field order follows the stable MCP JSON request shape.

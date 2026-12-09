@@ -1121,7 +1121,7 @@ func newForeignRun(t *testing.T) (*Server, string) {
 	t.Helper()
 	root := t.TempDir()
 	server := newShellTestServer(t, root, policy.ShellEnabled)
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(server.store.Home(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}

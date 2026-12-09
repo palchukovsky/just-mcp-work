@@ -92,7 +92,7 @@ func TestStopWaitsForGraceBeforeSIGKILL(t *testing.T) {
 // the client's terminal and is stopped by SIGTTIN on its first read from it.
 func TestStartGivesTheProcessItsOwnSession(t *testing.T) {
 	root := t.TempDir()
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestStartGivesTheProcessItsOwnSession(t *testing.T) {
 func stopHelperProcess(t *testing.T, mode string, grace time.Duration) time.Duration {
 	t.Helper()
 	root := t.TempDir()
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func stopHelperProcess(t *testing.T, mode string, grace time.Duration) time.Dura
 func executeTree(ctx context.Context, t *testing.T, pidFile string, timeout time.Duration) Result {
 	t.Helper()
 	root := t.TempDir()
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}

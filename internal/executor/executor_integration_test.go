@@ -31,7 +31,7 @@ func TestExecuteCapturesSuccessAndNonzero(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
-			store, err := runstore.NewForWorktree(root, root)
+			store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -77,7 +77,7 @@ func TestExecuteCapturesSuccessAndNonzero(t *testing.T) {
 
 func TestExecuteCancellation(t *testing.T) {
 	root := t.TempDir()
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestExecuteCancellation(t *testing.T) {
 
 func TestExecutePreCancelledDoesNotStartProcess(t *testing.T) {
 	root := t.TempDir()
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}

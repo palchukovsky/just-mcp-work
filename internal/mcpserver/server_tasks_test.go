@@ -202,7 +202,7 @@ func newCatalogTestServerWithRunner(t *testing.T, candidate runner.Runner) *Serv
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := runstore.NewForWorktree(root, root)
+	store, err := runstore.NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}

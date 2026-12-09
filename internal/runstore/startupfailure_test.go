@@ -16,8 +16,8 @@ import (
 )
 
 func TestWriteStartupFailureCreatesAndReplacesRecord(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, ".just-mcp-work", "log", "startup-error.json")
+	home, root := t.TempDir(), t.TempDir()
+	path := startupFailurePath(t, home, root)
 	first := StartupFailure{
 		Time:    time.Date(2026, time.September, 8, 10, 0, 0, 0, time.UTC),
 		Version: "v0.6.0",
@@ -27,7 +27,7 @@ func TestWriteStartupFailureCreatesAndReplacesRecord(t *testing.T) {
 		Options: map[string]string{"timeout": "15m0s"},
 		Error:   "first refusal",
 	}
-	if err := WriteStartupFailure(root, first); err != nil {
+	if err := WriteStartupFailure(home, root, first); err != nil {
 		t.Fatal(err)
 	}
 	if runtime.GOOS != "windows" {
@@ -50,7 +50,7 @@ func TestWriteStartupFailureCreatesAndReplacesRecord(t *testing.T) {
 	second.Time = first.Time.Add(time.Minute)
 	second.Args = []string{"--unknown"}
 	second.Error = "second refusal"
-	if err := WriteStartupFailure(root, second); err != nil {
+	if err := WriteStartupFailure(home, root, second); err != nil {
 		t.Fatal(err)
 	}
 	if got := readStartupFailure(t, path); !reflect.DeepEqual(got, second) {
@@ -72,54 +72,53 @@ func TestWriteStartupFailureRefusesDirectorySymlinks(t *testing.T) {
 		t.Skip("symlink creation may require elevated privileges on Windows")
 	}
 	for _, test := range []struct {
-		link func(t *testing.T, root, target string)
+		link func(home, tree string) string
 		name string
 	}{
-		{
-			name: "state root",
-			link: func(t *testing.T, root, target string) {
-				t.Helper()
-				if err := os.Symlink(target, filepath.Join(root, ".just-mcp-work")); err != nil {
-					t.Fatal(err)
-				}
-			},
-		},
-		{
-			name: "log root",
-			link: func(t *testing.T, root, target string) {
-				t.Helper()
-				stateRoot := filepath.Join(root, ".just-mcp-work")
-				if err := os.Mkdir(stateRoot, 0o750); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink(target, filepath.Join(stateRoot, "log")); err != nil {
-					t.Fatal(err)
-				}
-			},
-		},
+		{name: "state home", link: func(home, _ string) string { return home }},
+		{name: "tree state", link: func(_, tree string) string { return tree }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			root := t.TempDir()
-			target := t.TempDir()
-			test.link(t, root, target)
-			if err := WriteStartupFailure(root, StartupFailure{Error: "refusal"}); err == nil {
+			home, root, target := filepath.Join(t.TempDir(), "state"), t.TempDir(), t.TempDir()
+			link := test.link(home, filepath.Dir(startupFailurePath(t, home, root)))
+			if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+			if err := WriteStartupFailure(home, root, StartupFailure{Error: "refusal"}); err == nil {
 				t.Fatal("WriteStartupFailure succeeded through a directory symlink")
 			}
-			throughLink := filepath.Join(target, "startup-error.json")
-			if _, err := os.Stat(throughLink); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("startup failure was written through symlink: %v", err)
+			entries, err := os.ReadDir(target)
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("symlink target entries = %v, %v, want none", entries, err)
 			}
 		})
 	}
 }
 
-func TestRemoveStartupFailureRemovesOnlyExistingRecord(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, ".just-mcp-work", "log", "startup-error.json")
-	if err := WriteStartupFailure(root, StartupFailure{Error: "refusal"}); err != nil {
+func TestStartupFailureOfMissingRootIsRecorded(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(t.TempDir(), "missing")
+	if err := WriteStartupFailure(home, root, StartupFailure{Error: "no such root"}); err != nil {
 		t.Fatal(err)
 	}
-	store, err := NewForWorktree(root, root)
+	if got := readStartupFailure(t, startupFailurePath(t, home, root)); got.Error != "no such root" {
+		t.Fatalf("startup failure = %#v", got)
+	}
+	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("recording a refusal created the missing root: %v", err)
+	}
+}
+
+func TestRemoveStartupFailureRemovesOnlyExistingRecord(t *testing.T) {
+	home, root := t.TempDir(), t.TempDir()
+	path := startupFailurePath(t, home, root)
+	if err := WriteStartupFailure(home, root, StartupFailure{Error: "refusal"}); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewForWorktree(home, root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,12 +134,12 @@ func TestRemoveStartupFailureRemovesOnlyExistingRecord(t *testing.T) {
 }
 
 func TestStartupFailureIsInvisibleToRunLedger(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, ".just-mcp-work", "log", "startup-error.json")
-	if err := WriteStartupFailure(root, StartupFailure{Error: "refusal"}); err != nil {
+	home, root := t.TempDir(), t.TempDir()
+	path := startupFailurePath(t, home, root)
+	if err := WriteStartupFailure(home, root, StartupFailure{Error: "refusal"}); err != nil {
 		t.Fatal(err)
 	}
-	store, err := NewForWorktree(root, root)
+	store, err := NewForWorktree(home, root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,6 +157,15 @@ func TestStartupFailureIsInvisibleToRunLedger(t *testing.T) {
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("cleanup removed startup failure: %v", err)
 	}
+}
+
+func startupFailurePath(t *testing.T, home, root string) string {
+	t.Helper()
+	tree, err := TreeStateDir(home, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(tree, "startup-error.json")
 }
 
 func readStartupFailure(t *testing.T, path string) StartupFailure {

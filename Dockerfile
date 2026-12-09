@@ -13,9 +13,12 @@ LABEL io.modelcontextprotocol.server.name="io.github.palchukovsky/just-mcp-work"
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates just make \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --create-home --uid 1000 jmw \
+    && useradd --home-dir /var/lib/jmw --uid 1000 jmw \
+    && install -d -m 1777 /var/lib/jmw \
     && install -d -o jmw -g jmw /workspace
 COPY --from=build /out/just-mcp-work /usr/local/bin/just-mcp-work
+# serve keeps run logs below HOME, so any --user must be able to write there.
+ENV HOME=/var/lib/jmw
 USER jmw
 WORKDIR /workspace
 
@@ -26,7 +29,6 @@ RUN printf 'hello:\n    @echo hello\n' > justfile \
         --beta-test=false --exclude-mode none --shell disabled \
         --runner-mode just=safe --runner-mode make=safe \
         --runner-mode go=disabled --runner-mode cmake=disabled \
-        --runner-mode docker=disabled --runner-mode agent=disabled \
-    && mkdir -p .just-mcp-work/log
+        --runner-mode docker=disabled --runner-mode agent=disabled
 ENTRYPOINT ["just-mcp-work"]
 CMD ["serve", "--root", "/workspace"]

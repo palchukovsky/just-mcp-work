@@ -22,11 +22,7 @@ import (
 	"github.com/palchukovsky/just-mcp-work/internal/aiprofile"
 )
 
-const (
-	stateDirName     = ".just-mcp-work"
-	logDirName       = "log"
-	maxMetadataBytes = 64 * 1024
-)
+const maxMetadataBytes = 64 * 1024
 
 // Status describes the terminal state of a task process.
 type Status string
@@ -90,10 +86,12 @@ type LogState struct {
 	NoOutputYet  bool
 }
 
-// Store owns one workspace's run ledger.
+// Store owns the run ledger of one served tree. It also reads runs, by their ID,
+// and removes expired ones in the ledgers of the other trees below the same home.
 //
 //nolint:govet // Field order keeps synchronization state next to the active-run map.
 type Store struct {
+	home         string
 	root         string
 	worktreeRoot string
 	stateRoot    string
@@ -124,11 +122,17 @@ type RecentPage struct {
 	More            bool
 }
 
-// NewForWorktree creates the state and log directories below root and binds their identity.
-// The worktree root must already exist as a non-symlink directory; a missing root is not created.
-func NewForWorktree(root, worktreeRoot string) (*Store, error) {
+// NewForWorktree creates the state and log directories of the tree rooted at
+// root below home, the state home of the user, and binds their identity. It
+// writes nothing into the tree. The worktree root must already exist as a
+// non-symlink directory; a missing root is not created.
+func NewForWorktree(home, root, worktreeRoot string) (*Store, error) {
 	if worktreeRoot == "" {
 		return nil, fmt.Errorf("worktree root is required")
+	}
+	absHome, err := filepath.Abs(home)
+	if err != nil {
+		return nil, fmt.Errorf("resolve the state home: %w", err)
 	}
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
@@ -160,15 +164,16 @@ func NewForWorktree(root, worktreeRoot string) (*Store, error) {
 			canonicalWorktreeRoot,
 		)
 	}
-	stateRoot := filepath.Join(absRoot, stateDirName)
-	if makeErr := makeSafeDir(stateRoot); makeErr != nil {
-		return nil, fmt.Errorf("create state root: %w", makeErr)
+	stateRoot, err := makeTreeDir(absHome, absRoot)
+	if err != nil {
+		return nil, err
 	}
 	logRoot := filepath.Join(stateRoot, logDirName)
 	if makeErr := makeSafeDir(logRoot); makeErr != nil {
 		return nil, fmt.Errorf("create log root: %w", makeErr)
 	}
 	return &Store{
+		home:         absHome,
 		root:         filepath.Clean(absRoot),
 		worktreeRoot: filepath.Clean(canonicalWorktreeRoot),
 		stateRoot:    stateRoot,
@@ -177,7 +182,10 @@ func NewForWorktree(root, worktreeRoot string) (*Store, error) {
 	}, nil
 }
 
-// StateRoot returns the directory containing durable service state.
+// Home returns the directory containing the state of every tree of the user.
+func (s *Store) Home() string { return s.home }
+
+// StateRoot returns the directory containing the durable state of this tree.
 func (s *Store) StateRoot() string { return s.stateRoot }
 
 // LogRoot returns the directory containing all run directories.
@@ -224,9 +232,17 @@ func (s *Store) Begin(meta Meta) (*Handle, error) {
 		return nil, fmt.Errorf("validate initial run metadata: %w", err)
 	}
 
-	dir, err := s.runDir(meta.RunID)
+	dir, err := runDir(s.logRoot, meta.RunID)
 	if err != nil {
 		return nil, fmt.Errorf("resolve run directory: %w", err)
+	}
+	// The cleanup of another tree's server removes the directories of a tree
+	// that has recorded nothing for the whole retention time.
+	if err := makeSafeDir(s.stateRoot); err != nil {
+		return nil, fmt.Errorf("restore state root: %w", err)
+	}
+	if err := makeSafeDir(s.logRoot); err != nil {
+		return nil, fmt.Errorf("restore log root: %w", err)
 	}
 	if err := s.createActiveRunDir(meta.RunID, dir); err != nil {
 		return nil, fmt.Errorf("create run directory: %w", err)
@@ -473,7 +489,7 @@ func (s *Store) ListRecentPage(limit int, cursor string) (RecentPage, error) {
 		}
 	}
 	entries, err := os.ReadDir(s.logRoot)
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return RecentPage{}, fmt.Errorf("list run logs: %w", err)
 	}
 	names := make([]string, 0, len(entries))
@@ -502,7 +518,7 @@ func (s *Store) ListRecentPage(limit int, cursor string) (RecentPage, error) {
 		} else {
 			page.Scanned++
 		}
-		dir, dirErr := s.existingRunDir(name)
+		dir, dirErr := existingRunDir(s.logRoot, name)
 		if dirErr != nil {
 			continue
 		}
@@ -569,47 +585,73 @@ func safeRegularFile(path string) (os.FileInfo, error) {
 	return info, nil
 }
 
-// Cleanup deletes safely-contained, terminal runs older than retention.
+// Cleanup deletes safely-contained, terminal runs older than retention in the
+// ledger of every tree below the state home: a removed worktree leaves no server
+// of its own to do it. Servers clean the same ledgers at the same time, so a run
+// that disappears on the way is not an error.
 func (s *Store) Cleanup(retention time.Duration) error {
 	if retention <= 0 {
 		return nil
 	}
-	entries, err := os.ReadDir(s.logRoot)
+	trees, err := s.treeDirs()
 	if err != nil {
-		return fmt.Errorf("list run logs: %w", err)
+		return err
 	}
 	deadline := time.Now().UTC().Add(-retention)
+	var result error
+	for _, tree := range trees {
+		result = errors.Join(result, s.cleanupTree(tree, deadline))
+	}
+	return result
+}
+
+func (s *Store) cleanupTree(tree string, deadline time.Time) error {
+	logRoot := filepath.Join(tree, logDirName)
+	entries, err := os.ReadDir(logRoot)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("list run logs: %w", err)
+	}
 	var result error
 	for _, entry := range entries {
 		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || s.isActive(entry.Name()) {
 			continue
 		}
-		dir, err := s.existingRunDir(entry.Name())
-		if err != nil {
-			result = errors.Join(result, err)
-			continue
-		}
-		hasLink, err := hasSymlink(dir)
-		if err != nil {
-			result = errors.Join(result, fmt.Errorf("inspect run directory %q for symlinks: %w", dir, err))
-			continue
-		}
-		if hasLink {
-			continue
-		}
-		meta, err := readMeta(filepath.Join(dir, "meta.json"))
-		if err != nil {
-			result = errors.Join(result, cleanupMetadataError(entry, dir, deadline, err))
-			continue
-		}
-		if !expiredForCleanup(meta, deadline) {
-			continue
-		}
-		if err := os.RemoveAll(dir); err != nil {
-			result = errors.Join(result, err)
+		runErr := cleanupRun(logRoot, entry, deadline)
+		_, statErr := os.Lstat(filepath.Join(logRoot, entry.Name()))
+		if runErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+			result = errors.Join(result, runErr)
 		}
 	}
+	if tree != s.stateRoot {
+		result = errors.Join(result, removeIdleTree(tree, deadline))
+	}
 	return result
+}
+
+// cleanupRun deletes the run of entry when it has expired by deadline.
+func cleanupRun(logRoot string, entry os.DirEntry, deadline time.Time) error {
+	dir, err := existingRunDir(logRoot, entry.Name())
+	if err != nil {
+		return err
+	}
+	hasLink, err := hasSymlink(dir)
+	if err != nil {
+		return fmt.Errorf("inspect run directory %q for symlinks: %w", dir, err)
+	}
+	if hasLink {
+		return nil
+	}
+	meta, err := readMeta(filepath.Join(dir, "meta.json"))
+	if err != nil {
+		return cleanupMetadataError(entry, dir, deadline, err)
+	}
+	if !expiredForCleanup(meta, deadline) {
+		return nil
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("remove expired run: %w", err)
+	}
+	return nil
 }
 
 func cleanupMetadataError(
@@ -643,21 +685,21 @@ func expiredForCleanup(meta Meta, deadline time.Time) bool {
 	return !retentionTime.IsZero() && retentionTime.Before(deadline)
 }
 
-func (s *Store) runDir(runID string) (string, error) {
+func runDir(logRoot, runID string) (string, error) {
 	parsed, err := uuid.Parse(runID)
 	if err != nil || parsed.Version() != 7 || parsed.String() != runID {
 		return "", fmt.Errorf("invalid run_id")
 	}
-	path := filepath.Join(s.logRoot, runID)
-	rel, err := filepath.Rel(s.logRoot, path)
+	path := filepath.Join(logRoot, runID)
+	rel, err := filepath.Rel(logRoot, path)
 	if err != nil || rel == "." || stringsHasParent(rel) {
 		return "", fmt.Errorf("run_id escapes log root")
 	}
 	return path, nil
 }
 
-func (s *Store) existingRunDir(runID string) (string, error) {
-	dir, err := s.runDir(runID)
+func existingRunDir(logRoot, runID string) (string, error) {
+	dir, err := runDir(logRoot, runID)
 	if err != nil {
 		return "", fmt.Errorf("validate run ID: %w", err)
 	}
@@ -671,8 +713,15 @@ func (s *Store) existingRunDir(runID string) (string, error) {
 	return dir, nil
 }
 
+// existingRun finds runID in the ledger of this tree or, because an agent moves
+// between trees and a run ID is unique, of any other one. The identity check
+// binds a record to this store, so it covers only this tree's ledger.
 func (s *Store) existingRun(runID string) (string, Meta, error) {
-	dir, err := s.existingRunDir(runID)
+	logRoot, err := s.findLogRoot(runID)
+	if err != nil {
+		return "", Meta{}, err
+	}
+	dir, err := existingRunDir(logRoot, runID)
 	if err != nil {
 		return "", Meta{}, err
 	}
@@ -680,10 +729,23 @@ func (s *Store) existingRun(runID string) (string, Meta, error) {
 	if err != nil {
 		return "", Meta{}, err
 	}
+	if logRoot != s.logRoot {
+		return dir, meta, nil
+	}
 	if err := s.validateWorktreeIdentity(meta); err != nil {
 		return "", Meta{}, err
 	}
 	return dir, meta, nil
+}
+
+// LogPaths returns the absolute paths of the two log files of a run. The files
+// do not change once the run is terminal, and stay until Cleanup removes it.
+func (s *Store) LogPaths(runID string) (string, string, error) {
+	dir, _, err := s.existingRun(runID)
+	if err != nil {
+		return "", "", fmt.Errorf("resolve run directory: %w", err)
+	}
+	return filepath.Join(dir, "stdout.log"), filepath.Join(dir, "stderr.log"), nil
 }
 
 func (s *Store) writeMeta(dir string, meta Meta) error {

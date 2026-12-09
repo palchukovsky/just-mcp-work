@@ -298,7 +298,7 @@ func TestSearchLogMatchExcerptKeepsInvalidPrefixAndMatch(t *testing.T) {
 
 func TestSearchLogLargeLogHasFixedAllocationAndTextCeilings(t *testing.T) {
 	root := t.TempDir()
-	store, err := NewForWorktree(root, root)
+	store, err := NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +353,7 @@ func TestSearchLogLargeLogHasFixedAllocationAndTextCeilings(t *testing.T) {
 
 func TestSearchLogStopsAtScanCapInsideLine(t *testing.T) {
 	root := t.TempDir()
-	store, err := NewForWorktree(root, root)
+	store, err := NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -416,7 +416,7 @@ func TestSearchLogStopsAtScanCapInsideLine(t *testing.T) {
 func newLogSearchFixture(t *testing.T, stdout, stderr []byte) (*Store, string) {
 	t.Helper()
 	root := t.TempDir()
-	store, err := NewForWorktree(root, root)
+	store, err := NewForWorktree(t.TempDir(), root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
