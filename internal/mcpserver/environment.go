@@ -17,6 +17,7 @@ import (
 
 	"github.com/palchukovsky/just-mcp-work/internal/agentinit"
 	"github.com/palchukovsky/just-mcp-work/internal/policy"
+	"github.com/palchukovsky/just-mcp-work/internal/runner"
 	"github.com/palchukovsky/just-mcp-work/internal/runstore"
 	"github.com/palchukovsky/just-mcp-work/internal/workspace"
 )
@@ -59,6 +60,64 @@ func addTaskEnv(cmd *exec.Cmd, env map[string]string) {
 	for _, name := range slices.Sorted(maps.Keys(env)) {
 		cmd.Env = append(cmd.Env, name+"="+env[name])
 	}
+}
+
+// undeclaredPath is a path a task has to write to although its caller did not
+// declare it. A write scope admits one that comes from the server's environment.
+type undeclaredPath struct {
+	path string
+	// movedBy names the variables of the caller that put the path in the place of
+	// the server's. The scope does not follow them: such a path has to lie in it.
+	movedBy []string
+}
+
+// undeclaredPaths returns what task writes besides the declared paths, and where
+// env moves that or the temporary directory. The runner has no paths of its own
+// when provider is nil. The command runs in dir.
+func undeclaredPaths(
+	provider runner.WriteScopeProvider,
+	task runner.Task,
+	dir string,
+	env map[string]string,
+) ([]undeclaredPath, error) {
+	var paths []undeclaredPath
+	move := func(path string, movedBy ...string) {
+		if path != "" && !filepath.IsAbs(path) {
+			path = filepath.Join(dir, path)
+		}
+		paths = append(paths, undeclaredPath{path: path, movedBy: movedBy})
+	}
+	if temporary, set := env["TMPDIR"]; set {
+		move(temporary, "TMPDIR")
+	}
+	if provider == nil {
+		return paths, nil
+	}
+	own, err := provider.TaskWriteScope(task, os.Getenv)
+	if err != nil {
+		return nil, fmt.Errorf("find what the task has to write: %w", err)
+	}
+	for _, path := range own {
+		paths = append(paths, undeclaredPath{path: path})
+	}
+	var movedBy []string
+	moved, err := provider.TaskWriteScope(task, func(name string) string {
+		value, set := env[name]
+		if !set {
+			return os.Getenv(name)
+		}
+		movedBy = append(movedBy, name)
+		return value
+	})
+	if err != nil {
+		return nil, fmt.Errorf("find what the task has to write with the given env: %w", err)
+	}
+	if len(movedBy) > 0 {
+		for _, path := range moved {
+			move(path, movedBy...)
+		}
+	}
+	return paths, nil
 }
 
 // leaveMainCheckoutVenv keeps the main checkout's Python environment out of a

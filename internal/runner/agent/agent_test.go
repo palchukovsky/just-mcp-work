@@ -836,7 +836,7 @@ func TestTaskWriteScopeUsesCLIStateDirectoryRule(t *testing.T) {
 					t.Fatal(unsetErr)
 				}
 			}
-			got, scopeErr := r.TaskWriteScope(taskByID(t, r, test.id))
+			got, scopeErr := r.TaskWriteScope(taskByID(t, r, test.id), os.Getenv)
 			want := []string{test.want}
 			if scopeErr != nil || !reflect.DeepEqual(got, want) {
 				t.Fatalf("TaskWriteScope(%q) = %q, %v; want %q", test.id, got, scopeErr, want)
@@ -856,15 +856,19 @@ func TestNewAgentsKeepTheirStateInsideTheWriteScope(t *testing.T) {
 		"agent:grok":        ".grok",
 		"agent:antigravity": ".gemini",
 	} {
-		paths, scopeErr := r.TaskWriteScope(taskByID(t, r, id))
+		paths, scopeErr := r.TaskWriteScope(taskByID(t, r, id), os.Getenv)
 		if scopeErr != nil || !reflect.DeepEqual(paths, []string{filepath.Join(home, relative)}) {
 			t.Fatalf("TaskWriteScope(%s) = %q, %v", id, paths, scopeErr)
 		}
 	}
 	t.Setenv("GROK_HOME", "custom-grok-home")
-	paths, err := r.TaskWriteScope(taskByID(t, r, "agent:grok"))
+	paths, err := r.TaskWriteScope(taskByID(t, r, "agent:grok"), os.Getenv)
 	if err != nil || !reflect.DeepEqual(paths, []string{"custom-grok-home"}) {
 		t.Fatalf("Grok home override = %q, %v", paths, err)
+	}
+	_, err = r.TaskWriteScope(taskByID(t, r, "agent:grok"), func(string) string { return "" })
+	if err == nil || !strings.Contains(err.Error(), "is not set") {
+		t.Fatalf("Grok state without a home directory = %v, want an error", err)
 	}
 }
 

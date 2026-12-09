@@ -210,7 +210,9 @@ type Runner interface {
 // WriteScopeProvider reports absolute paths a runner's task must be able to
 // write regardless of the caller's declared scope.
 type WriteScopeProvider interface {
-	TaskWriteScope(task Task) ([]string, error)
+	// TaskWriteScope reads every environment variable the paths depend on through
+	// getenv, which has the contract of os.Getenv.
+	TaskWriteScope(task Task, getenv func(string) string) ([]string, error)
 	// BuildScopedCommand builds the task command for a launch that JMW wraps
 	// in a write boundary. ctx bounds discovery, not the returned command's lifetime.
 	BuildScopedCommand(

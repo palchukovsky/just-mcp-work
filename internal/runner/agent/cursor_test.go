@@ -173,7 +173,7 @@ func TestCursorStateDirectoryResolution(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "")
 	assertScope := func(want string) {
 		t.Helper()
-		got, scopeErr := r.TaskWriteScope(task)
+		got, scopeErr := r.TaskWriteScope(task, os.Getenv)
 		if scopeErr != nil || !reflect.DeepEqual(got, []string{want}) {
 			t.Fatalf("Cursor state directory = %q, %v; want only %q", got, scopeErr, want)
 		}

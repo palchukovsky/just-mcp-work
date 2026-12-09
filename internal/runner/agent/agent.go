@@ -418,25 +418,29 @@ func (r *Runner) buildCommand(
 }
 
 // TaskWriteScope reports the CLI state directory required by task.
-func (r *Runner) TaskWriteScope(task runner.Task) ([]string, error) {
+func (r *Runner) TaskWriteScope(
+	task runner.Task,
+	getenv func(string) string,
+) ([]string, error) {
 	spec, err := r.taskSpecFor(task)
 	if err != nil {
 		return nil, err
 	}
-	if override := os.Getenv(spec.Command.stateDirEnv); override != "" {
+	if override := getenv(spec.Command.stateDirEnv); override != "" {
 		return []string{override}, nil
 	}
-	if spec.ID == "cursor" {
-		switch runtime.GOOS {
-		case "linux", "freebsd", "openbsd", "netbsd", "dragonfly":
-			if configHome := os.Getenv("XDG_CONFIG_HOME"); configHome != "" {
-				return []string{filepath.Join(configHome, "cursor")}, nil
-			}
+	homeEnv := "HOME"
+	switch runtime.GOOS {
+	case "linux", "freebsd", "openbsd", "netbsd", "dragonfly":
+		if configHome := getenv("XDG_CONFIG_HOME"); spec.ID == "cursor" && configHome != "" {
+			return []string{filepath.Join(configHome, "cursor")}, nil
 		}
+	case "windows":
+		homeEnv = "USERPROFILE"
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, fmt.Errorf("resolve user home directory for task %q: %w", task.ID, err)
+	home := getenv(homeEnv)
+	if home == "" {
+		return nil, fmt.Errorf("find the home directory for task %q: %s is not set", task.ID, homeEnv)
 	}
 	return []string{filepath.Join(home, spec.Command.stateDir)}, nil
 }

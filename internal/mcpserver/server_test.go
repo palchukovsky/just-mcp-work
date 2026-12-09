@@ -1837,7 +1837,7 @@ func TestAgentWriteScopeComesFromRunner(t *testing.T) {
 	if !ok || task.ID == "" {
 		t.Fatalf("agent runner/task does not expose write scope: %T, %#v", candidate, task)
 	}
-	required, err := provider.TaskWriteScope(task)
+	required, err := provider.TaskWriteScope(task, os.Getenv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3337,7 +3337,10 @@ type scopedCommandTrackingRunner struct {
 	scopedBuildCalls int
 }
 
-func (*scopedCommandTrackingRunner) TaskWriteScope(runner.Task) ([]string, error) {
+func (*scopedCommandTrackingRunner) TaskWriteScope(
+	runner.Task,
+	func(string) string,
+) ([]string, error) {
 	return nil, nil
 }
 

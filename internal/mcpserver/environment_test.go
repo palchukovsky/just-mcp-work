@@ -20,6 +20,7 @@ import (
 	"github.com/palchukovsky/just-mcp-work/internal/agentinit"
 	"github.com/palchukovsky/just-mcp-work/internal/policy"
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
+	agentrunner "github.com/palchukovsky/just-mcp-work/internal/runner/agent"
 	"github.com/palchukovsky/just-mcp-work/internal/runner/runnertest"
 	"github.com/palchukovsky/just-mcp-work/internal/runstore"
 )
@@ -150,6 +151,101 @@ func TestTaskEnvBeatsWhatTheServerSets(t *testing.T) {
 			}
 			if receipt.StdoutTail != "chosen" {
 				t.Errorf("%s = %q in %#v, want the caller's", testCase.variable, receipt.StdoutTail, receipt)
+			}
+		})
+	}
+}
+
+// TestTaskEnvStaysInTheWriteScope moves the directories a scope is computed
+// from: the state directory of the agent and the temporary directory. The scope
+// follows the environment of the server, so a directory outside it would only
+// fail the agent's own writes.
+func TestTaskEnvStaysInTheWriteScope(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("a write scope is enforced only on macOS")
+	}
+	fixture, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, home, outside := filepath.Join(fixture, "worktree"), filepath.Join(fixture, "home"),
+		filepath.Join(fixture, "outside")
+	allowed := filepath.Join(root, "allowed")
+	for _, dir := range []string{
+		filepath.Join(root, ".git"), allowed, filepath.Join(home, ".codex"), outside,
+		filepath.Join(fixture, "tmp"),
+	} {
+		if err = os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = os.Symlink(outside, filepath.Join(allowed, "link")); err != nil {
+		t.Fatal(err)
+	}
+	codex := filepath.Join(fixture, "codex")
+	script := "#!/bin/sh\nset -e\nstate=${CODEX_HOME:-$HOME/.codex}\n" +
+		`mkdir -p "$state" "$TMPDIR"; touch "$state/state" "$TMPDIR/scratch"` + "\n"
+	// #nosec G306 -- the fake agent must be executable.
+	if err = os.WriteFile(codex, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("TMPDIR", filepath.Join(fixture, "tmp"))
+	runners, err := runnertest.NewRegistry(agentrunner.Registration(codex, "", "", "", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, _ := runners.Get("agent")
+	server := newRunnerTestServer(t, root, agent)
+	for _, testCase := range []struct {
+		env     map[string]string
+		name    string
+		refused string
+	}{
+		{name: "state outside", env: map[string]string{"CODEX_HOME": outside}, refused: "CODEX_HOME"},
+		{
+			name: "state behind a link", refused: "CODEX_HOME",
+			env: map[string]string{"CODEX_HOME": filepath.Join(allowed, "link")},
+		},
+		{
+			name: "state inside",
+			env:  map[string]string{"CODEX_HOME": filepath.Join(allowed, "new", "state")},
+		},
+		{name: "relative state inside", env: map[string]string{"CODEX_HOME": "allowed/relative"}},
+		{
+			name: "relative state outside", refused: "CODEX_HOME",
+			env: map[string]string{"CODEX_HOME": "elsewhere"},
+		},
+		{name: "default state", env: map[string]string{"CODEX_HOME": ""}},
+		{name: "home outside", env: map[string]string{"HOME": outside}, refused: "HOME"},
+		{
+			name: "home that holds no state",
+			env:  map[string]string{"HOME": outside, "CODEX_HOME": filepath.Join(allowed, "state")},
+		},
+		{name: "temporary files outside", env: map[string]string{"TMPDIR": outside}, refused: "TMPDIR"},
+		{name: "temporary files inside", env: map[string]string{"TMPDIR": filepath.Join(allowed, "tmp")}},
+		{name: "no temporary directory", env: map[string]string{"TMPDIR": ""}, refused: "TMPDIR"},
+		{name: "another variable", env: map[string]string{"JMW_TEST_OTHER": outside}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			_, receipt, err := server.runTask(context.Background(), nil, runTaskInput{
+				ProjectPath: ".", TaskID: "agent:codex", Arguments: []string{"a prompt"},
+				Env: testCase.env, WriteScope: []string{"allowed"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if testCase.refused == "" {
+				if receipt.Status != runstore.StatusOK {
+					t.Errorf("run = %#v, want it to write where the caller sent it", receipt)
+				}
+				return
+			}
+			if receipt.Status != runstore.StatusSpawnError ||
+				!strings.Contains(receipt.Message, "env: "+testCase.refused+" ") ||
+				strings.Contains(receipt.Message, fixture) {
+				t.Errorf("run = %#v, want a refusal with the name %s and no value", receipt, testCase.refused)
 			}
 		})
 	}

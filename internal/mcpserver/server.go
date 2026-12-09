@@ -1395,9 +1395,9 @@ func (s *Server) startTaskRun(
 		}
 	}
 	provider, providesWriteScope := candidate.(runner.WriteScopeProvider)
-	var runnerWriteScope []string
-	if providesWriteScope && input.WriteScope != nil {
-		runnerWriteScope, err = provider.TaskWriteScope(task)
+	var undeclared []undeclaredPath
+	if input.WriteScope != nil {
+		undeclared, err = undeclaredPaths(provider, task, project.Dir, input.Env)
 		if err != nil {
 			return nil, s.reject(handle, err)
 		}
@@ -1457,7 +1457,7 @@ func (s *Server) startTaskRun(
 	if err != nil {
 		return nil, s.reject(handle, err)
 	}
-	return s.startRun(launchCtx, handle, cmd, config, input.Env, input.WriteScope, runnerWriteScope)
+	return s.startRun(launchCtx, handle, cmd, config, input.Env, input.WriteScope, undeclared)
 }
 
 var parameterAssignmentPrefix = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*=`)
@@ -1742,7 +1742,7 @@ func (s *Server) startRun(
 	config executor.Config,
 	env map[string]string,
 	declaredWriteScope []string,
-	runnerWriteScope []string,
+	undeclared []undeclaredPath,
 ) (*executor.Run, runReceipt) {
 	if ctx.Err() != nil {
 		reason := fmt.Errorf("prepare process: %w", context.Cause(ctx))
@@ -1750,7 +1750,7 @@ func (s *Server) startRun(
 	}
 	s.leaveMainCheckoutVenv(cmd, handle.Meta)
 	if declaredWriteScope != nil {
-		refusal := s.confineRun(ctx, handle, cmd, declaredWriteScope, runnerWriteScope)
+		refusal := s.confineRun(ctx, handle, cmd, declaredWriteScope, undeclared)
 		if refusal != nil {
 			return nil, *refusal
 		}
@@ -1798,7 +1798,7 @@ func (s *Server) confineRun(
 	handle *runstore.Handle,
 	cmd *exec.Cmd,
 	declared []string,
-	runnerPaths []string,
+	undeclared []undeclaredPath,
 ) *runReceipt {
 	rejected := func(err error) *runReceipt {
 		receipt := s.reject(handle, err)
@@ -1812,10 +1812,24 @@ func (s *Server) confineRun(
 	if err != nil {
 		return rejected(err)
 	}
-	extra := append([]string{os.TempDir()}, runnerPaths...)
+	extra := []string{os.TempDir()}
+	for _, needed := range undeclared {
+		if len(needed.movedBy) == 0 {
+			extra = append(extra, needed.path)
+		}
+	}
 	scope, err := s.resolveWriteScope(root, declared, extra)
 	if err != nil {
 		return rejected(err)
+	}
+	for _, needed := range undeclared {
+		if len(needed.movedBy) > 0 && !scope.Admits(needed.path) {
+			return rejected(fmt.Errorf(
+				"env: %s sends files the task needs to write out of its write_scope; "+
+					"name a path inside a declared one or leave the variable out",
+				strings.Join(needed.movedBy, ", "),
+			))
+		}
 	}
 	if ctx.Err() != nil {
 		return cancelled()

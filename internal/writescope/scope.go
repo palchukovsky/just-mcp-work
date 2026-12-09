@@ -69,6 +69,19 @@ func (scope Scope) Roots() []string {
 	return append([]string(nil), scope.roots...)
 }
 
+// Admits reports whether a command in the scope may write at the absolute path,
+// followed through its symbolic links. A path that cannot be followed is not
+// known to lie in the scope.
+func (scope Scope) Admits(path string) bool {
+	if !filepath.IsAbs(path) {
+		return false
+	}
+	resolved, err := resolveExistingPrefix(path)
+	return err == nil && slices.ContainsFunc(scope.roots, func(root string) bool {
+		return pathWithin(root, resolved)
+	})
+}
+
 func resolveWorktreeRoot(entry string) (string, error) {
 	if !filepath.IsAbs(entry) {
 		return "", fmt.Errorf("worktree root %q must be absolute", entry)

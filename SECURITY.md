@@ -474,6 +474,14 @@ equals a declared path. The effective list has symlinks resolved and contained
 paths folded. It is persisted in `meta.json`, returned as `write_scope` by
 `get_run`, and is exactly what the OS enforces.
 
+These added paths come from the server's environment. When the `env` of the call
+sets one of the variables above, or the `HOME` a default starts from, to a place
+outside the effective paths, the run is refused as `spawn_error` with the name
+of the variable: the scope is not widened to follow it. A value inside a
+declared path works, `{"TMPDIR": "/path/to/checkout/build/tmp"}` with `build`
+declared for example. Other variables are not checked; the kernel rejects what a
+tool then writes outside the scope.
+
 On macOS, JMW starts the run under `/usr/bin/sandbox-exec` with a profile that
 denies every file write outside the effective paths, with two exceptions:
 
