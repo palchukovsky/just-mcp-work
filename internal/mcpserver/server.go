@@ -2392,8 +2392,9 @@ func (s *Server) waitRun(
 	return nil, output, nil
 }
 
-// waitForeignRun returns when a run this server does not own has finished or ctx
-// has ended: its ledger entry is all there is to watch.
+// waitForeignRun returns when a run this server does not own has finished, its
+// owner is gone, so that nobody will record its end, or ctx has ended. The ledger
+// entry is all there is to watch.
 func (s *Server) waitForeignRun(ctx context.Context, runID string) error {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
@@ -2402,7 +2403,8 @@ func (s *Server) waitForeignRun(ctx context.Context, runID string) error {
 		if err != nil {
 			return fmt.Errorf("read run metadata: %w", err)
 		}
-		if meta.Status != runstore.StatusRunning {
+		if meta.Status != runstore.StatusRunning ||
+			!runstore.ProcessMatches(meta.OwnerPID, meta.OwnerIdentity) {
 			return nil
 		}
 		select {

@@ -886,8 +886,9 @@ Observation:
 - **`get_run_status`** - a non-blocking snapshot. Inputs: `run_id`,
   `tail_bytes`.
 - **`wait_run`** - block until the run finishes or the wait expires; the run
-  keeps going either way. Inputs: `run_id`, `max_wait_ms` (default and maximum
-  110000), `tail_bytes`.
+  keeps going either way. A run whose server is gone is answered at once: its
+  `status` stays `running`, and `message` says not to wait. Inputs: `run_id`,
+  `max_wait_ms` (default and maximum 110000), `tail_bytes`.
 - **`stop_run`** - terminate a run this server owns. Inputs: `run_id`,
   `tail_bytes`.
 - **`get_run`** - [the whole record](#the-whole-record-of-a-run) of one run,

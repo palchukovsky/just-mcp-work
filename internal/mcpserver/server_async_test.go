@@ -722,24 +722,56 @@ func TestStoppedProcessIsReported(t *testing.T) {
 	t.Fatal("a stopped process was never reported as process_stopped")
 }
 
-func TestForeignRunIsObservableWithABoundedWait(t *testing.T) {
-	server, runID := newForeignRun(t)
-	assertNotOwned(t, server, runID)
-	timeout := int64(100)
-	begin := time.Now()
-	_, waited, err := server.waitRun(
-		context.Background(),
-		nil,
-		waitRunInput{RunID: runID, MaxWaitMS: &timeout},
-	)
-	if err != nil || waited.Status != runstore.StatusRunning {
-		t.Fatalf("wait on a foreign run = %#v, %v, want an unfinished snapshot", waited, err)
-	}
-	if waited.Message != orphanedMessage {
-		t.Fatalf("message = %q, want it to say that the owner is gone", waited.Message)
-	}
-	if elapsed := time.Since(begin); elapsed > 5*time.Second {
-		t.Fatalf("wait took %v, want the requested bound", elapsed)
+// A run of another server ends while its owner lives, so the wait lasts as long as
+// asked. Once the owner is gone nothing will end it, and the answer comes at once.
+func TestForeignRunIsWaitedForWhileItsOwnerLives(t *testing.T) {
+	for _, testCase := range []struct {
+		newRun  func(*testing.T) (*Server, string)
+		name    string
+		message string
+		waitMS  int64
+		least   time.Duration
+		most    time.Duration
+	}{
+		{
+			name:    "live owner",
+			newRun:  newRunOfLiveServer,
+			message: runningMessage,
+			waitMS:  100,
+			least:   100 * time.Millisecond,
+			most:    5 * time.Second,
+		},
+		{
+			name:    "owner gone",
+			newRun:  newForeignRun,
+			message: orphanedMessage,
+			waitMS:  6000,
+			most:    5 * time.Second,
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			server, runID := testCase.newRun(t)
+			assertNotOwned(t, server, runID)
+			begin := time.Now()
+			_, waited, err := server.waitRun(
+				context.Background(),
+				nil,
+				waitRunInput{RunID: runID, MaxWaitMS: &testCase.waitMS},
+			)
+			elapsed := time.Since(begin)
+			if err != nil || waited.Status != runstore.StatusRunning {
+				t.Fatalf("wait on a foreign run = %#v, %v, want an unfinished snapshot", waited, err)
+			}
+			if waited.Message != testCase.message {
+				t.Errorf("message = %q, want %q", waited.Message, testCase.message)
+			}
+			if elapsed < testCase.least || elapsed > testCase.most {
+				t.Errorf(
+					"wait took %v, want from %v to %v",
+					elapsed, testCase.least, testCase.most,
+				)
+			}
+		})
 	}
 }
 
@@ -754,7 +786,10 @@ func TestForeignRunCannotBeStopped(t *testing.T) {
 	}
 }
 
-func TestStatusDoesNotTreatLiveForeignOwnerAsThisServer(t *testing.T) {
+// newRunOfLiveServer publishes a running ledger entry owned by another process,
+// which lives until the test ends.
+func newRunOfLiveServer(t *testing.T) (*Server, string) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	// #nosec G204,G702 -- fixed test binary and helper selector.
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=TestMCPServerHelperProcess")
@@ -786,7 +821,7 @@ func TestStatusDoesNotTreatLiveForeignOwnerAsThisServer(t *testing.T) {
 	if persistErr := handle.PersistRunning(); persistErr != nil {
 		t.Fatal(persistErr)
 	}
-	assertNotOwned(t, server, handle.Meta.RunID)
+	return server, handle.Meta.RunID
 }
 
 func assertNotOwned(t *testing.T, server *Server, runID string) {
