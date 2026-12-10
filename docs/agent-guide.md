@@ -700,8 +700,11 @@ A program that has to prove that a gate passed reads this record, not a receipt.
 - `run_task` and `start_task` take `env`, an object of variables for that one
   run, such as `{"JAVA_HOME": "/opt/jdk"}`. They win over everything the run
   gets otherwise. The runner itself is still found through the server's own
-  `PATH`. Only a workspace with [shell mode](setup.md#shell-mode) enabled accepts
-  `env`; elsewhere the call is refused before a run exists. JMW records the
+  `PATH`. The server accepts `env` only with [shell mode](setup.md#shell-mode)
+  enabled and the [shell permission](setup.md#shell-tool-permission) `allow`
+  recorded; otherwise the call is refused before a run exists. With a
+  `write_scope`, a variable that moves `TMPDIR` or an agent's state directory
+  outside the scope ends the run with `spawn_error`. JMW records the
   names, as `env_names` in `get_run`, and never the values; a value the task
   prints is in its log like any other output. A shell command has no `env`: it
   sets its variables in its own text.

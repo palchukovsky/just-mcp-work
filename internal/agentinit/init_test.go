@@ -2114,9 +2114,10 @@ func TestPromptDescribesTheTokenSavingContract(t *testing.T) {
 		},
 		policy.ShellDisabled: {
 			"nothing for a successful or a running one.",
-			"set tail_bytes (1..65536) on run_task; search_run_logs",
 		},
 	}
+	// Wanting output is a reason to run a command directly, not through JMW.
+	const contradiction = "You need trailing output"
 	for _, shell := range testShellModes() {
 		prompt := mustPrompt(t, aiprofile.Profile{}, false, "", shell)
 		flat := strings.Join(strings.Fields(prompt), " ")
@@ -2124,6 +2125,9 @@ func TestPromptDescribesTheTokenSavingContract(t *testing.T) {
 			if !strings.Contains(flat, expected) {
 				t.Errorf("Prompt (%s) does not mention %q", shell, expected)
 			}
+		}
+		if strings.Contains(flat, contradiction) {
+			t.Errorf("Prompt (%s) sends output that will be read through JMW: %q", shell, contradiction)
 		}
 		for other, terms := range byMode {
 			if other == shell {
@@ -2523,7 +2527,7 @@ func TestEnabledTextsKeepTheirBytes(t *testing.T) {
 	}{
 		"promptText": {
 			text: promptText,
-			want: "807f7f015321f48e34e66c871ed97ab75119cb4bb0c05eebf1205d99a19ff5c2",
+			want: "689f68828c6f62e058438af17708d69def0d787872dcf49000fba019657ba0bf",
 		},
 		"shortPromptText": {
 			text: shortPromptText,

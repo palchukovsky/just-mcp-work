@@ -141,13 +141,9 @@ USE JMW WHEN
   check/verify gates, and other long or noisy runs. The receipt carries status
   and exit code, and the end of the output when the run failed.
 - A run failed and you look for the reason in its logs.
-{{if .Shell}}- You need trailing output: set tail_bytes (1..65536) on run_task or
-  run_shell_command; search_run_logs for bounded matches in a large log, and
-  get_run_logs for an arbitrary byte range.{{else}}- You need trailing output: set tail_bytes (1..65536) on run_task;
-  search_run_logs for bounded matches in a large log, and get_run_logs for an
-  arbitrary byte range.{{end}}
-- The command is long or should not block: start_task returns a run_id at once,
-  wait_run and get_run_status follow it, stop_run ends it.
+- The command is long or should not block: start_task returns a run_id as soon as
+  the process has started, wait_run and get_run_status follow it, stop_run ends
+  it.
 - You delegate. Give sub-agents, workflow stages, and other executors the same
   rule, so a delegated build does not pour a full log into their context either.
 
@@ -223,9 +219,11 @@ Task{{if .Shell}} and shell{{end}} execution
   field that is absent has nothing to report. Everything else recorded about the
   run - arguments, times, limits, the effective write_scope, process state - is
   in get_run.
-- max_wait_ms bounds how long one call waits, finding the task included: 0
-  answers at once, 110000 is the longest, and -1 or a larger value means the
-  longest too. Clients abandon longer calls. Omitted, it is 110000 for wait_run
+- max_wait_ms bounds how long one call waits for its run, counted from the call's
+  arrival: 110000 is the longest, and -1 or a larger value means the longest too.
+  Clients abandon longer calls. 0 answers as soon as the process has started:
+  every launch first finds and checks its task, and one that takes the whole
+  110 seconds for that ends as spawn_error. Omitted, it is 110000 for wait_run
   and --sync-deadline / JMW_SYNC_DEADLINE (one minute by default) elsewhere.
 - Nothing notifies you when a background run finishes: call wait_run before you
   end your turn, and again while it answers running. A call your client gave up
@@ -233,9 +231,10 @@ Task{{if .Shell}} and shell{{end}} execution
   stop_run ends it.
 {{if .Shell}}- env on run_task and start_task sets variables for that run, an object such as
   {"JAVA_HOME": "/opt/jdk"}; they win over the environment the server was started
-  with, which the run otherwise gets. get_run lists the names as env_names and
-  never the values, but what a task prints is in its log. A shell command sets
-  its own variables in its text.
+  with, which the run otherwise gets. It is refused unless the operator let shell
+  commands run without a confirmation (init --shell-permission allow). get_run
+  lists the names as env_names and never the values, but what a task prints is in
+  its log. A shell command sets its own variables in its text.
 - run_shell_command and start_shell_command are only for long or noisy ad-hoc
   commands outside discovered or withheld tasks. A task may be absent because the
   operator withheld it through a runner mode. Never recreate or run such a task
@@ -275,16 +274,19 @@ Run data
   sends 4096 for a failed run and nothing for a successful or a running one{{if .Shell}},
   except that a successful shell command shows its whole output when both streams
   together hold at most 512 bytes{{end}}.
-- stdout_bytes or stderr_bytes is present exactly when that stream has output the
-  receipt does not show, and is the size of the whole stream; without it you have
-  all of the output. A failed run then also names that stream's complete log in
-  stdout_path or stderr_path.
+- On a finished run, stdout_bytes or stderr_bytes is present exactly when that
+  stream has output the receipt does not show, and is the size of the whole
+  stream; without it you have all of the output. A failed run then also names
+  that stream's complete log in stdout_path or stderr_path, and names no path for
+  a stream it shows whole. While a run is going on, a missing size says nothing:
+  the receipt names one only next to the output you asked for with tail_bytes.
 {{if .Shell}}- run_shell_command stdout_format: json parses stdout up to 65536 bytes into
   stdout_json after a run that reached the end of its output, status ok or
   nonzero. Parse, size, or log-read failures set stdout_json_error; a run that
   ended cancelled, timeout, or spawn_error is not parsed and stdout_json_error
   names that status; a running receipt carries neither field. Parsed stdout is
-  not repeated as stdout_tail unless you set tail_bytes.
+  not repeated as stdout_tail unless you set tail_bytes; a failed run names the
+  log of that text in stdout_path.
 - The MCP output schema carries every number as a float64, so JMW withholds
   stdout_json when a JSON integer outside 2^53 would reach you with different
   digits, and stdout_json_error names that number's path; use get_run_logs for
@@ -302,8 +304,9 @@ Run data
   1048576 bytes, as utf8 (default) or base64.
 - wait_run does not stop the run when the wait expires; timeout_ms is a
   deprecated alias of its max_wait_ms. stop_run only stops a run owned by this
-  server. list_runs is newest first, cuts each argument to 160 runes, and pages
-  with limit 20 by default (maximum 200) and next_cursor.
+  server. list_runs is newest first, shows the first 8 arguments of a run, each
+  cut to 160 runes, counts the rest in args_omitted, and pages with limit 20 by
+  default (maximum 200) and next_cursor.
 - version_status checks the installed version against the latest stable release.`
 
 // pointerBlockText is the pointer form of the managed block: the opening
