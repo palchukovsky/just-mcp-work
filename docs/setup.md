@@ -402,13 +402,27 @@ managed client permissions.
 `permissions.allow` in `.cursor/cli.json` when they are managed. Cursor CLI
 entries use `Mcp(just-mcp-work:<tool>)`. With `allow`, the three shell tools
 are in Cursor CLI's allow list; with `ask`, they are absent, so Cursor CLI
-prompts. The twelve task tools are always allowed, so `ask` does not make a
-client confirm the `env` of a task run. Cursor CLI's `deny` list
-is only created empty when absent, never otherwise touched. The Claude Code list
-also gets `Read(~/.local/state/just-mcp-work/**)`
-(`Read(~/AppData/Local/just-mcp-work/**)` on Windows), so that Claude Code can
-open a log by the path `get_run` returns without asking.
+prompts. Cursor CLI's `deny` list
+is only created empty when absent, never otherwise touched.
 Pass `--shell-permission allow|ask` to answer it up front in a scripted run.
+
+The Claude Code allow list also gets two rules, whatever the answer, so that
+Claude Code opens a log by the path `get_run` returns without asking:
+`Read(~/.local/state/just-mcp-work/**)` for macOS and Linux and
+`Read(~/AppData/Local/just-mcp-work/**)` for Windows. A Windows user who moved
+the local application data directory adds a rule for the new place by hand. To
+keep Claude Code out of the logs, or to have it ask, put either rule in
+`permissions.deny` or `permissions.ask`: `init` then leaves it there and adds
+neither to the allow list. `serve` does not check these two rules.
+
+The answer is also recorded as `shell_permission` in
+`.just-mcp-work/managed.json`, and `serve` reads it from there. The twelve task
+tools are always allowed, so no client confirms the `env` of a task run; the
+server therefore refuses `env` unless the recorded answer is `allow`. To accept
+it, run `init --shell-permission allow` and restart the server. An `init` that
+writes none of the three client files does not ask: it records the answer only
+when `--shell-permission` gives one.
+
 Changing this answer with a narrower `--agents` selection requires selecting
 `claude` for recorded Claude settings and `cursor` for recorded Cursor CLI
 permissions outside that selection. Machine instruction files do not block the

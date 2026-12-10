@@ -1568,7 +1568,7 @@ func generatedClaudeSettingsSurface(
 	shellPermission ShellPermission,
 	recorded manifestSurface,
 ) (manifestSurface, error) {
-	lists, err := claudeRefillLists(shell, shellPermission)
+	lists, err := claudeRefillLists(shell, shellPermission, nil)
 	if err != nil {
 		return manifestSurface{}, err
 	}

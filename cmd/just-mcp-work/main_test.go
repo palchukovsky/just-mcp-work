@@ -466,7 +466,11 @@ func assertRecordedShellPermissions(t *testing.T, staging string, shell policy.S
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantAllow := append(slices.Clone(want.Allow), "Read("+runstore.UserHomePattern()+"/**)")
+	wantAllow := append(
+		slices.Clone(want.Allow),
+		"Read(~/.local/state/just-mcp-work/**)",
+		"Read(~/AppData/Local/just-mcp-work/**)",
+	)
 	if !slices.Equal(settings.Permissions.Allow, wantAllow) || len(settings.Permissions.Ask) != 0 {
 		t.Fatalf("Claude permissions = %#v, want allow = %v and no ask", settings, wantAllow)
 	}

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -22,7 +23,6 @@ import (
 	"github.com/palchukovsky/just-mcp-work/internal/aiprofile"
 	"github.com/palchukovsky/just-mcp-work/internal/policy"
 	"github.com/palchukovsky/just-mcp-work/internal/runner"
-	"github.com/palchukovsky/just-mcp-work/internal/runstore"
 )
 
 func TestApplyPersistsShell(t *testing.T) {
@@ -112,10 +112,15 @@ func testClaudeManagedTools(
 	return managed
 }
 
-// claudeSettingsAllow returns the managed entries of the Claude allow list: the
-// tools, then the rule that lets Claude read run logs by their paths.
+// claudeSettingsAllow returns the entries init writes to the Claude allow list:
+// the tools, then the rules that let Claude read run logs by their paths on every
+// platform the settings file may reach.
 func claudeSettingsAllow(tools []string) []string {
-	return append(slices.Clone(tools), "Read("+runstore.UserHomePattern()+"/**)")
+	return append(
+		slices.Clone(tools),
+		"Read(~/.local/state/just-mcp-work/**)",
+		"Read(~/AppData/Local/just-mcp-work/**)",
+	)
 }
 
 func validatedTestRunnerModes(
@@ -5664,6 +5669,75 @@ func TestApplyReplacesEveryManagedClaudeEntry(t *testing.T) {
 	if strings.Contains(string(data), "retired_tool") {
 		t.Fatalf("unknown managed entry survived:\n%s", data)
 	}
+}
+
+// TestOperatorsAnswerAboutRunLogsStands moves one log rule out of the allow list
+// init wrote: serve accepts that, a later init repeats it, and cleanup keeps it.
+func TestOperatorsAnswerAboutRunLogsStands(t *testing.T) {
+	managed := testClaudeManagedTools(t, ShellPermissionAsk)
+	for _, list := range []string{"deny", "ask"} {
+		for _, rule := range claudeSettingsAllow(nil) {
+			t.Run(list+" "+rule, func(t *testing.T) {
+				dir := t.TempDir()
+				path := claudeSettingsPath(t, dir)
+				options := Options{
+					Shell:              policy.ShellEnabled,
+					InstructionsTarget: InstructionsTargetWorkspace,
+					ShellPermission:    ShellPermissionAsk,
+					Dir:                dir,
+					Agents:             []string{"claude"},
+					AIFamilies:         testAIFamilies(),
+					RunnerModes:        testRunnerModes(t),
+					ClaudePermissions:  ClaudePermissionsYes,
+				}
+				if _, err := Apply(options); err != nil {
+					t.Fatal(err)
+				}
+				lists := map[string][]string{
+					"allow": slices.DeleteFunc(
+						claudeSettingsAllow(managed.Allow),
+						func(entry string) bool { return entry == rule },
+					),
+					"ask": managed.Ask,
+				}
+				lists[list] = append([]string{rule}, lists[list]...)
+				writeJSONFile(t, path, map[string]any{"permissions": lists})
+				if _, err := VerifyManagedSurfaces(dir, policy.ShellEnabled); err != nil {
+					t.Errorf("serve refuses the operator's answer: %v", err)
+				}
+
+				if _, err := Apply(options); err != nil {
+					t.Fatal(err)
+				}
+				lists["allow"] = managed.Allow
+				if got := claudePermissionLists(t, path); !reflect.DeepEqual(got, lists) {
+					t.Errorf("permissions after init = %v, want %v", got, lists)
+				}
+				if _, err := VerifyManagedSurfaces(dir, policy.ShellEnabled); err != nil {
+					t.Errorf("serve refuses what init wrote: %v", err)
+				}
+
+				options.ClaudePermissions = ClaudePermissionsNo
+				if _, err := Apply(options); err != nil {
+					t.Fatal(err)
+				}
+				if got := claudePermissionLists(t, path); !slices.Equal(got[list], []string{rule}) {
+					t.Errorf("permissions after cleanup = %v, want %s in %s", got, rule, list)
+				}
+			})
+		}
+	}
+}
+
+func claudePermissionLists(t *testing.T, path string) map[string][]string {
+	t.Helper()
+	var settings struct {
+		Permissions map[string][]string `json:"permissions"`
+	}
+	if err := json.Unmarshal(readTestFile(t, path), &settings); err != nil {
+		t.Fatal(err)
+	}
+	return settings.Permissions
 }
 
 func TestApplySkipsClaudePermissionsWithoutApproval(t *testing.T) {

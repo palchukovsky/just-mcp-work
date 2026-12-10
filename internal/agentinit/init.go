@@ -2217,8 +2217,17 @@ type permissionFile struct {
 	// emptyLists are lists the client requires to exist: a merge creates each
 	// one empty when it is absent or null and never edits it otherwise. An
 	// empty one carries no permission, so cleanup does not count it as content.
-	emptyLists    []string
+	emptyLists []string
+	// allowOnly are entries init owns in the allow list alone: in any other one
+	// they are the operator's. The manifest does not record them.
+	allowOnly     []string
 	sweepAllLists bool
+}
+
+// ownsIn reports whether an entry of the permission list key is this server's.
+func (file permissionFile) ownsIn(key, entry string) bool {
+	return file.owns(entry) ||
+		key == "allow" && slices.Contains(file.allowOnly, strings.TrimSpace(entry))
 }
 
 func claudePermissionFile() permissionFile {
@@ -2227,6 +2236,7 @@ func claudePermissionFile() permissionFile {
 		path:          claudeSettings,
 		keys:          keys[:],
 		owns:          isManagedClaudeRule,
+		allowOnly:     claudeLogRules(),
 		sweepAllLists: true,
 	}
 }
@@ -2240,7 +2250,11 @@ func mergeClaudeSettings(
 	shell policy.Shell,
 	permission ShellPermission,
 ) ([]byte, error) {
-	refill, err := claudeRefillLists(shell, permission)
+	logRules, err := claudeLogRulesToAllow(before)
+	if err != nil {
+		return nil, err
+	}
+	refill, err := claudeRefillLists(shell, permission, logRules)
 	if err != nil {
 		return nil, err
 	}
@@ -2397,7 +2411,7 @@ func (file permissionFile) toolOnly(
 				return false, fmt.Errorf("decode existing %s: %w", file.path, decodeErr)
 			}
 			entry, isString := value.(string)
-			if !isString || !file.owns(entry) {
+			if !isString || !file.ownsIn(member.key, entry) {
 				return false, nil
 			}
 			foundManaged = true
@@ -2418,24 +2432,65 @@ func claudePermissionListKeys() [2]string {
 	return [2]string{"allow", "ask"}
 }
 
-// claudeLogRule lets Claude Code read run logs with its own tools: receipts name
-// their paths, and the state home lies outside every workspace.
-func claudeLogRule() string {
-	return "Read(" + runstore.UserHomePattern() + "/**)"
+// claudeLogRules let Claude Code read run logs with its own tools: receipts name
+// their paths, and the state home lies outside every workspace. There is one for
+// each place of the state home, because a shared settings file travels between
+// platforms.
+func claudeLogRules() []string {
+	patterns := runstore.UserHomePatterns()
+	rules := make([]string, 0, len(patterns))
+	for _, pattern := range patterns {
+		rules = append(rules, "Read("+pattern+"/**)")
+	}
+	return rules
+}
+
+// claudeLogRulesToAllow returns the log rules init adds to the allow list of the
+// given settings file: none once the operator put one of them in deny or ask,
+// whichever platform it is for.
+func claudeLogRulesToAllow(settings []byte) ([]string, error) {
+	data := emptyJSONObject(settings)
+	if _, err := decodeJSONObject(data, claudeSettings); err != nil {
+		return nil, err
+	}
+	var document struct {
+		Permissions any `json:"permissions"`
+	}
+	if err := json.Unmarshal(data, &document); err != nil {
+		return nil, fmt.Errorf("decode existing %s: %w", claudeSettings, err)
+	}
+	rules := claudeLogRules()
+	// A permissions value of another shape is refused by the merge itself.
+	permissions, isObject := document.Permissions.(map[string]any)
+	if !isObject {
+		return rules, nil
+	}
+	for _, key := range []string{"deny", "ask"} {
+		entries, isList := permissions[key].([]any)
+		if isList && slices.ContainsFunc(entries, func(entry any) bool {
+			text, isString := entry.(string)
+			return isString && slices.Contains(rules, strings.TrimSpace(text))
+		}) {
+			return nil, nil
+		}
+	}
+	return rules, nil
 }
 
 // claudeRefillLists reports only the permission lists populated by the current
-// choice. An omitted list remains eligible for the sweep and is never created.
+// choice, with logRules after the tools of the allow list. An omitted list
+// remains eligible for the sweep and is never created.
 func claudeRefillLists(
 	shell policy.Shell,
 	permission ShellPermission,
+	logRules []string,
 ) ([]permissionList, error) {
 	managed, err := ClaudeManagedTools(shell, permission)
 	if err != nil {
 		return nil, err
 	}
 	toolsByKey := map[string][]string{
-		"allow": append(managed.Allow, claudeLogRule()),
+		"allow": append(managed.Allow, logRules...),
 		"ask":   managed.Ask,
 	}
 	keys := claudePermissionListKeys()
@@ -2573,7 +2628,8 @@ func (file permissionFile) editList(data []byte, key string, add []string) ([]by
 			file.path,
 		)
 	}
-	edited, err := jsonRewriteStringList(data, member.value, file.owns, add)
+	owns := func(entry string) bool { return file.ownsIn(key, entry) }
+	edited, err := jsonRewriteStringList(data, member.value, owns, add)
 	if err != nil {
 		return nil, fmt.Errorf("update permissions.%s in %s: %w", key, file.path, err)
 	}
@@ -2581,12 +2637,10 @@ func (file permissionFile) editList(data []byte, key string, add []string) ([]by
 }
 
 // isManagedClaudeRule reports whether the permission entry addresses this MCP
-// server or its run logs. Another server whose name only starts with the same
-// text is kept.
+// server. Another server whose name only starts with the same text is kept.
 func isManagedClaudeRule(entry string) bool {
 	entry = strings.TrimSpace(entry)
-	return entry == claudeServerRule || strings.HasPrefix(entry, claudeServerRule+"__") ||
-		entry == claudeLogRule()
+	return entry == claudeServerRule || strings.HasPrefix(entry, claudeServerRule+"__")
 }
 
 func mergeCodexConfig(

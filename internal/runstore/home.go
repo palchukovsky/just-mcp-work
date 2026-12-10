@@ -43,14 +43,15 @@ func UserHome() (string, error) {
 	return filepath.Join(base, below, productDirName), nil
 }
 
-// UserHomePattern spells UserHome the way a client's permission rule does: with
-// slashes and "~" for the home directory, so a shared settings file fits every
-// user of the platform.
-func UserHomePattern() string {
-	if runtime.GOOS == "windows" {
-		return "~/AppData/Local/" + productDirName
+// UserHomePatterns spells UserHome the way a client's permission rule does, with
+// slashes and "~" for the home directory: first for macOS and Linux, then for
+// Windows. A shared settings file with both fits every user on every platform;
+// only a Windows user who moved the local application data directory is left out.
+func UserHomePatterns() []string {
+	return []string{
+		"~/.local/state/" + productDirName,
+		"~/AppData/Local/" + productDirName,
 	}
-	return "~/.local/state/" + productDirName
 }
 
 // makeTreeDir creates the state directory of the tree rooted at root below home
