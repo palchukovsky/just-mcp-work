@@ -167,29 +167,22 @@ func parseServeOptions(args []string) (serveOptions, string, error) {
 		)
 		flags.PrintDefaults()
 	}
-	if err := flags.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return serveOptions{HelpOnly: true}, *root, nil
-		}
-		return serveOptions{}, *root, fmt.Errorf("parse serve flags: %w", err)
+	parseErr := flags.Parse(args)
+	if errors.Is(parseErr, flag.ErrHelp) {
+		return serveOptions{HelpOnly: true}, *root, nil
+	}
+	rootExplicit := rootFromEnvironment || flagWasSet(flags, "root")
+	if parseErr != nil {
+		return serveOptions{RootExplicit: rootExplicit}, *root,
+			fmt.Errorf("parse serve flags: %w", parseErr)
 	}
 	if err := errors.Join(
 		unlessFlagSet(flags, "timeout", timeoutErr),
 		unlessFlagSet(flags, "sync-deadline", syncDeadlineErr),
 		unlessFlagSet(flags, "retention", retentionErr),
 	); err != nil {
-		return serveOptions{}, *root, err
+		return serveOptions{RootExplicit: rootExplicit}, *root, err
 	}
-	rootExplicit := rootFromEnvironment
-	aiExplicit := false
-	flags.Visit(func(current *flag.Flag) {
-		switch current.Name {
-		case "root":
-			rootExplicit = true
-		case "ai":
-			aiExplicit = true
-		}
-	})
 	options := serveOptions{
 		Root:             *root,
 		RootExplicit:     rootExplicit,
@@ -225,7 +218,7 @@ func parseServeOptions(args []string) (serveOptions, string, error) {
 			return options, *root, fmt.Errorf("%s must be positive, got %s", source, duration.value)
 		}
 	}
-	if aiExplicit {
+	if flagWasSet(flags, "ai") {
 		declaredProfile, profileErr := aiprofile.Parse(*ai)
 		if profileErr != nil {
 			options.AIProfile = aiprofile.Profile{}
@@ -257,7 +250,9 @@ func serve(args []string) error {
 func serveWithConstructor(args []string, construct serverConstructor) error {
 	options, startupRoot, err := parseServeOptions(args)
 	if err != nil {
-		writeStartupFailure(args, options, startupRoot, err)
+		options.Root = startupRoot
+		root, rootErr := servedRoot(options)
+		writeStartupFailure(args, options, root, errors.Join(err, rootErr))
 		return err
 	}
 	if options.HelpOnly {
@@ -307,19 +302,11 @@ func prepareStartup(
 	checkOnly bool,
 	construct serverConstructor,
 ) (startupState, *mcpserver.Refusal) {
-	state := startupState{root: options.Root}
-	absoluteRoot, err := filepath.Abs(options.Root)
+	root, err := servedRoot(options)
+	state := startupState{root: root}
 	if err != nil {
 		return state, mcpserver.NewRefusal(mcpserver.ScopeSearchFailed, state.root, state.scope, err)
 	}
-	state.root = absoluteRoot
-	options.Root = absoluteRoot
-	root, err := resolveServeRoot(options)
-	if err != nil {
-		return state, mcpserver.NewRefusal(mcpserver.ScopeSearchFailed, state.root, state.scope, err)
-	}
-	// Resolution may anchor an implicit root to its linked worktree.
-	state.root = root
 	scope, workspacePolicy, managedSurfaces, refusal := resolveWorkspaceState(root, logger)
 	state.scope = scope
 	if refusal != nil {
@@ -420,6 +407,22 @@ func newServeServer(
 		return nil, fmt.Errorf("construct SDK server: %w", err)
 	}
 	return server, nil
+}
+
+// servedRoot returns the absolute root a start with options serves: an implicit
+// one is anchored to its linked worktree. With an error it returns the root to
+// report the refusal for, the directory it could not resolve.
+func servedRoot(options serveOptions) (string, error) {
+	absolute, err := filepath.Abs(options.Root)
+	if err != nil {
+		return options.Root, fmt.Errorf("make the serve root absolute: %w", err)
+	}
+	options.Root = absolute
+	root, err := resolveServeRoot(options)
+	if err != nil {
+		return absolute, err
+	}
+	return root, nil
 }
 
 func resolveServeRoot(options serveOptions) (string, error) {

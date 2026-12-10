@@ -1169,10 +1169,11 @@ preflight refuses and names the files and the widened selection.
   environment, or could not use its transport. Read `startup-error.json` in the
   state directory of the root, which `just-mcp-work doctor --dir "<root>"`
   prints: `error` is the refusal, `args` the arguments `serve` received, `root`
-  the directory it was started for, and `time` when. Before `--root` is parsed,
-  that directory is `JMW_ROOT` or the server's working directory. A successful
-  start from any client removes it; the next refusal writes it again. Arguments
-  are recorded verbatim, so do not put secrets on `serve`'s command line.
+  the directory it was started for, and `time` when. Without a parsed `--root`
+  that directory is `JMW_ROOT`, or the root of the linked worktree around the
+  server's working directory, or that directory itself. A successful start from
+  any client removes the file; the next refusal writes it again. Arguments are
+  recorded verbatim, so do not put secrets on `serve`'s command line.
 - `--runner-mode is no longer accepted by serve; the runner policy lives in the
   workspace policy .just-mcp-work.json; run just-mcp-work init to write it or
   just-mcp-work doctor to find it` - an old managed configuration is still

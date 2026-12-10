@@ -3493,7 +3493,7 @@ func TestParseServeOptionsRejectsUnreadableEnvironmentDurations(t *testing.T) {
 				err.Error() != want {
 				t.Errorf("error = %v, want %s", err, want)
 			}
-			if !reflect.DeepEqual(options, serveOptions{}) || startupRoot != root {
+			if !reflect.DeepEqual(options, serveOptions{RootExplicit: true}) || startupRoot != root {
 				t.Errorf("rejected options = %#v for %q, want none for %q", options, startupRoot, root)
 			}
 			if _, _, err := parseServeOptions([]string{flagName, "5s"}); err != nil {
@@ -3882,6 +3882,35 @@ func TestParseServeOptionsReportsBestKnownRootOnFailure(t *testing.T) {
 	_, root, err = parseServeOptions([]string{"--root", flagRoot, "--undefined"})
 	if err == nil || root != flagRoot {
 		t.Fatalf("parsed flag failure root = %q, %v", root, err)
+	}
+}
+
+// TestEarlyRefusalIsRecordedWhereDoctorLooks starts serve below the root of a
+// linked worktree with arguments it refuses before it looks at any directory.
+func TestEarlyRefusalIsRecordedWhereDoctorLooks(t *testing.T) {
+	t.Setenv("JMW_ROOT", "")
+	_, linked := externalWorktreeWithoutPolicy(t)
+	nested := filepath.Join(linked, "app")
+	if err := os.Mkdir(nested, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(nested)
+	for _, args := range [][]string{{"--undefined"}, {"unexpected"}} {
+		if err := serve(args); err == nil {
+			t.Fatalf("serve accepted %q", args)
+		}
+		failure := readStartupFailureRecord(t, linked)
+		if failure.Root != linked || !slices.Equal(failure.Args, args) {
+			t.Errorf("recorded refusal = %#v, want %q refused for %q", failure, args, linked)
+		}
+	}
+	var output strings.Builder
+	if err := doctorWithIO(nil, &output, io.Discard); err == nil {
+		t.Fatal("doctor accepted a worktree without a policy")
+	}
+	stateDir := filepath.Dir(startupFailurePath(t, linked))
+	if !strings.Contains(output.String(), "State directory: "+stateDir+"\n") {
+		t.Errorf("doctor names another directory than %q:\n%s", stateDir, output.String())
 	}
 }
 
