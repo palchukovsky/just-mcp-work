@@ -61,6 +61,14 @@ func newTwoRepositories(t *testing.T, excludes ...Exclusion) twoRepositories {
 	return fixture
 }
 
+// slashed spells native paths the way a registry names what lies beyond its root.
+func slashed(paths ...string) []string {
+	for i, path := range paths {
+		paths[i] = filepath.ToSlash(path)
+	}
+	return paths
+}
+
 func discoveredPaths(t *testing.T, registry *Registry, path string) []string {
 	t.Helper()
 	projects, _, err := registry.Discover(
@@ -86,14 +94,14 @@ func TestDiscoverReachesTheWorkspaceFromAWorktree(t *testing.T) {
 	if got := fixture.placed.RestRoot(); got != fixture.root {
 		t.Fatalf("RestRoot = %q, want %q", got, fixture.root)
 	}
-	rest := []string{fixture.root, fixture.mainA, fixture.mainB, fixture.otherB}
+	rest := slashed(fixture.root, fixture.mainA, fixture.mainB, fixture.otherB)
 	if got := discoveredPaths(t, fixture.placed, fixture.placed.RestRoot()); !reflect.DeepEqual(
 		got,
 		rest,
 	) {
 		t.Errorf("projects of the rest = %q, want %q", got, rest)
 	}
-	repositoryB := []string{fixture.mainB, fixture.otherB, filepath.Join(fixture.mainB, "generated")}
+	repositoryB := slashed(fixture.mainB, fixture.otherB, filepath.Join(fixture.mainB, "generated"))
 	if got := discoveredPaths(t, fixture.placed, fixture.mainB); !reflect.DeepEqual(
 		got,
 		repositoryB,
@@ -114,15 +122,16 @@ func TestPlacedRegistryAddressesTheWorkspaceByAbsolutePath(t *testing.T) {
 		{path: fixture.mainA, name: fixture.mainA, dir: fixture.mainA, checkout: fixture.mainA},
 		{path: fixture.otherB, name: fixture.otherB, dir: fixture.otherB, checkout: fixture.otherB},
 	} {
+		name := filepath.ToSlash(testCase.name)
 		project, err := fixture.placed.Find(context.Background(), testCase.path, testCallDeadline())
-		if err != nil || project.RelPath != testCase.name || project.Dir != testCase.dir {
+		if err != nil || project.RelPath != name || project.Dir != testCase.dir {
 			t.Errorf(
 				"Find(%q) = %q in %q, %v, want %q in %q",
-				testCase.path, project.RelPath, project.Dir, err, testCase.name, testCase.dir,
+				testCase.path, project.RelPath, project.Dir, err, name, testCase.dir,
 			)
 		}
-		if got := fixture.placed.RelPath(testCase.path); got != testCase.name {
-			t.Errorf("RelPath(%q) = %q, want %q", testCase.path, got, testCase.name)
+		if got := fixture.placed.RelPath(testCase.path); got != name {
+			t.Errorf("RelPath(%q) = %q, want %q", testCase.path, got, name)
 		}
 		dir, err := fixture.placed.ResolveDir(testCase.path)
 		if err != nil || dir != testCase.dir {
@@ -140,8 +149,9 @@ func TestPlacedRegistryAddressesTheWorkspaceByAbsolutePath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if other.Worktree == nil || other.Worktree.MainCheckout != fixture.mainB {
-		t.Errorf("worktree of the other repository = %#v, want main %q", other.Worktree, fixture.mainB)
+	mainB := filepath.ToSlash(fixture.mainB)
+	if other.Worktree == nil || other.Worktree.MainCheckout != mainB {
+		t.Errorf("worktree of the other repository = %#v, want main %q", other.Worktree, mainB)
 	}
 }
 
@@ -201,7 +211,7 @@ func TestPlacedRegistryKeepsWorktreesBesideItsRoot(t *testing.T) {
 	if err = registry.PlaceIn(root, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := discoveredPaths(t, registry, root), []string{beside}; !reflect.DeepEqual(
+	if got, want := discoveredPaths(t, registry, root), slashed(beside); !reflect.DeepEqual(
 		got,
 		want,
 	) {
