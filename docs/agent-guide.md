@@ -1000,7 +1000,9 @@ The listing covers the runs of the root this server serves, so a server started
 in a linked worktree lists that worktree's runs. A `run_id` has no such limit:
 `get_run_status`, `wait_run`, `get_run`, `get_run_logs`, and `search_run_logs`
 find a run recorded by any server of the same user, such as one a sub-agent
-started in another worktree. Only `stop_run` needs the server that owns the run.
+started in another worktree. When a `run_id` is not found, the error also names
+the state directories that could not be read. Only `stop_run` needs the server
+that owns the run.
 
 ## Choosing the right call
 
@@ -1293,4 +1295,5 @@ without a readable `retention` are left alone, and the server that met it says
 so in its log. Treat the logs as build output that may contain whatever a task
 echoed, including secrets. A `.just-mcp-work/log/` left in a workspace by
 release 1.1 or earlier is neither read nor pruned; delete it when you no longer
-need its runs.
+need its runs. `serve` refuses to start when the home directory it is given, or
+`%LocalAppData%` on Windows, is not an absolute path.

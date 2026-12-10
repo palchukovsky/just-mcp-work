@@ -28,13 +28,14 @@ type StartupFailure struct {
 	Options map[string]string `json:"options,omitempty"`
 	Error   string            `json:"error"`
 	// Retention is how long serve was told to keep what it records, zero when its
-	// arguments did not say. It is recorded for the tree, not in this record.
+	// arguments did not say. It goes into the tree's own record, not into this one.
 	Retention time.Duration `json:"-"`
 }
 
 // WriteStartupFailure atomically replaces the startup failure of the tree rooted
-// at root, in its state directory below home, and records its retention when it
-// is known. It writes nothing into the tree.
+// at root, in its state directory below home. It also records the retention, when
+// it is known and the tree has none on record: the runs there belong to servers
+// that did start. It writes nothing into the tree.
 func WriteStartupFailure(home, root string, failure StartupFailure) error {
 	data, err := json.Marshal(failure)
 	if err != nil {
@@ -48,7 +49,7 @@ func WriteStartupFailure(home, root string, failure StartupFailure) error {
 		if err := publishFile(filepath.Join(tree, startupFailureName), data); err != nil {
 			return err
 		}
-		if failure.Retention <= 0 {
+		if _, err := readRetention(tree); failure.Retention <= 0 || !errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return recordRetention(tree, failure.Retention)

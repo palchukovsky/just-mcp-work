@@ -30,9 +30,10 @@ func (s *Store) RecordRetention(retention time.Duration) error {
 }
 
 // restoreTree makes what the cleanup of another tree's server has removed after a
-// whole retention without a change in this tree.
+// whole retention without a change in this tree, or a user with the state of
+// every tree.
 func (s *Store) restoreTree() error {
-	if err := makeSafeDir(s.stateRoot); err != nil {
+	if err := makeStateDirs(s.home, s.stateRoot); err != nil {
 		return fmt.Errorf("restore state root: %w", err)
 	}
 	if err := makeSafeDir(s.logRoot); err != nil {

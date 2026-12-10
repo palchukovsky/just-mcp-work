@@ -632,6 +632,10 @@ func (s *Store) Cleanup(retention time.Duration) error {
 func (s *Store) cleanupTree(tree string, retention time.Duration) error {
 	deadline := time.Now().UTC().Add(-retention)
 	logRoot := filepath.Join(tree, logDirName)
+	if info, err := os.Lstat(logRoot); err == nil && !info.IsDir() {
+		// The runs behind a link belong to another tree, with a retention of its own.
+		return nil
+	}
 	entries, err := os.ReadDir(logRoot)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("list run logs: %w", err)

@@ -26,20 +26,21 @@ const (
 
 // UserHome returns the directory that holds the state of every tree the current
 // user serves: ~/.local/state/just-mcp-work, or just-mcp-work below the local
-// application data directory on Windows. It creates nothing.
+// application data directory on Windows. It creates nothing. A relative directory
+// is refused: the state would land in whatever directory the server started in.
 func UserHome() (string, error) {
+	find, name, below := os.UserHomeDir, "user home", filepath.Join(".local", "state")
 	if runtime.GOOS == "windows" {
-		local, err := os.UserCacheDir()
-		if err != nil {
-			return "", fmt.Errorf("find the local application data directory: %w", err)
-		}
-		return filepath.Join(local, productDirName), nil
+		find, name, below = os.UserCacheDir, "local application data", ""
 	}
-	home, err := os.UserHomeDir()
+	base, err := find()
 	if err != nil {
-		return "", fmt.Errorf("find the user home directory: %w", err)
+		return "", fmt.Errorf("find the %s directory: %w", name, err)
 	}
-	return filepath.Join(home, ".local", "state", productDirName), nil
+	if !filepath.IsAbs(base) {
+		return "", fmt.Errorf("the %s directory %q is not an absolute path", name, base)
+	}
+	return filepath.Join(base, below, productDirName), nil
 }
 
 // UserHomePattern spells UserHome the way a client's permission rule does: with
@@ -59,15 +60,24 @@ func makeTreeDir(home, root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := makeStateDirs(home, tree); err != nil {
+		return "", fmt.Errorf("create the state directory of %s: %w", root, err)
+	}
+	return tree, nil
+}
+
+// makeStateDirs creates tree, a state directory below home, and what is missing
+// above it.
+func makeStateDirs(home, tree string) error {
 	if err := os.MkdirAll(filepath.Dir(home), 0o700); err != nil {
-		return "", fmt.Errorf("create the parent of the state home: %w", err)
+		return fmt.Errorf("create the parent of the state home: %w", err)
 	}
 	for _, dir := range []string{home, tree} {
 		if err := makeSafeDir(dir); err != nil {
-			return "", fmt.Errorf("create the state directory of %s: %w", root, err)
+			return err
 		}
 	}
-	return tree, nil
+	return nil
 }
 
 // TreeStateDir returns the state directory, below home, of the tree rooted at
@@ -171,7 +181,16 @@ func publishFile(path string, data []byte) error {
 func removeIdleTree(tree string, retention time.Duration) error {
 	deadline := time.Now().Add(-retention)
 	logRoot := filepath.Join(tree, logDirName)
-	for _, path := range []string{tree, logRoot} {
+	entries, err := os.ReadDir(logRoot)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("list run logs: %w", err)
+	}
+	if len(entries) > 0 {
+		return nil
+	}
+	// The time of the tree is read last, right before the removal: a refused start
+	// may be recording its reason there.
+	for _, path := range []string{logRoot, tree} {
 		info, err := os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -182,13 +201,6 @@ func removeIdleTree(tree string, retention time.Duration) error {
 		if !info.ModTime().Before(deadline) {
 			return nil
 		}
-	}
-	entries, err := os.ReadDir(logRoot)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("list run logs: %w", err)
-	}
-	if len(entries) > 0 {
-		return nil
 	}
 	for _, path := range []string{
 		logRoot,
@@ -214,36 +226,39 @@ func removeIdleTree(tree string, retention time.Duration) error {
 
 // findLogRoot returns the log root that holds runID: this tree's, or that of
 // another tree, whose server recorded a run this one is asked about.
+// A journal that cannot be read is named only when no other one has the run.
 func (s *Store) findLogRoot(runID string) (string, error) {
+	if _, err := runDir(s.logRoot, runID); err != nil {
+		return "", fmt.Errorf("validate run ID: %w", err)
+	}
 	trees, err := s.treeDirs()
 	if err != nil {
 		return "", err
 	}
+	var unread strings.Builder
 	for _, tree := range append([]string{s.stateRoot}, trees...) {
 		logRoot := filepath.Join(tree, logDirName)
 		found, err := holdsRun(logRoot, runID)
 		if err != nil {
-			return "", err
+			fmt.Fprintf(&unread, "; the journal %s could not be read: %v", logRoot, err)
 		}
 		if found {
 			return logRoot, nil
 		}
 	}
 	return "", fmt.Errorf(
-		"unknown run_id %q: it is not in the journal of this tree, %s, nor of any other tree under %s",
+		"unknown run_id %q: it is not in the journal of this tree, %s, nor of any other tree under %s%s",
 		runID,
 		s.logRoot,
 		s.home,
+		unread.String(),
 	)
 }
 
 // holdsRun reports whether logRoot, which another tree may have lost or never
-// had, is a plain directory with an entry for runID.
+// had, is a plain directory with an entry for runID, a valid run ID.
 func holdsRun(logRoot, runID string) (bool, error) {
-	dir, err := runDir(logRoot, runID)
-	if err != nil {
-		return false, fmt.Errorf("validate run ID: %w", err)
-	}
+	dir := filepath.Join(logRoot, runID)
 	info, err := os.Lstat(logRoot)
 	if err == nil && !info.IsDir() {
 		return false, nil
