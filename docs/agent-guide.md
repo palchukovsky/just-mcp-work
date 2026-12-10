@@ -610,7 +610,7 @@ next step; an absent field has nothing to say.
 | just started | `run_id`, `status`, `message` |
 | running | `run_id`, `status`, `duration_ms`, `last_output_age_ms`, `message` |
 | succeeded | `run_id`, `status`, `exit_code`, `duration_ms`, `cwd` |
-| failed | the same as succeeded, `message`, both tails, log paths |
+| failed | the same, `message`, both tails, the path of a log not shown whole |
 
 - **Success.** Trust it; do not fetch logs. A task shows no output: `status` is
   the whole answer. A shell command whose two streams together hold at most
@@ -620,10 +620,12 @@ next step; an absent field has nothing to say.
 - **Failure.** Each tail holds up to the last 4096 bytes of its stream. A stream
   that is longer than its tail also reports its size and the absolute path of
   its complete log, `stdout_path` or `stderr_path`: read that file with your own
-  tools, or search it with `search_run_logs`. `message` gives the recorded
-  reason for a rejection, cancellation, or timeout - for example the operating
-  system's error for a process that failed to start, or `server shutdown` - and
-  is absent when it would only repeat the exit code.
+  tools, or search it with `search_run_logs`. A stream the receipt shows whole
+  gets no path, since its log holds nothing more; `get_run` names both logs of
+  any run. `message` gives the recorded reason for a rejection, cancellation, or
+  timeout - for example the operating system's error for a process that failed
+  to start, or `server shutdown` - and is absent when it would only repeat the
+  exit code.
 - **Running.** `last_output_age_ms` is how long the run has been silent.
   `message` names the next step: usually `wait_run`; `stop_run` when a signal
   such as `SIGSTOP` has suspended the process, which JMW sees on macOS and
@@ -634,8 +636,10 @@ next step; an absent field has nothing to say.
   the rules above. `0` withholds both tails, on failure too; `1..65536` returns
   up to that many last bytes of each stream, on success and while running too.
   A value outside that range fails before anything runs with
-  `tail_bytes must be between 0 and 65536`. A size next to a tail means that
-  the tail is not all of the stream; no size means that it is.
+  `tail_bytes must be between 0 and 65536`. On a finished run, a size means that
+  the receipt does not show all of the stream, and no size means that it does.
+  While the run is going on, a receipt without tails names no sizes either,
+  however much the run has written.
 - **Where it ran.** `cwd` is the directory the run worked in: it says which
   checkout a gate tested.
 - **Time.** `duration_ms` is this run's own. How long a task usually takes is in
@@ -649,10 +653,12 @@ next step; an absent field has nothing to say.
   `cancelled`, `timeout`, or `spawn_error` holds only what it managed to write
   before it stopped, so it is not parsed at all and `stdout_json_error` names
   that status. A receipt of a run that is still going has neither field.
-  `stdout_format` does not change `tail_bytes`. The MCP output schema carries
-  every number as a `float64`, so a JSON integer outside ±2^53 would reach you
-  with different digits; JMW withholds `stdout_json` in that case and sets
-  `stdout_json_error` naming the path of the first such number. Read those
+  Without `tail_bytes` a parsed stdout is not repeated as `stdout_tail`, and the
+  receipt of a failed run names the log of that text in `stdout_path`, whatever
+  its length. With `tail_bytes` the tail is there too. The MCP output schema
+  carries every number as a `float64`, so a JSON integer outside ±2^53 would
+  reach you with different digits; JMW withholds `stdout_json` in that case and
+  sets `stdout_json_error` naming the path of the first such number. Read those
   digits with `get_run_logs`.
 
 ### The whole record of a run
@@ -976,9 +982,10 @@ reads an entire log into memory.
 ### Listing history
 
 `list_runs` returns `run_id`, `status`, `project_path`, `task_id`, `args`,
-`started_at`, `duration_ms`, and `last_output_age_ms` for live runs. Each
-argument is cut at 160 runes; `get_run` returns it whole. `limit` defaults to 20
-and is capped at 200. One call scans at most 2000 ledger entries and returns
+`started_at`, `duration_ms`, and `last_output_age_ms` for live runs. `args`
+holds the first 8 arguments, each cut at 160 runes, and `args_omitted` counts
+the rest; `get_run` returns them all, whole. `limit` defaults to 20 and is
+capped at 200. One call scans at most 2000 ledger entries and returns
 `truncated` with `next_cursor` when more remain. Use it to recover a `run_id`
 you lost, or to check whether a gate is already running before starting a second
 copy of it.

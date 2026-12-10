@@ -98,12 +98,16 @@ func (s *Server) receiptFor(meta runstore.Meta, tailBytes *int64) runReceipt {
 		output.Message = finishedMessage(meta)
 	}
 	if err := s.attachOutput(&output, meta, tailBytes); err != nil {
-		if output.Message != "" {
-			output.Message += "; "
-		}
-		output.Message += err.Error()
+		output.addToMessage(err.Error())
 	}
 	return output
+}
+
+func (output *runReceipt) addToMessage(text string) {
+	if output.Message != "" {
+		output.Message += "; "
+	}
+	output.Message += text
 }
 
 // nextStep is what the reader of an unfinished run's receipt does next.
@@ -217,6 +221,21 @@ func (s *Server) attachLogPaths(output *runReceipt) error {
 		output.StderrPath = stderrPath
 	}
 	return nil
+}
+
+// leaveStdoutToItsLog takes the text of stdout out of a finished run's receipt.
+// A failed run's receipt then names the log, as for any text it does not carry.
+func (s *Server) leaveStdoutToItsLog(output *runReceipt) {
+	output.StdoutTail, output.StdoutBytes = "", 0
+	if output.Status == runstore.StatusOK {
+		return
+	}
+	stdoutPath, _, err := s.store.LogPaths(output.RunID)
+	if err != nil {
+		output.addToMessage(fmt.Sprintf("locate run logs: %v", err))
+		return
+	}
+	output.StdoutPath = stdoutPath
 }
 
 // outputAge is how long a run has been silent, counted from its start while it

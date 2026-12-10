@@ -1070,12 +1070,18 @@ func shortTaskDescription(description string) string {
 	return clipListedText(strings.TrimSpace(line))
 }
 
-func clipArgs(args []string) []string {
-	clipped := make([]string, len(args))
-	for index, arg := range args {
+// listedArgs bounds the arguments a listing shows for one run: the first ones
+// tell it apart.
+const listedArgs = 8
+
+// clipArgs returns the listed form of args and how many of them it left out.
+func clipArgs(args []string) ([]string, int) {
+	shown := args[:min(len(args), listedArgs)]
+	clipped := make([]string, len(shown))
+	for index, arg := range shown {
 		clipped[index] = clipListedText(arg)
 	}
-	return clipped
+	return clipped, len(args) - len(shown)
 }
 
 // resolveTaskFilter validates the task selectors and reports the effective
@@ -1608,7 +1614,7 @@ func (s *Server) shellCommandReceipt(
 		s.attachStdoutJSON(&output)
 		if output.StdoutJSON != nil && input.TailBytes == nil {
 			// The parsed value is the whole stdout: its text would only repeat it.
-			output.StdoutTail, output.StdoutBytes, output.StdoutPath = "", 0, ""
+			s.leaveStdoutToItsLog(&output.runReceipt)
 		}
 	case runstore.StatusTimeout, runstore.StatusCancelled, runstore.StatusSpawnError:
 		output.StdoutJSONError = fmt.Sprintf(
@@ -2507,6 +2513,7 @@ type runListEntry struct {
 	ProjectPath     string          `json:"project_path,omitempty"`
 	TaskID          string          `json:"task_id,omitempty"`
 	Args            []string        `json:"args,omitempty"`
+	ArgsOmitted     int             `json:"args_omitted,omitempty"`
 	StartedAt       time.Time       `json:"started_at"`
 	DurationMS      int64           `json:"duration_ms"`
 	LastOutputAgeMS *int64          `json:"last_output_age_ms,omitempty"`
@@ -2584,12 +2591,14 @@ func (s *Server) listRuns(
 		if input.TaskID != "" && meta.TaskID != input.TaskID {
 			continue
 		}
+		args, argsOmitted := clipArgs(meta.Args)
 		entry := runListEntry{
 			RunID:       meta.RunID,
 			Status:      meta.Status,
 			ProjectPath: meta.ProjectPath,
 			TaskID:      meta.TaskID,
-			Args:        clipArgs(meta.Args),
+			Args:        args,
+			ArgsOmitted: argsOmitted,
 			StartedAt:   meta.StartedAt,
 			DurationMS:  durationFor(meta),
 		}

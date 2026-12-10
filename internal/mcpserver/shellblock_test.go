@@ -133,8 +133,9 @@ func TestArgvShellBlockPassesArgumentsVerbatim(t *testing.T) {
 		nil,
 		listRunsInput{TaskID: "shell:command"},
 	)
-	if err != nil || len(listed.Runs) != 1 || !slices.Equal(listed.Runs[0].Args, fullArgv) {
-		t.Fatalf("listed argv = %#v, %v; want %#v", listed.Runs, err, fullArgv)
+	shown := fullArgv[:listedArgs]
+	if err != nil || len(listed.Runs) != 1 || !slices.Equal(listed.Runs[0].Args, shown) {
+		t.Fatalf("listed argv = %#v, %v; want %#v", listed.Runs, err, shown)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -145,6 +146,51 @@ func TestReceiptKeysAreTheContract(t *testing.T) {
 						want = append(want, "already_finished")
 					}
 					assertReceiptKeys(t, tool, receipt, want...)
+				}
+			})
+		})
+	}
+}
+
+// TestParsedStdoutLeavesTheTextToItsLog covers stdout_format: json, which sends
+// the value in place of the text. A failed run names the log of a text it does
+// not send, however short the text is.
+func TestParsedStdoutLeavesTheTextToItsLog(t *testing.T) {
+	for _, testCase := range []struct {
+		name string
+		text string
+		exit string
+		path bool
+	}{
+		{name: "success", text: `{"a": 1}`, exit: "0"},
+		{name: "failure", text: `{"a": 1}`, exit: "3", path: true},
+		{
+			name: "failure with a long output",
+			text: `{"a": "` + strings.Repeat("x", 5000) + `"}`,
+			exit: "3",
+			path: true,
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			withScriptedRuns(t, "true", func(_ *Server, session *mcp.ClientSession) {
+				receipt := callToolOutput(t, session, "run_shell_command", map[string]any{
+					"command":       "printf '" + testCase.text + "'; exit " + testCase.exit,
+					"stdout_format": "json",
+				})
+				want := []string{"run_id", "status", "exit_code", "duration_ms", "cwd", "stdout_json"}
+				if testCase.path {
+					want = append(want, "stdout_path")
+				}
+				assertReceiptKeys(t, "run_shell_command", receipt, want...)
+				if !testCase.path {
+					return
+				}
+				path, named := receipt["stdout_path"].(string)
+				if !named {
+					t.Fatalf("stdout_path = %#v, want a path", receipt["stdout_path"])
+				}
+				if text, err := os.ReadFile(path); err != nil || string(text) != testCase.text {
+					t.Errorf("the named log holds %q, %v, want the whole text", text, err)
 				}
 			})
 		})
@@ -390,6 +436,60 @@ func TestLongArgumentsStayInTheRunRecord(t *testing.T) {
 			t.Errorf("get_run args = %#v, want the argument unchanged", record["args"])
 		}
 	})
+}
+
+// TestListedArgumentsAreBounded covers a command line of many short arguments:
+// a listing shows its beginning and says how much it left out.
+func TestListedArgumentsAreBounded(t *testing.T) {
+	server := newRunnerTestServer(t, t.TempDir(), scriptRunner{})
+	for _, testCase := range []struct {
+		omitted any
+		count   int
+	}{
+		{count: 8},
+		{count: 300, omitted: float64(292)},
+	} {
+		args := make([]any, 0, testCase.count)
+		meta := runstore.Meta{TaskID: "fake:echo"}
+		for index := range testCase.count {
+			meta.Args = append(meta.Args, fmt.Sprintf("file-%d", index))
+			args = append(args, meta.Args[index])
+		}
+		handle, err := server.store.Begin(meta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = handle.Finish(runstore.StatusOK, 0, "", false, false); err != nil {
+			t.Fatal(err)
+		}
+		withMCPClientSession(t, server, func(session *mcp.ClientSession) {
+			run := lastListedRun(t, session)
+			if !reflect.DeepEqual(run["args"], args[:8]) {
+				t.Errorf("args of %d = %#v, want the first 8", testCase.count, run["args"])
+			}
+			if run["args_omitted"] != testCase.omitted {
+				t.Errorf("args_omitted = %#v, want %v", run["args_omitted"], testCase.omitted)
+			}
+			record := runRecordOverMCP(t, session, handle.Meta.RunID)
+			if !reflect.DeepEqual(record["args"], args) {
+				t.Errorf("get_run args = %#v, want all %d", record["args"], testCase.count)
+			}
+		})
+	}
+}
+
+func lastListedRun(t *testing.T, session *mcp.ClientSession) map[string]any {
+	t.Helper()
+	listed := callToolOutput(t, session, "list_runs", map[string]any{"limit": 1})
+	runs, ok := listed["runs"].([]any)
+	if !ok || len(runs) != 1 {
+		t.Fatalf("list_runs = %#v, want the last run", listed)
+	}
+	run, ok := runs[0].(map[string]any)
+	if !ok {
+		t.Fatalf("listed run = %#v, want an object", runs[0])
+	}
+	return run
 }
 
 // TestReceiptDurationIsItsOwn covers a run after others of the same task: the
