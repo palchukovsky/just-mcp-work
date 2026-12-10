@@ -992,6 +992,48 @@ func TestListDiscoveryDefaultDeadline(t *testing.T) {
 	}
 }
 
+// Each step of a launch has its own deadline, and enough steps in a row outlast
+// the call. The bubble's clock makes the limit exact.
+func TestLaunchEndsWithinOneCall(t *testing.T) {
+	for _, tool := range []string{"run_task", "start_task"} {
+		t.Run(tool, func(t *testing.T) {
+			root := t.TempDir()
+			synctest.Test(t, func(t *testing.T) {
+				hung := make([]runner.Runner, 0, 5)
+				for i := range cap(hung) {
+					hung = append(hung, slowDiscoveryRunner{name: fmt.Sprintf("hung%d", i), hangDir: root})
+				}
+				server := newRunnerTestServer(t, root, hung...)
+				unlimited, noWait := int64(0), int64(0)
+				started := time.Now()
+				var receipt runReceipt
+				var err error
+				if tool == "run_task" {
+					_, receipt, err = server.runTask(t.Context(), nil, runTaskInput{
+						ProjectPath:   ".",
+						TaskID:        "hung0:echo",
+						TaskTimeoutMS: &unlimited,
+						MaxWaitMS:     &noWait,
+					})
+				} else {
+					_, receipt, err = server.startTask(t.Context(), nil, startTaskInput{
+						ProjectPath:   ".",
+						TaskID:        "hung0:echo",
+						TaskTimeoutMS: &unlimited,
+					})
+				}
+				if waited := time.Since(started); waited != maxCallWait {
+					t.Errorf("%s answered after %s, want %s", tool, waited, maxCallWait)
+				}
+				want := "project discovery: the launch took longer than one call may last, 1m50s"
+				if err != nil || receipt.Status != runstore.StatusSpawnError || receipt.Message != want {
+					t.Errorf("%s = %#v, %v, want spawn_error with %q", tool, receipt, err, want)
+				}
+			})
+		})
+	}
+}
+
 type launchDiscoveryDeadlineCase struct {
 	versionErr error
 	name       string

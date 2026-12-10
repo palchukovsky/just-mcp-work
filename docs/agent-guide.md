@@ -560,15 +560,20 @@ the background, and the receipt says `status: running` with a `run_id`. That is
 a normal answer, not a failure - follow the `run_id`, and never launch the task
 again.
 
-`max_wait_ms: 0` answers at once. The longest wait of any call is 110000 ms, and
-`-1` or a larger value means exactly that: Claude Code moves a call to the
-background after about 120 seconds and Codex aborts it after 300, and the answer
-is lost to the agent. The wait counts from the call's arrival, so finding the
-task is part of it.
+The longest wait of any call is 110000 ms, and `-1` or a larger value means
+exactly that: Claude Code moves a call to the background after about 120 seconds
+and Codex aborts it after 300, and the answer is lost to the agent.
 
-`start_task` skips the synchronous phase and returns a `run_id` at once. Prefer
-it for `check`, `verify`, and CI-style gates, and for any task whose `stats` in
-`list_tasks` report a long average duration.
+The wait counts from the call's arrival, but no value cuts the launch short:
+JMW always finds the task, checks it, and starts the process first. So
+`max_wait_ms: 0` answers as soon as the process has started, not at once.
+Usually that takes a fraction of a second; a launch that takes the whole 110
+seconds is given up as `spawn_error`, and the process never starts.
+
+`start_task` waits for the same launch and no longer, like `run_task` with
+`max_wait_ms: 0`, and returns a `run_id`. Prefer it for `check`, `verify`, and
+CI-style gates, and for any task whose `stats` in `list_tasks` report a long
+average duration.
 
 Nothing reports the completion of a background run: MCP gives a server no way
 to wake an agent whose turn is over. Call `wait_run` before you end the turn,

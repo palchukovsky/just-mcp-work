@@ -565,9 +565,11 @@ func TestWaitUntilNeverPassesTheLongestCall(t *testing.T) {
 // An agent that asks for a longer wait than its client allows still gets an
 // answer in time, and gets the result by repeating wait_run.
 func TestLongWaitAnswersBeforeTheClientGivesUp(t *testing.T) {
+	// The launch has to fit into its call too, so that call gets more time.
+	const launchCallWait, waitCallWait = time.Second, 20 * time.Millisecond
 	server := newShellTestServer(t, t.TempDir(), policy.ShellEnabled)
-	server.maxCallWait = 20 * time.Millisecond
 	for _, maxWaitMS := range []int64{-1, 600000} {
+		server.maxCallWait = launchCallWait
 		_, started, err := server.runShellCommand(
 			context.Background(),
 			nil,
@@ -576,6 +578,7 @@ func TestLongWaitAnswersBeforeTheClientGivesUp(t *testing.T) {
 		if err != nil || started.Status != runstore.StatusRunning {
 			t.Fatalf("max_wait_ms=%d = %#v, %v, want a running receipt", maxWaitMS, started, err)
 		}
+		server.maxCallWait = waitCallWait
 		for _, input := range []waitRunInput{
 			{RunID: started.RunID},
 			{RunID: started.RunID, MaxWaitMS: &maxWaitMS},
@@ -588,6 +591,7 @@ func TestLongWaitAnswersBeforeTheClientGivesUp(t *testing.T) {
 		stopRunOrFail(t, server, started.RunID)
 	}
 
+	server.maxCallWait = launchCallWait
 	_, started, err := server.startShellCommand(
 		context.Background(),
 		nil,
@@ -596,6 +600,7 @@ func TestLongWaitAnswersBeforeTheClientGivesUp(t *testing.T) {
 	if err != nil || started.Status != runstore.StatusRunning {
 		t.Fatalf("start = %#v, %v", started, err)
 	}
+	server.maxCallWait = waitCallWait
 	finished := started
 	for finished.Status == runstore.StatusRunning {
 		if _, finished, err = server.waitRun(

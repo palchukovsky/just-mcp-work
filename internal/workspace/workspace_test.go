@@ -660,6 +660,40 @@ func TestFindUnknownProject(t *testing.T) {
 	})
 }
 
+// A main checkout registers its worktrees. A scan of it lists them, but finding
+// the checkout itself must not pay for each of them.
+func TestFindInspectsNoWorktreeOfTheProject(t *testing.T) {
+	root := canonicalTempDir(t)
+	mainDir := filepath.Join(root, "main")
+	writeFile(t, filepath.Join(mainDir, "justfile"), "fixture")
+	for _, name := range []string{"one", "two"} {
+		worktree := filepath.Join(mainDir, ".wt", name)
+		writeFile(t, filepath.Join(worktree, "justfile"), "fixture")
+		writeWorktreeMarkers(t, mainDir, worktree, name)
+	}
+	calls := 0
+	runners, err := runnertest.NewRegistry(testRegistration(countingFakeJustRunner{calls: &calls}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := NewRegistry(root, runners, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := discoveredPaths(t, registry, "main")
+	if want := []string{"main", "main/.wt/one", "main/.wt/two"}; !reflect.DeepEqual(listed, want) {
+		t.Fatalf("scan of the main checkout = %q, want %q", listed, want)
+	}
+	calls = 0
+	project, err := registry.Find(context.Background(), "main", testCallDeadline())
+	if err != nil || project.RelPath != "main" || len(project.Tasks["just"]) != 1 {
+		t.Fatalf("Find = %+v, %v, want the main checkout with its task", project, err)
+	}
+	if calls != 1 {
+		t.Errorf("Find listed the tasks of %d projects, want 1", calls)
+	}
+}
+
 func BenchmarkFindUnknownProject(b *testing.B) {
 	registry, calls := setupFindUnknownProject(b, 40)
 	for _, testCase := range []struct {

@@ -131,7 +131,7 @@ type Server struct {
 	shellBlocksMu sync.Mutex
 	// listDiscoveryTimeout bounds each runner call in list_tasks and list_projects.
 	listDiscoveryTimeout time.Duration
-	// maxCallWait bounds how long one call waits for its run.
+	// maxCallWait bounds how long one call launches its run and waits for it.
 	maxCallWait time.Duration
 }
 
@@ -1239,7 +1239,7 @@ type runTaskInput struct {
 	Env           map[string]string `json:"env,omitempty" jsonschema:"variables for this run"`
 	WriteScope    []string          `json:"write_scope,omitempty" jsonschema:"paths relative to the run's checkout root"`
 	TaskTimeoutMS *int64            `json:"task_timeout_ms,omitempty" jsonschema:"ms; omitted inherits server, 0 unlimited"`
-	MaxWaitMS     *int64            `json:"max_wait_ms,omitempty" jsonschema:"ms; 0 now, max 110000"`
+	MaxWaitMS     *int64            `json:"max_wait_ms,omitempty" jsonschema:"ms; 0 once started, max 110000"`
 	TailBytes     *int64            `json:"tail_bytes,omitempty" jsonschema:"default 4096 on failure; 0 off"`
 }
 
@@ -1337,6 +1337,24 @@ func discoveryTimeout(config executor.Config) time.Duration {
 	return discoveryDeadline
 }
 
+var errLaunchTooLong = errors.New("the launch took longer than one call may last")
+
+// launchContext bounds everything that happens before the process starts. The
+// steps of a launch have deadlines of their own, but together they could outlast
+// the call, and its answer with the run_id would reach nobody.
+func (s *Server) launchContext(ctx context.Context) (context.Context, context.CancelCauseFunc) {
+	bounded, stopTimer := context.WithTimeoutCause(
+		ctx,
+		s.maxCallWait,
+		fmt.Errorf("%w, %s", errLaunchTooLong, s.maxCallWait),
+	)
+	launchCtx, cancel := context.WithCancelCause(bounded)
+	return launchCtx, func(cause error) {
+		cancel(cause)
+		stopTimer()
+	}
+}
+
 //nolint:gocyclo // The task launch sequence keeps each rejection path explicit.
 func (s *Server) startTaskRun(
 	ctx context.Context,
@@ -1353,14 +1371,14 @@ func (s *Server) startTaskRun(
 	if err != nil {
 		return nil, rejectedReceipt(err)
 	}
+	launchCtx, cancelLaunch := s.launchContext(ctx)
+	defer cancelLaunch(nil)
 	go s.cleanup()
 	s.repairTerminalMetadata()
 	handle, err := s.store.Begin(meta)
 	if err != nil {
 		return nil, rejectedReceipt(err)
 	}
-	launchCtx, cancelLaunch := context.WithCancelCause(ctx)
-	defer cancelLaunch(nil)
 	if reserveErr := s.manager.Reserve(handle.Meta.RunID, cancelLaunch); reserveErr != nil {
 		return nil, s.reject(handle, reserveErr)
 	}
@@ -1516,7 +1534,7 @@ type runShellCommandInput struct {
 	WriteScope []string `json:"write_scope,omitempty" jsonschema:"paths relative to the run's checkout root"`
 	//nolint:lll // Struct tags must remain single string literals to preserve the MCP schema.
 	TaskTimeoutMS *int64 `json:"task_timeout_ms,omitempty" jsonschema:"ms; omitted inherits server, 0 unlimited"`
-	MaxWaitMS     *int64 `json:"max_wait_ms,omitempty" jsonschema:"ms; 0 now, max 110000"`
+	MaxWaitMS     *int64 `json:"max_wait_ms,omitempty" jsonschema:"ms; 0 once started, max 110000"`
 	TailBytes     *int64 `json:"tail_bytes,omitempty" jsonschema:"default 4096 on failure; 0 off"`
 	StdoutFormat  string `json:"stdout_format,omitempty" jsonschema:"json or omitted"`
 }
@@ -1668,14 +1686,14 @@ func (s *Server) startShellRun(
 	if err != nil {
 		return nil, rejectedReceipt(err)
 	}
+	launchCtx, cancelLaunch := s.launchContext(ctx)
+	defer cancelLaunch(nil)
 	go s.cleanup()
 	s.repairTerminalMetadata()
 	handle, err := s.store.Begin(meta)
 	if err != nil {
 		return nil, rejectedReceipt(err)
 	}
-	launchCtx, cancelLaunch := context.WithCancelCause(ctx)
-	defer cancelLaunch(nil)
 	if reserveErr := s.manager.Reserve(handle.Meta.RunID, cancelLaunch); reserveErr != nil {
 		return nil, s.reject(handle, reserveErr)
 	}
@@ -2124,7 +2142,12 @@ func (s *Server) expectedSeconds(meta runstore.Meta) float64 {
 	return float64(*stats.Exact.AvgDurationMS) / 1000
 }
 
+// cancel closes a launch whose context ended. Only the client, stop_run, and
+// shutdown cancel a run; one that ran out of its call has failed to start.
 func (s *Server) cancel(handle *runstore.Handle, reason error) runReceipt {
+	if errors.Is(reason, errLaunchTooLong) {
+		return s.reject(handle, reason)
+	}
 	return s.finishUnstarted(handle, runstore.StatusCancelled, reason)
 }
 

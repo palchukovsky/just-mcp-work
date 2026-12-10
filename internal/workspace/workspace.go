@@ -56,6 +56,9 @@ type Filter struct {
 	MaxDepth      int
 	Runners       []string
 	IncludeHidden bool
+	// pathOnly inspects Path and nothing else, not even the linked worktrees
+	// registered there, which any other scan of Path adds.
+	pathOnly bool
 }
 
 // Pruned records directories or projects omitted while applying a Filter.
@@ -315,6 +318,9 @@ func (r *Registry) discover(ctx context.Context, filter Filter) ([]Project, Prun
 		if inspectErr := inspectProject(path); inspectErr != nil {
 			return inspectErr
 		}
+		if filter.pathOnly {
+			return filepath.SkipAll
+		}
 		worktreeDirs, worktreeErr := r.registeredWorktreeDirs(ctx, path, base, resolver)
 		if worktreeErr != nil {
 			return worktreeErr
@@ -486,7 +492,7 @@ func (r *Registry) find(
 	// project exposed by that scoped list must keep the same task surface here.
 	projects, _, err := r.discover(
 		ctx,
-		Filter{Path: relPath, MaxDepth: 0, IncludeHidden: true, CallDeadline: deadline},
+		Filter{Path: relPath, IncludeHidden: true, CallDeadline: deadline, pathOnly: true},
 	)
 	if err != nil {
 		return Project{}, err
